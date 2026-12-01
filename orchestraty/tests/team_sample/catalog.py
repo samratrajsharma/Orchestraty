@@ -65,6 +65,7 @@ class Scenario:
     declare: tuple = ()            # paths bob's session declares (MCP declare)
     claims: tuple = ()             # alice's shared claims: (kind, target, file)
     bob_commit: dict = field(default_factory=dict)  # stacked: bob's pushed commit alice builds on
+    local_o6: bool = False         # score Bob's O6 when this case tests the effect of Alice's caller updates
 
 
 def matrix():

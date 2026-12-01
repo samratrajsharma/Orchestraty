@@ -7,9 +7,9 @@ session ends, his worktree goes and her branch is deleted.
 
     rows = run(scenarios, tmp)
 
-A row: {scenario, key, rule, file, strength, evidence, latent, delivered_kind, counted}. A
-finding counts for the metrics when its rule carries a note (O2 to O7) and, if latent, once its
-note was delivered before bob's first edit of the file.
+A finding counts for the metrics when its rule carries a note (O2 to O7) and, if latent, once its
+note was delivered before bob's first edit of the file. Only cases that test the effect of
+teammate caller updates also count bob's local O6, which has no second session.
 """
 import contextlib
 import json
@@ -148,7 +148,11 @@ class Sample:
         team = session_id(self.common, "origin", branch)
         rec = Record(self.bob.state.record, readonly=True)
         try:
-            found = [f for f in rec.findings() if team in f["sessions"] and sid in f["sessions"]]
+            if scenario.control not in ("merged", "deleted"):
+                followed = rec.session(team)
+                assert followed is not None and followed["state"] == "live", f"{scenario.id}: team branch was not read"
+            found = [f for f in rec.findings() if (team in f["sessions"] and sid in f["sessions"])
+                     or (scenario.local_o6 and f["rule"] == "O6" and tuple(f["sessions"]) == (sid,))]
             notes = rec.notes(session_id=sid)
         finally:
             rec.close()
@@ -158,9 +162,10 @@ class Sample:
             delivered = sorted(n["kind"] for n in mine if n["state"] == "delivered")
             ready = sorted(n["kind"] for n in mine if n["state"] in ("written", "delivered"))
             latent = bool(f["detail"].get("latent"))
+            evidence = "local" if f["rule"] == "O6" else f["detail"].get("evidence", "commits")
             out.append({"scenario": scenario.id, "key": f["key"], "rule": f["rule"], "file": f["file"],
-                        "strength": f["strength"], "evidence": f["detail"].get("evidence", "commits"),
-                        "latent": latent, "delivered_kind": (delivered or ready or [None])[0],
+                        "strength": f["strength"], "evidence": evidence, "symbol": f["symbol"],
+                        "detail": f["detail"], "latent": latent, "delivered_kind": (delivered or ready or [None])[0],
                         "counted": f["rule"] in COUNTED and (not latent or bool(delivered))})
         return out
 
@@ -217,7 +222,12 @@ class Sample:
         if s.control == "cloud":
             remote.save_settings(bob.state, self.common, on=False, remote="origin", patterns=["claude/*"])
         self.publish([])
-        run_git(bob.clone, "worktree", "remove", "--force", str(top))
+        try:
+            run_git(bob.clone, "worktree", "remove", "--force", str(top))
+        except AssertionError as exc:
+            # Windows can hold the empty directory after Git removed all its files and registration.
+            if os.name != "nt" or "Permission denied" not in str(exc) or not top.is_dir() or any(top.iterdir()):
+                raise
         return rows
 
 
@@ -225,10 +235,13 @@ def run(scenarios, tmp):
     """Every scenario in turn, on one sample; the rows of all."""
     sample = Sample(tmp)
     try:
-        rows = []
-        for s in scenarios:
-            rows += sample.play(s)
-        return rows
+        with pytest.MonkeyPatch.context() as mp:
+            # The sample reads the record directly. The dashboard copy adds file writes to every pass.
+            mp.setattr(sample.bob.coordinator(), "write_status", lambda force=False: False)
+            rows = []
+            for s in scenarios:
+                rows += sample.play(s)
+            return rows
     finally:
         sample.close()
 
@@ -258,40 +271,52 @@ def check(rows, oracle):
     return problems
 
 
-def misses(rows, oracle, scenarios):
-    """The real findings the oracle expects that the run did not count: (scenario, rule, file)."""
-    got = {(r["scenario"], r["rule"], r["file"]) for r in rows if r["counted"]}
-    return [(s.id, rule, file) for s in scenarios for rule, file, label in oracle.get((s.id, "commits"), ())
-            if label == "real" and (s.id, rule, file) not in got]
+def _cell(row):
+    return row["scenario"], row["evidence"], row["rule"], row["file"]
+
+
+def _score(labels, expected):
+    by = Counter(labels)
+    total = sum(by.values())
+    return {"findings": total, "expected": expected, "real": by["real"], "harmless": by["harmless"],
+            "false": by["false"], "unlabelled": by["unlabelled"], "false_alarms": by["false"] + by["unlabelled"],
+            "precision_strict": by["real"] / total if total else None,
+            "precision_lenient": (by["real"] + by["harmless"]) / total if total else None,
+            "recall": by["real"] / expected if expected else None}
 
 
 def metrics(rows, oracle, scenarios):
-    """Strict precision real/all (the gate), lenient (real + harmless)/all, false alarms, and
-    recall: real findings counted over real findings expected."""
-    done = labelled(rows, oracle)
-    by = Counter(r["label"] for r in done)
-    total = sum(by[x] for x in LABELS)
-    expected = sum(1 for s in scenarios for _, _, label in oracle.get((s.id, "commits"), ()) if label == "real")
-    found = len({(r["scenario"], r["rule"], r["file"]) for r in done if r["label"] == "real"})
-    return {"scenarios": len(scenarios), "findings": len(done), "real": by["real"], "harmless": by["harmless"],
-            "false": by["false"], "unlabelled": by["unlabelled"],
-            "precision_strict": by["real"] / total if total else 1.0,
-            "precision_lenient": (by["real"] + by["harmless"]) / total if total else 1.0,
-            "false_alarms": by["false"], "recall": found / expected if expected else 1.0,
-            "misses": misses(rows, oracle, scenarios)}
+    """Score one scenario/evidence/rule/file cell once, as in the oracle. Unexpected calls
+    count against precision. Only real expectations enter recall. No denominator gives None."""
+    ids = {s.id for s in scenarios}
+    observed = {_cell(r): r["label"] for r in labelled(rows, oracle) if r["scenario"] in ids}
+    expected = {(sid, evidence, rule, file) for (sid, evidence), labels in oracle.items() if sid in ids
+                for rule, file, label in labels if label == "real"}
+    result = _score(observed.values(), len(expected))
+    result["scenarios"] = len(ids)
+    result["by_rule"] = {rule: _score((label for key, label in observed.items() if key[2] == rule),
+                                      sum(key[2] == rule for key in expected)) for rule in COUNTED}
+    result["misses"] = [(sid, rule, file) for sid, _, rule, file in sorted(expected - observed.keys())]
+    return result
 
 
 def table(rows, oracle, scenarios):
-    """The figures, per rule and evidence, and the misses."""
+    """The figures overall and per rule, and the cases that disagreed with the labels."""
     m = metrics(rows, oracle, scenarios)
-    lines = [f"team sample: {m['scenarios']} scenarios, {m['findings']} findings counted; strict precision "
-             f"{m['precision_strict']:.3f}, lenient {m['precision_lenient']:.3f}, false alarms {m['false_alarms']}, "
-             f"recall {m['recall']:.3f}",
-             f"{'rule':<6}{'evidence':<10}{'real':>6}{'harmless':>10}{'false':>7}{'unlabelled':>12}"]
-    groups = Counter((r["rule"], r["evidence"], r["label"]) for r in labelled(rows, oracle))
-    for rule, evidence in sorted({(r, e) for r, e, _ in groups}):
-        lines.append(f"{rule:<6}{evidence:<10}" + "".join(f"{groups[(rule, evidence, x)]:>{w}}" for x, w in
-                                                          (("real", 6), ("harmless", 10), ("false", 7),
-                                                           ("unlabelled", 12))))
-    lines += [f"missed: {sid} {rule} {file}" for sid, rule, file in m["misses"]]
+    lines = [f"team sample: {m['scenarios']} scenarios, {m['findings']} cells counted",
+             "rule       real harmless false unexpected expected  strict lenient  recall"]
+    for rule, score in [("all", m), *m["by_rule"].items()]:
+        counts = "".join(f"{score[key]:>{width}}" for key, width in
+                         (("real", 6), ("harmless", 9), ("false", 6), ("unlabelled", 11), ("expected", 9)))
+        rates = [score[key] for key in ("precision_strict", "precision_lenient", "recall")]
+        lines.append(f"{rule:<8}{counts}" + "".join(f"{('N/A' if rate is None else f'{rate:.3f}'):>8}" for rate in rates))
+    ids = {s.id for s in scenarios}
+    for row in labelled(rows, oracle):
+        if row["scenario"] in ids and row["label"] != "real":
+            lines.append(f"{row['label']}: " + json.dumps(row, sort_keys=True))
+    for sid, rule, file in m["misses"]:
+        lines.append(f"missed: {sid} {rule} {file}")
+        for row in rows:
+            if (row["scenario"], row["rule"], row["file"]) == (sid, rule, file):
+                lines.append("  observed: " + json.dumps(row, sort_keys=True))
     return "\n".join(lines)
