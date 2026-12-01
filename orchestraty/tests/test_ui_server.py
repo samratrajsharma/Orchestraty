@@ -13,10 +13,11 @@ from urllib.parse import quote
 
 import pytest
 
-from orchestraty import cli, config
+from orchestraty import cli, config, remote, team
 from orchestraty.coordinator.record import Record
 from orchestraty.paths import State
 from orchestraty.rules.overlap import Finding
+from orchestraty.team import policy
 from orchestraty.ui import data, server as ui_server
 
 S = 1_000_000_000
@@ -400,6 +401,124 @@ def test_the_api_answers_with_a_schema(srv, state, tmp_path):
     for path in ("/api/status?ended=2", "/api/findings?state=gone", "/api/notes?kind=email", "/api/notes?state=lost"):
         code, _, body = ask(srv, "GET", path)
         assert code == 400 and "must be one of" in json.loads(body)["error"]
+
+
+@pytest.fixture
+def team_scene(state, repo, git, tmp_path):
+    """The last fetched policy and a teammate's branch as stored by the coordinator."""
+    common = str(repo / ".git")
+    config.watch(state, common)
+    fill(state, tmp_path / "solo")
+    folder = repo / ".orchestraty"
+    folder.mkdir()
+    sharing = ("version: 1\nsync: on\nvisibility: private\nshare:\n  claims: true\n  task: confirmed\n"
+               "  unpushed: true\n  activity: true\npeople:\n  unlisted: refuse\ndeny:\n  words: [private-phrase]\n")
+    (folder / "policy.yml").write_text(sharing, encoding="utf-8")
+    (folder / "people.yml").write_text("version: 1\npeople:\n  - handle: bob\n    emails: [bob@example.com]\n"
+                                       "  - handle: alice\n    emails: [alice@example.com]\n", encoding="utf-8")
+    git(repo, "add", ".orchestraty")
+    git(repo, "commit", "-m", "team policy")
+    tip = git(repo, "rev-parse", "HEAD")
+    shadow = remote.Shadow(state, common)
+    shadow.create()
+    git(shadow.path, "update-ref", f"{remote.REF_ROOT}/origin/HEAD", tip)
+    agreed = policy.parse(sharing.replace("task: confirmed", "task: ticket").encode()).normalised()
+    team.save_settings(state, common, on=True, consented=agreed, narrow={"unpushed": False})
+    sid = "team-3fa94c2b1d0e"
+    finding = Finding(f"O3|a.py::charge|{sid}|receiver|b.py", "O3", "strong", (sid, "receiver"),
+                      changer=sid, receiver="receiver", symbol="a.py::charge", file="b.py")
+    rec = Record(state.record)
+    try:
+        with rec.transaction():
+            rid = rec.repo_id(common)
+            row = {"repo_id": rid, "base_commit": tip, "base_guessed": 0, "started": S, "last_seen": 2 * S,
+                   "state": "live", "turn": "", "note": ""}
+            rec.put_session(dict(row, id="receiver", agent="claude", cwd=str(repo), worktree=str(repo), branch="main"))
+            rec.put_session(dict(row, id=sid, agent="team", cwd="", worktree="", branch="origin/feat/refunds"))
+            rec.put_team_session({"session_id": sid, "repo_id": rid, "remote": "origin", "branch": "feat/refunds",
+                                  "people": ["bob"], "own": 0, "writers": [], "evidence": "commits", "tip": tip,
+                                  "tip_time": 2, "as_of": 2, "agents": ["codex"], "task": "", "merged": "",
+                                  "contained_in": [], "builds_on": []})
+            rec.put_finding(rid, finding, 3 * S)
+            rec.add_note(finding.key, "receiver", "edit", "notes/receiver/edit/o3.json", "bob's feat/refunds changed charge",
+                         3 * S, cause_ts=2 * S)
+            rec.add_note("tclaim|00000000000000aa", "receiver", "next", "notes/receiver/next.json", "bob claimed b.py",
+                         4 * S, cause_ts=2 * S)
+    finally:
+        rec.close()
+    return common, sid
+
+
+def test_team_settings_show_the_effective_policy_per_repository(srv, team_scene):
+    common, _ = team_scene
+    code, _, body = ask(srv, "GET", "/api/config")
+    assert code == 200
+    matching, local = json.loads(body)["repos"]
+    assert matching["common_dir"] == common and "team" not in local
+    assert matching["team"] == {"remote": "origin", "enabled": True, "visibility": "private",
+                                "share": {"claims": True, "task": "ticket", "unpushed": False, "activity": True},
+                                "people": ["alice", "bob"], "unlisted": "refuse", "reason": ""}
+    assert b"@example.com" not in body and b"private-phrase" not in body
+
+
+def test_team_settings_say_when_the_policy_keeps_sharing_off(srv, state, team_scene):
+    common, sid = team_scene
+    team.save_settings(state, common, consented=None)
+    code, _, body = ask(srv, "GET", "/api/config")
+    assert code == 200
+    sharing = json.loads(body)["repos"][0]["team"]
+    assert not sharing["enabled"]
+    assert sharing["reason"] == "you have not agreed to this repository's team policy"
+    status = json.loads(ask(srv, "GET", "/api/status")[2])
+    assert status["repositories"][0]["team"]["sessions"] == []
+    assert json.loads(ask(srv, "GET", "/api/notes")[2])["total"] == 1
+    assert ask(srv, "GET", "/api/sessions/" + sid)[0] == 404
+
+
+def test_team_settings_include_an_automatically_watched_repository(srv, state, team_scene):
+    common, _ = team_scene
+    assert config.unwatch(state, common)
+    assert config.set_watch_all(state, True)
+    code, _, body = ask(srv, "GET", "/api/config")
+    assert code == 200
+    (matching,) = [r for r in json.loads(body)["repos"] if r["common_dir"] == common]
+    assert matching["team"]["enabled"]
+
+
+def test_the_api_shows_committed_teammate_work_and_marks_team_notes(srv, team_scene):
+    common, sid = team_scene
+    status = json.loads(ask(srv, "GET", "/api/status")[2])
+    (theirs,) = status["repositories"][0]["team"]["sessions"]
+    assert theirs["id"] == sid and theirs["state"] == "live" and theirs["branch"] == "origin/feat/refunds"
+    assert theirs["team"]["people"] == ["bob"] and theirs["team"]["evidence"] == "commits"
+    assert not theirs["team"]["merged"]
+    session = json.loads(ask(srv, "GET", "/api/sessions/" + sid)[2])["session"]
+    assert session["team"] == theirs["team"]
+    activity = json.loads(ask(srv, "GET", "/api/notes")[2])
+    claim, overlap, local = activity["notes"]
+    assert [claim["rule"], overlap["rule"], local["rule"]] == ["tclaim", "O3", "O3"]
+    for note in (claim, overlap):
+        assert note["origin"] == "team"
+        assert note["repository"] == {"name": "repo", "common_dir": common}
+        assert "bob" in note["text"]
+    assert local["text"] == "a note" and "origin" not in local
+
+
+def test_team_work_and_notes_are_hidden_after_sync_is_switched_off(srv, state, team_scene):
+    common, sid = team_scene
+    team.save_settings(state, common, on=False)
+    for path, key in (("/api/status", "repositories"), ("/api/config", "repos")):
+        code, _, body = ask(srv, "GET", path)
+        assert code == 200
+        assert all("team" not in r for r in json.loads(body)[key])
+    code, _, body = ask(srv, "GET", "/api/notes")
+    assert code == 200
+    activity = json.loads(body)
+    assert activity["total"] == 1 and activity["notes"][0]["text"] == "a note"
+    assert sid not in activity["sessions"]
+    assert ask(srv, "GET", "/api/sessions/" + sid)[0] == 404
+    recipient = json.loads(ask(srv, "GET", "/api/sessions/receiver")[2])
+    assert recipient["notes_received"] == [] and sid not in recipient["sessions"]
 
 
 def test_an_unchanged_answer_gets_a_304(srv, state, tmp_path):
