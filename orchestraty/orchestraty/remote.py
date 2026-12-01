@@ -51,8 +51,11 @@ PRUNE_TIMEOUT = 600              # seconds pruning the shadow's objects may take
 PUSHED = ("new", "fast-forward", "forced", "up to date")        # PushResult kinds where the remote has our tip
 MAX_BACKOFF_SECONDS = 3600
 PROTOCOLS = "file:git:http:https:ssh"
-_BROKEN = re.compile(r"could not read|bad object|missing (?:blob|tree|commit)|unable to read|not a valid object|"
-                     r"invalid object|corrupt", re.I)
+# git's words for an object the shadow lacks. Not "Could not read from remote repository": that is
+# git's line for any remote it cannot reach (an ssh failure, a missing path), and remaking the
+# shadow then would throw away everything fetched, while offline.
+_BROKEN = re.compile(r"could not read(?! from remote repository)|bad object|missing (?:blob|tree|commit)|"
+                     r"unable to read|not a valid object|invalid object|corrupt", re.I)
 _USERINFO = re.compile(r"(?<=://)[^/@\s]+@")
 _SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 _DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
