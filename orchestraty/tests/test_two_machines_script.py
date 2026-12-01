@@ -65,5 +65,6 @@ def test_bob_recovers_after_an_outage_and_stops_showing_the_merge(two_machines):
     output = two_machines.stdout
     assert "bob's fetch failed while offline" in output
     assert "bob did not see alice's next push while offline" in output
+    assert "bob still showed alice's branch while offline" in output
     assert "bob saw alice's next push after reconnecting" in output
     assert "alice's merged branch is gone from status" in output
