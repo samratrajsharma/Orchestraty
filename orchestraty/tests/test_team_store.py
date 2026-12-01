@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from orchestraty import gitio, remote
-from orchestraty.team import commands, identity, seal, store, teamfile
+from orchestraty.team import commands, identity, policy, seal, store, sync, teamfile
 from team_harness import NS, Machine, run_git, team  # noqa: F401  (fixtures)
 
 pytestmark = pytest.mark.heavy        # git-heavy: the quick Windows run in CI leaves it to the full run
@@ -46,16 +46,16 @@ def send(machine, sealed=None, compact_commits=store.COMPACT_COMMITS):
     return commit, sent
 
 
-def sealed_with(machine, last_seen, seq):
+def sealed_with(machine, last_seen, seq, line="", effective=None):
     """A record of one live session last seen at `last_seen`: content that changes with it."""
     _, _, _, _, eff = commands.effective_for(machine.state, common(machine))
     device = identity.Device.load(machine.state)
     base = run_git(machine.clone, "rev-parse", "origin/main")
     blob = run_git(machine.clone, "rev-parse", "origin/main:.orchestraty/policy.yml")
     facts = seal.SessionFacts(id=device.session_id("A1"), agent="claude", state="live", started=1_795_000_020,
-                              last_seen=last_seen, branch="feat/refunds", base=base)
-    return seal.seal(seal.Projection("0.2.0", blob, (facts,)), eff, identity.Me(machine.name, True), device, seq,
-                     last_seen)
+                              last_seen=last_seen, branch="feat/refunds", base=base, line=line)
+    return seal.seal(seal.Projection("0.2.0", blob, (facts,)), effective or eff, identity.Me(machine.name, True),
+                     device, seq, last_seen)
 
 
 def ref_on_remote(team, machine):  # noqa: F811
@@ -104,6 +104,41 @@ def test_unchanged_snapshot_writes_no_commit(team):  # noqa: F811
     again, sent = send(alice)
     assert again is None and sent.kind == "unchanged"
     assert run_git(team.remote, "rev-list", "--count", ref_on_remote(team, alice)) == "1"
+
+
+def test_an_unsent_record_cannot_leave_as_history_after_sharing_is_narrowed(team):  # noqa: F811
+    alice = team.alice
+    started(alice)
+    fetch(alice)
+    outbox = outbox_of(alice)
+    now = alice.clock() / NS
+    allowed = policy.parse("version: 1\nsync: on\nvisibility: private\nshare:\n  task: confirmed\n")
+    marker = "Refund review stays on this machine"
+    first = sealed_with(alice, now, 1, marker, policy.effective(allowed, allowed))
+    pending = outbox.write(first, now)
+    assert marker.encode() in first.data and not ref_on_remote(team, alice)
+    narrow = policy.effective(allowed, allowed, {"task": "none"})
+    second = sealed_with(alice, now, outbox.next_seq(), marker, narrow)
+    outbox.write(second, now)
+    assert outbox.push(team.url).kind == "pushed"
+    ref = ref_on_remote(team, alice)
+    assert pending not in run_git(team.remote, "rev-list", ref).splitlines()
+    for commit in run_git(team.remote, "rev-list", ref).splitlines():
+        assert marker not in run_git(team.remote, "cat-file", "blob", f"{commit}:record.json")
+
+
+def test_unlisted_writer_cannot_send_after_the_policy_is_narrowed(team):  # noqa: F811
+    alice = team.alice
+    alice.team_on()
+    path = alice.clone / ".orchestraty" / "policy.yml"
+    path.write_text(path.read_text(encoding="utf-8") + "people:\n  unlisted: refuse\n", encoding="utf-8")
+    run_git(alice.clone, "commit", "-qam", "share only for listed people")
+    run_git(alice.clone, "push", "-q", "origin", "HEAD:main")
+    fetch(alice)
+    run_git(alice.clone, "config", "user.email", "former@example.com")
+    result = sync.send(alice.state, common(alice), alice.clock() / NS, alice.clock())
+    assert "held:" in result.result and "not in .orchestraty/people.yml" in result.result
+    assert not run_git(team.remote, "for-each-ref", "refs/orchestraty", store.BRANCH)
 
 
 def test_chain_compacts_and_reader_reads_the_tip(team):  # noqa: F811

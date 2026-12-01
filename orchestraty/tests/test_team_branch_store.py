@@ -9,8 +9,8 @@ import pytest
 from orchestraty import remote
 from orchestraty.coordinator.record import Record
 from orchestraty.coordinator.team import session_id
-from orchestraty.team import store, teamfile
-from team_harness import BILLING, Machine, publish_raw, run_git, team, refusing_remote  # noqa: F401  (fixtures)
+from orchestraty.team import store, sync, teamfile
+from team_harness import BILLING, NS, Machine, publish_raw, run_git, team, refusing_remote  # noqa: F401  (fixtures)
 
 pytestmark = pytest.mark.heavy        # git-heavy: the quick Windows run in CI leaves it to the full run
 
@@ -82,6 +82,38 @@ def test_a_host_hiding_custom_refs_falls_back_to_the_branch(team, refusing_remot
 
 def test_a_pre_receive_refusal_falls_back_too(team, refusing_remote, tmp_path):  # noqa: F811
     falls_back(refusing_remote.hook, tmp_path, team)
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_a_secret_shaped_git_email_never_becomes_commit_metadata(team, refusing_remote, tmp_path, fallback):  # noqa: F811
+    remote_path = refusing_remote.hidden if fallback else team.remote
+    alice = Machine(tmp_path, "sender", "alice@example.com", remote_path, team.alice.git, team.clock)
+    try:
+        alice.team_on()
+        secret = "pass" + "word=" + "example" + "0384@unit.invalid"
+        run_git(alice.clone, "config", "user.email", secret)
+        result = sync.send(alice.state, common(alice), team.clock() / NS, team.clock())
+        refs = run_git(remote_path, "for-each-ref", "--format=%(objectname)", "refs/orchestraty", BRANCH)
+        for tip in refs.splitlines():
+            assert secret not in run_git(remote_path, "cat-file", "commit", tip)
+        assert result.result.startswith("held:") and secret not in result.result
+        assert not refs
+    finally:
+        alice.close()
+
+
+def test_the_fallback_does_not_publish_a_tree_with_project_files(team, refusing_remote, tmp_path):  # noqa: F811
+    remote_path = refusing_remote.hidden
+    project = run_git(remote_path, "rev-parse", "refs/heads/main")
+    run_git(remote_path, "update-ref", BRANCH, project)
+    alice = Machine(tmp_path, "sender", "alice@example.com", remote_path, team.alice.git, team.clock)
+    try:
+        alice.team_on()
+        result = sync.send(alice.state, common(alice), team.clock() / NS, team.clock())
+        assert run_git(remote_path, "rev-parse", BRANCH) == project
+        assert result.result.startswith("held:") and "records branch" in result.result
+    finally:
+        alice.close()
 
 
 def test_two_writers_race_on_the_branch_and_both_land(team, refusing_remote, tmp_path, monkeypatch):  # noqa: F811

@@ -30,7 +30,7 @@ line) or ``note`` (worth knowing, not a problem). The checks, in order:
 * inside a repository with team sync on, the team checks (``team.checks``): the git email, the
   policy and the people file in force, the probe's last answer, a policy that widened, a working
   copy of the policy that differs, the secret scanner's self-test, and what the shadow cannot use;
-  with team sync off, a note when the repository's own ``origin/HEAD`` has a policy. All offline;
+  with team sync off, check a policy asking to share on the locally known default branch. All offline;
 * inside a repository, the time its first index takes: the engine reading every file at HEAD
   with no cache, as the coordinator does before the first note about that repository can come.
 

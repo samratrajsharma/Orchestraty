@@ -1,9 +1,11 @@
-"""When a teammate's branch counts as merged (team/merged.py), the first check that holds winning:
-an ancestor of the default branch; else a merge of it into the default branch that changes
-nothing (a squash, a rebase, a cherry-pick: git 2.38 or later); else a whole change equal to a
-commit on the default branch since the branch's base (a squash merge followed by more edits).
-The default branch's patch ids are worked out once per tip, and only for its new commits."""
+"""Check which teammate changes are present on the current default branch.
+
+Trial merges find work under different commit IDs and show any work that remains. Patch IDs
+cover older Git and edits that make a trial conflict, including partial picks and reverts.
+"""
 import subprocess
+
+import pytest
 
 from orchestraty import remote
 from orchestraty.paths import State
@@ -78,6 +80,82 @@ def test_merge_commit_is_ancestor(tmp_path, git):  # noqa: F811
     git(top, "merge", "-q", "--no-ff", "-m", "merge feat", "feat")
     tip, default = tips(top)
     assert merged.merged(shadow, tip, default, base, merged.PatchIds()) == "ancestor"
+
+
+@pytest.mark.parametrize("method", ["rebase", "cherry-pick"])
+def test_both_commits_can_land_under_different_ids(tmp_path, git, method):  # noqa: F811
+    top, shadow, base = setup(tmp_path)
+    if method == "rebase":
+        git(top, "checkout", "-q", "-b", "rebased", "feat")
+        git(top, "rebase", "-q", "main")
+        git(top, "checkout", "-q", "main")
+        git(top, "merge", "-q", "--ff-only", "rebased")
+    else:
+        commits = git(top, "rev-list", "--reverse", f"{base}..feat").splitlines()
+        git(top, "cherry-pick", *commits)
+    tip, default = tips(top)
+    assert subprocess.run(["git", "merge-base", "--is-ancestor", tip, default],
+                          cwd=top, capture_output=True).returncode == 1
+    assert merged.merged(shadow, tip, default, base, merged.PatchIds()) == "merge-tree"
+
+
+def test_a_cherry_picked_prefix_leaves_the_remaining_change_to_the_same_line(tmp_path, git):  # noqa: F811
+    top, shadow, base = setup(tmp_path)
+    git(top, "checkout", "-q", "-b", "fee", "feat^")
+    tip = commit(top, {"pkg/billing.py": CHARGE.replace("currency)", "currency, tax, fee)")}, "fee")
+    git(top, "checkout", "-q", "main")
+    git(top, "cherry-pick", "feat^")
+    default = git(top, "rev-parse", "main")
+    result = merged.coverage(shadow, tip, default, base, merged.PatchIds())
+    assert result.how == ""
+    rc, diff = shadow.git(["diff", "--no-ext-diff", result.view_base, result.view_tip], raw=True)
+    assert rc == 0
+    assert b"-def charge(amount, currency, tax):" in diff
+    assert b"+def charge(amount, currency, tax, fee):" in diff
+    assert b"pkg/other.py" not in diff
+
+
+def test_reverting_only_the_last_change_of_a_squash_reopens_only_that_change(tmp_path, git):  # noqa: F811
+    top, shadow, base = setup(tmp_path)
+    git(top, "checkout", "-q", "-b", "fee", "feat^")
+    tip = commit(top, {"pkg/billing.py": CHARGE.replace("currency)", "currency, tax, fee)")}, "fee")
+    git(top, "checkout", "-q", "main")
+    git(top, "merge", "-q", "--squash", "fee")
+    git(top, "commit", "-q", "-m", "tax and fee")
+    ids = merged.PatchIds()
+    assert merged.merged(shadow, tip, git(top, "rev-parse", "main"), base, ids) == "merge-tree"
+    git(top, "revert", "--no-edit", tip)
+    result = merged.coverage(shadow, tip, git(top, "rev-parse", "main"), base, ids)
+    assert result.how == ""
+    rc, diff = shadow.git(["diff", "--no-ext-diff", result.view_base, result.view_tip], raw=True)
+    assert rc == 0
+    assert b"-def charge(amount, currency, tax):" in diff
+    assert b"+def charge(amount, currency, tax, fee):" in diff
+
+
+@pytest.mark.parametrize("method", ["merge", "squash"])
+def test_only_a_revert_that_brings_the_work_back_reopens_it(tmp_path, git, method):  # noqa: F811
+    top, shadow, base = setup(tmp_path)
+    if method == "merge":
+        git(top, "merge", "-q", "--no-ff", "-m", "merge feat", "feat")
+        integrated = git(top, "rev-parse", "HEAD")
+        revert_args = ("-m", "1")
+        reason = "ancestor"
+    else:
+        integrated = squash(top)
+        revert_args = ()
+        reason = "merge-tree"
+    tip, default = tips(top)
+    ids = merged.PatchIds()
+    assert merged.merged(shadow, tip, default, base, ids) == reason
+    unrelated = commit(top, {"pkg/other.py": "X = 3\n"}, "more work on main")
+    git(top, "revert", "--no-edit", unrelated)
+    assert merged.merged(shadow, tip, git(top, "rev-parse", "HEAD"), base, ids) == reason
+    git(top, "revert", "--no-edit", *revert_args, integrated)
+    reverted = git(top, "rev-parse", "HEAD")
+    assert merged.merged(shadow, tip, reverted, base, ids) == ""
+    git(top, "revert", "--no-edit", reverted)
+    assert merged.merged(shadow, tip, git(top, "rev-parse", "HEAD"), base, ids) == reason
 
 
 def test_an_unmerged_branch_is_not_merged(tmp_path, git):  # noqa: F811

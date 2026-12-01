@@ -168,6 +168,78 @@ def test_task_line_needs_confirmation_and_the_scan(device):
     assert only(sealed(device, facts(line="Refund flow for partial captures"))).line == "Refund flow for partial captures"
 
 
+def test_short_credentials_are_withheld_from_paths_and_task_lines(device):
+    path = "billing/pass" + "word=x"
+    line = "Rotate to" + "ken: 2x"
+    work = dataclasses.replace(WORK, files=WORK.files + ((path, "M"),))
+    out = sealed(device, facts(work=work, line=line))
+    assert only(out).work.files == WORK.files and only(out).line is None
+    assert path.encode() not in out.data and line.encode() not in out.data
+    assert [(w.field, w.rule) for w in out.withheld] == [
+        ("sessions[].task.line", "assignment"), ("sessions[].work.files[]", "assignment")]
+
+
+def test_assignment_label_inside_a_word_is_kept(device):
+    path = "billing/notapassword=temporary.py"
+    line = "Review notapassword=temporary handling"
+    work = dataclasses.replace(WORK, files=WORK.files + ((path, "M"),))
+    out = sealed(device, facts(work=work, line=line))
+    assert only(out).work.files == work.files and only(out).line == line
+
+
+@pytest.mark.parametrize("path", ["/home/example/private.ini", r"C:\Users\example\private.ini",
+                                r"\\example\share\private.ini", "~/private.ini", "file:///home/example/private.ini"])
+def test_confirmed_task_line_with_local_path_is_withheld(device, path):
+    out = sealed(device, facts(line=f"Review {path}"))
+    assert only(out).line is None and b"private.ini" not in out.data
+    assert [(w.field, w.rule) for w in out.withheld] == [("sessions[].task.line", "absolute-path")]
+
+
+def test_confirmed_task_line_keeps_relative_paths_and_web_links(device):
+    line = "Review billing/invoice.py with https://example.com/issues/42"
+    assert only(sealed(device, facts(line=line))).line == line
+
+
+def test_remote_branch_alias_must_follow_branch_policy(device):
+    eff = effective(ALL_ON + 'branches:\n  share: ["feat/*"]\n  never: ["feat/private-*"]\n')
+    for branch in ("feat/private-alias", "ops/internal"):
+        pushed = recordfile.Pushed(f"refs/heads/{branch}", sha(4))
+        out = sealed(device, facts(pushed=pushed), eff=eff)
+        assert out.record.sessions == () and branch.encode() not in out.data
+        assert [(w.field, w.rule) for w in out.withheld] == [("sessions[].pushed.ref", "branch-policy")]
+    pushed = recordfile.Pushed("refs/heads/feat/renamed", sha(4))
+    assert only(sealed(device, facts(pushed=pushed), eff=eff)).pushed == pushed
+
+
+@pytest.mark.parametrize("changes,field", [
+    ({"reasons": ("moved from billing/legacy.py",), "breaks": ()}, "reasons[]"),
+    ({"moved_from": "billing/legacy.py::Invoice.total"}, "moved_from"),
+])
+def test_deny_path_withholds_a_move_from_that_path(device, changes, field):
+    eff = effective(ALL_ON.replace("customers/**", "billing/legacy.py"))
+    symbol = dataclasses.replace(SYMBOL, kind="moved", **changes)
+    work = dataclasses.replace(WORK, files=WORK.files + (("billing/legacy.py", "D"),), symbols=(symbol,))
+    out = sealed(device, facts(work=work), eff=eff)
+    assert only(out).work.files == WORK.files and only(out).work.symbols == ()
+    assert b"billing/legacy.py" not in out.data
+    assert [(w.field, w.rule) for w in out.withheld] == [
+        ("sessions[].work.files[]", "deny-path"), (f"sessions[].work.symbols[].{field}", "deny-path")]
+
+
+def test_a_move_from_a_shared_path_keeps_its_origin(device):
+    symbol = dataclasses.replace(SYMBOL, kind="moved", reasons=("moved from billing/legacy.py",), breaks=(),
+                                 moved_from="billing/legacy.py::Invoice.total")
+    out = sealed(device, facts(work=dataclasses.replace(WORK, symbols=(symbol,))))
+    assert only(out).work.symbols == (symbol,)
+
+
+def test_writer_handle_must_follow_the_deny_words(device):
+    me = identity.Me("acme-bank", True)
+    with pytest.raises(seal.SealError, match="writer.person fails deny-word") as error:
+        seal.seal(projection(), effective(), me, device, 7, NOW)
+    assert me.person not in str(error.value)
+
+
 def test_oversized_field_is_withheld_by_grammar(device):
     long_path = "/".join(["a" * 99] * 50)                                      # 5,000 characters
     out = sealed(device, facts(work=dataclasses.replace(WORK, files=WORK.files + ((long_path, "M"),))))

@@ -4,9 +4,9 @@
 ``refs/orch-out/<remote>/record``. Each record is one commit whose tree holds only
 ``record.json``, made with git's plumbing in the shadow, so it goes into the shadow's own objects
 and the user's repository is never written. The commit is named by the person's handle and git
-email, dated in UTC and never signed. A record whose content is what the outbox already holds
-makes no commit. Before a write, a chain of ``team_compact_commits`` commits, or one whose root
-is 30 days old, starts again from a root commit.
+email, dated in UTC and never signed. An unchanged published record or a matching pending
+commit makes no new commit. A replacement keeps only already shared history. A chain of
+``team_compact_commits`` commits, or one whose root is 30 days old, starts again from a root.
 
 **The push** goes to ``refs/orchestraty/<person>/<device>`` on the team remote, as a connection of
 its own that never prompts, with a lease on the value the last team fetch read there: it can
@@ -32,7 +32,7 @@ from contextlib import contextmanager
 
 from orchestraty import gitio, remote
 from orchestraty.coordinator.lock import Lock
-from orchestraty.team import grammar, recordfile, seal, teamfile
+from orchestraty.team import grammar, identity, recordfile, seal, teamfile
 
 OUTBOX = "refs/orch-out/{}/record"
 RECORDS = "refs/orch-team/{}/records"
@@ -147,11 +147,9 @@ def read_branch_writers(shadow, remote_name):
     for entry in out.split("\0") if rc == 0 else []:
         meta, tab, path = entry.partition("\t")
         fields, parts = meta.split(), path.split("/")
-        if not tab or len(fields) != 4 or fields[:2] != ["100644", "blob"] or len(parts) != 3:
+        if not tab or len(fields) != 4 or fields[:2] != ["100644", "blob"] or not _record_path(path):
             continue
-        person, device = parts[1], parts[2][:-len(".json")] if parts[2].endswith(".json") else ""
-        if not (grammar.person(person) and grammar.device(device)):
-            continue
+        person, device = parts[1], parts[2][:-len(".json")]
         rc, log = shadow.git(["log", "-1", "--format=%H %ae", tip, "--", path])
         commit, _, author = log.strip().partition(" ")
         if int(fields[3]) > recordfile.MAX_BYTES:
@@ -169,6 +167,21 @@ def _rev(shadow, ref):
     return out.strip() if rc == 0 else ""
 
 
+def _author(person, email, written):
+    """Both stores write the same checked identity and UTC time into the commit."""
+    if not grammar.person(person) or not identity.shareable_email(email):
+        raise seal.SealError(identity.UNSAFE_EMAIL)
+    stamp = f"{written} +0000"
+    return {"GIT_AUTHOR_NAME": person, "GIT_COMMITTER_NAME": person, "GIT_AUTHOR_EMAIL": email,
+            "GIT_COMMITTER_EMAIL": email, "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp}
+
+
+def _record_path(path):
+    parts = path.split("/")
+    return (len(parts) == 3 and parts[0] == "records" and grammar.person(parts[1])
+            and parts[2].endswith(".json") and grammar.device(parts[2][:-len(".json")]))
+
+
 class BranchStore:
     """This device's record in the records branch, for a host that refuses custom refs."""
 
@@ -182,12 +195,21 @@ class BranchStore:
         """Write the record's bytes as this writer's file on the branch and push it with a lease
         on the tip it was built on: a writer that pushed meanwhile makes it fetch and build again,
         at most three times. Returns a Sent (pushed, unchanged, stale, refused or failed)."""
+        try:
+            seal.verify(data)
+            names = _author(self.person, self.email, record.written)
+            if (record.person, record.device) != (self.person, self.device) or recordfile.dumps(record) != data:
+                raise seal.SealError("the record does not match the writer and the sealed bytes")
+        except (seal.SealError, ValueError):
+            return Sent("held", "the records branch write did not pass the outgoing checks")
         result = None
         for _ in range(BRANCH_TRIES):
             if not self._fetch_branch(url, ssh_configured):
                 return Sent("failed", "the records branch could not be fetched")
             tip = _rev(self.shadow, self.seen)
-            commit = self._commit(tip, data, record, now, stale_days)
+            if tip and not self._record_tree(tip):
+                return Sent("held", "the records branch contains files other than team records")
+            commit = self._commit(tip, data, record, now, stale_days, names)
             result = self.shadow.push(url, commit, BRANCH, tip, ssh_configured=ssh_configured)
             if result.kind in ("new", "fast-forward", "forced", "up to date"):
                 self.shadow.git(["update-ref", self.seen, commit])
@@ -203,7 +225,12 @@ class BranchStore:
             return False
         return True
 
-    def _commit(self, tip, data, record, now, stale_days):
+    def _record_tree(self, tip):
+        rc, listing = self.shadow.git(["ls-tree", "-r", "-z", tip])
+        return rc == 0 and all(e.startswith("100644 blob ") and _record_path(e.partition("\t")[2])
+                               for e in listing.split("\0") if e)
+
+    def _commit(self, tip, data, record, now, stale_days, names):
         """A commit of the branch with this writer's file, on `tip` (or an orphan one holding the
         files still fresh, when the branch has grown past BRANCH_COMPACT_COMMITS)."""
         blob = self._out(["hash-object", "-w", "--stdin"], data=data)
@@ -223,9 +250,6 @@ class BranchStore:
         self._out(["update-index", "--add", "--cacheinfo", f"100644,{blob},{self.path}"], env=env)
         tree = self._out(["write-tree"], env=env)
         os.remove(index)
-        stamp = f"{record.written} +0000"
-        names = {"GIT_AUTHOR_NAME": self.person, "GIT_COMMITTER_NAME": self.person, "GIT_AUTHOR_EMAIL": self.email,
-                 "GIT_COMMITTER_EMAIL": self.email, "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp}
         message = f"orchestraty records: {self.person}/{self.device} {record.seq} [skip ci]"
         return self._out(["commit-tree", "--no-gpg-sign", tree] + (["-p", tip] if tip and not compact else [])
                          + ["-m", message], env=names)
@@ -301,35 +325,66 @@ class Outbox:
 
     # writing
     def write(self, sealed, now, compact_commits=COMPACT_COMMITS):
-        """Write a sealed record as the outbox's next commit. None when it holds nothing the
-        last one did not, but `written` and `seq`. Its bytes are checked again first, so only
-        what seal() made is ever pushed. Raises seal.SealError, Clash, or gitio.GitError."""
+        """Write a sealed record as the outbox's next commit. Reuse a published or matching
+        pending commit when only `written` and `seq` differ. Raises seal.SealError, Clash, or
+        gitio.GitError."""
         if sealed.data is None:
             raise seal.SealError(f"the record is held back: {sealed.held}")
         seal.verify(sealed.data)
         record = recordfile.parse_structure(sealed.data).record
         if (record.person, record.device) != (self.person, self.device):
             raise seal.SealError("the record names another writer")
+        env = _author(self.person, self.email, record.written)
         self.shadow.ensure()
-        parent = self.parent()
-        before = self._record(parent) if parent else None
+        previous = self.parent()
+        before = self._record(previous) if previous else None
+        parent = self._published()
         if before is not None and recordfile.content_key(before) == recordfile.content_key(record):
-            return None
+            if previous == parent or self._pending_matches(previous, parent, before):
+                return None
         expected_seq = before.seq + 1 if before is not None else 1
         if record.seq != expected_seq:
             raise seal.SealError(f"the record's seq is {record.seq}, not the next one ({expected_seq})")
         compact = bool(parent) and self._compaction_due(parent, now, compact_commits)
         blob = self._out(["hash-object", "-w", "--stdin"], data=sealed.data)
         tree = self._out(["mktree"], data=f"100644 blob {blob}\trecord.json\n".encode("ascii"))
-        stamp = f"{record.written} +0000"
-        env = {"GIT_AUTHOR_NAME": self.person, "GIT_COMMITTER_NAME": self.person, "GIT_AUTHOR_EMAIL": self.email,
-               "GIT_COMMITTER_EMAIL": self.email, "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp}
         message = f"orchestraty record {record.seq}" + (" (compacted)" if compact else "")
         commit = self._out(["commit-tree", "--no-gpg-sign", tree] + (["-p", parent] if parent and not compact else [])
                            + ["-m", message], env=env)
         self._out(["update-ref", self.ref, commit])
         teamfile.update(self.shadow, seq=record.seq)
         return commit
+
+    def _published(self):
+        """Only an already shared record can be an ancestor of another outgoing record."""
+        kept = teamfile.read(self.shadow)
+        sent = kept.get("last_pushed")
+        if kept.get("store") == "branch" and grammar.sha(sent):
+            tip = self._commit(sent)
+            record = self._record(tip) if tip else None
+            if record is not None and (record.person, record.device) == (self.person, self.device):
+                return tip
+        return self.remote_tip()
+
+    def _pending_matches(self, tip, published, record):
+        """Reuse a pending write only if its parent, commit envelope and bytes are safe to send."""
+        rc, raw = self.shadow.git(["cat-file", "commit", tip], raw=True)
+        header, _, message = raw.partition(b"\n\n")
+        tree, _, fields = header.partition(b"\n")
+        who = f"{self.person} <{self.email}> {record.written} +0000".encode("ascii")
+        own = b"author " + who + b"\ncommitter " + who
+        subject = f"orchestraty record {record.seq}".encode("ascii")
+        if (rc != 0 or not tree.startswith(b"tree ") or fields not in (own, b"parent " + published.encode() + b"\n" + own)
+                or message not in (subject + b"\n", subject + b" (compacted)\n")):
+            return False
+        rc, listing = self.shadow.git(["ls-tree", "-z", tip])
+        if rc != 0 or not listing.startswith("100644 blob ") or listing.partition("\t")[2] != "record.json\0":
+            return False
+        rc, data = self.shadow.git(["cat-file", "blob", f"{tip}:record.json"], raw=True)
+        try:
+            return rc == 0 and data == recordfile.dumps(record)
+        except ValueError:
+            return False
 
     def push(self, url, now=None, ssh_configured=False):
         """Push the outbox's tip to the remote with a lease. Returns a Sent: pushed, unchanged

@@ -88,6 +88,9 @@ def seal(projection, effective, me, device, seq, now):
     if not grammar.seq(seq):
         raise SealError("seq is out of range")
     gate = _Gate(effective, device.fingerprint)
+    rule = gate.failing(me.person, "person")
+    if rule:
+        raise SealError(f"writer.person fails {rule}")
     label = device.label if device.label and gate.keep(device.label, "label", "writer.label") else ""
     entries = [e for e in (gate.session(s) for s in projection.sessions) if e is not None]
     record = recordfile.Record(me.person, device.id, label, seq, _time(now), projection.tool, projection.policy,
@@ -110,13 +113,13 @@ def verify(data, effective=None):
     if parsed.unknown:
         raise SealError("the record holds a field no seal writes")
     record = parsed.record
-    for value, check, field in ((record.person, grammar.person, "writer.person"),
-                                (record.device, grammar.device, "writer.device"), (record.seq, grammar.seq, "seq"),
+    for value, check, field in ((record.device, grammar.device, "writer.device"), (record.seq, grammar.seq, "seq"),
                                 (record.written, grammar.time, "written"), (record.tool, grammar.tool, "tool"),
                                 (record.policy, grammar.sha, "policy")):
         if not check(value):
             raise SealError(f"{field} fails grammar")
     gate = _Gate(effective, None, strict=True)
+    gate.keep(record.person, "person", "writer.person")
     if record.label:
         gate.keep(record.label, "label", "writer.label")
     again = replace(record, sessions=tuple(e for e in (gate.session(s) for s in record.sessions) if e is not None))
@@ -153,12 +156,18 @@ class _Gate:
         """The rule a value fails, or None: its grammar, deny (paths, then words), the scanner."""
         if not self._grammar(value, kind):
             return "grammar"
+        if kind == "line" and grammar.has_local_path(value):
+            return "absolute-path"
         pol = self.effective
         if pol is not None:
             path = value.split("::", 1)[0] if kind == "symbol" else value if kind == "path" else None
+            if kind == "reason":
+                path = grammar.reason_path(value)
             if path is not None and pol.path_denied(path):
                 return "deny-path"
-            words = value[len("refs/heads/"):] if kind == "ref" and value.startswith("refs/heads/") else value
+            words = value[len("refs/heads/"):] if kind == "ref" else value
+            if kind == "ref" and not pol.branch_shared(words):
+                return "branch-policy"
             if kind != "sha" and pol.word_denied(words):
                 return "deny-word"
         hits = scan.scan(value, sha=kind == "sha")
@@ -179,7 +188,7 @@ class _Gate:
             return value.isidentifier() and value.isascii() and len(value) <= 64
         return {"branch": grammar.branch, "ref": grammar.ref, "sha": grammar.sha, "path": grammar.path,
                 "symbol": grammar.symbol, "reason": grammar.reason, "line": grammar.task_line,
-                "label": grammar.label}[kind](value)
+                "label": grammar.label, "person": grammar.person}[kind](value)
 
     def mend(self, ok, field, value, mended):
         """`value` when ok; otherwise the gate's `mended` value (an error under strict)."""
@@ -320,8 +329,10 @@ class _Gate:
                 and 0 <= lines[0] <= lines[1] <= MAX_LINE_NUMBER):
             self.hold(field + ".lines", "grammar", s.symbol)
             return None
-        if s.moved_from and not self.keep(s.moved_from, "path", field + ".moved_from"):
-            return None
+        if s.moved_from:
+            kind = "symbol" if "::" in s.moved_from else "path"
+            if not self.keep(s.moved_from, kind, field + ".moved_from"):
+                return None
         return recordfile.Symbol(s.symbol, s.kind, s.change, s.contract, reasons, breaks, s.file, lines, s.moved_from)
 
 

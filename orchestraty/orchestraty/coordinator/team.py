@@ -4,10 +4,10 @@ Each branch of the team remote that an admitted record names (its session's ``pu
 one session, whoever named it: two people on one branch are one session with both in
 ``people``, and a person's several devices fold into it. Entries of this machine's own device
 never come here; the person's other devices do, as ``own``. The branch is read from the commits
-the team fetch brought into the shadow, as a cloud agent's branch is: its tip is the shadow's
-ref (so a force push is taken as it is), its base our own merge base with the default branch,
-and what a record says of its base or its files is never used for it. What git says of a tip is
-worked out once per (tip, default tip). At most ``team_max_sessions`` branches, the newest first.
+the team fetch brought into the shadow. Its tip is the shadow's ref and its fork is found
+from Git. The record supplies neither the fork nor the files. The comparison can use the
+merge result so only work still missing from the default branch shows. It is worked out
+once per (tip, default tip). At most ``team_max_sessions`` branches, the newest first.
 """
 import hashlib
 from collections import namedtuple
@@ -19,8 +19,8 @@ from orchestraty.team import store
 
 TEAM_AGENT = sessionkinds.TEAM
 
-TeamFacts = namedtuple("TeamFacts", "sid branch tip base merged tip_time as_of people own writers agents task claims "
-                                    "pending")
+TeamFacts = namedtuple("TeamFacts", "sid branch tip base view_base view_tip merged tip_time as_of "
+                                    "people own writers agents task claims pending")
 
 
 def session_id(common_dir, remote_name, branch):
@@ -32,7 +32,7 @@ def session_id(common_dir, remote_name, branch):
 class TeamWork:
     def __init__(self, state):
         self.state = state
-        self._facts = {}                # (shadow, remote, branch) -> ((tip, default tip), (base, merged, tip time))
+        self._facts = {}                # (shadow, remote, branch) -> ((tip, default tip), (fork, coverage))
         self.patch_ids = merged_ladder.PatchIds()
         self._ancestors = {}            # (shadow, older, newer) -> whether older is an ancestor of newer
         self._apart = {}                # common_dir -> {frozenset((team sid, local sid))}
@@ -77,13 +77,14 @@ class TeamWork:
             self._ancestors[key] = rc == 0
         return self._ancestors[key]
 
-    def settle(self, common_dir, remote_name, admitted, me, fetched, now, max_sessions=50):
+    def settle(self, common_dir, remote_name, admitted, me, fetched, now, max_sessions=50, previous_base=None):
         """{session id: TeamFacts} of the branches the admitted records name. `admitted` is
         TeamSync.records' list, `me` this machine's person, `fetched` the branch names the last
         team fetch brought (None before one did), `now` in seconds. A branch the shadow does not
-        have is gone once a fetch asked for it, and pending until then."""
+        have is gone once a fetch asked for it, and pending until then. `previous_base` reads the
+        fork previously found on this machine for a session and tip, including after a restart."""
         shadow = remote.Shadow(self.state, common_dir)
-        default = _rev(shadow, f"refs/orch/{remote_name}/HEAD")
+        default, heads = _refs(shadow, remote_name)
         if not default:
             return {}
         named = {}
@@ -95,12 +96,15 @@ class TeamWork:
         out = {}
         for branch, entries in named.items():
             sid = session_id(common_dir, remote_name, branch)
-            tip = _rev(shadow, f"{store.HEADS.format(remote_name)}/{branch}")
-            base, how, tip_time = self._commit_facts(shadow, remote_name, branch, tip, default) if tip else ("", "", 0)
+            tip, tip_time = heads.get(branch, ("", 0))
+            base, how, view_base, view_tip = (
+                self._commit_facts(shadow, remote_name, branch, sid, tip, default, previous_base)
+                if tip else ("", "", "", ""))
             ticket = next((e.ticket for _, _, e, _ in entries if e.ticket), "")
             line = next((e.line for _, _, e, _ in entries if e.line), "")
             out[sid] = TeamFacts(
-                sid=sid, branch=branch, tip=tip, base=base, merged=how, tip_time=min(tip_time, int(now)),
+                sid=sid, branch=branch, tip=tip, base=base, view_base=view_base, view_tip=view_tip,
+                merged=how, tip_time=min(tip_time, int(now)),
                 as_of=min(max(w for _, _, _, w in entries), int(now)),
                 people=tuple(sorted({p for p, _, _, _ in entries if p != me})),
                 own=any(p == me for p, _, _, _ in entries),
@@ -113,22 +117,55 @@ class TeamWork:
         newest = sorted(out.values(), key=lambda f: (-max(f.as_of, f.tip_time), f.branch))[:max_sessions]
         return {f.sid: f for f in newest}
 
-    def _commit_facts(self, shadow, remote_name, branch, tip, default):
-        """(base, how merged, tip's commit time) for one tip, once per (tip, default tip)."""
+    def _commit_facts(self, shadow, remote_name, branch, sid, tip, default, previous_base):
+        """Find the fork and the remaining work once per (tip, default tip)."""
         key = (shadow.path, remote_name, branch)
         known = self._facts.get(key)
         if known is None or known[0] != (tip, default):
             rc, out = shadow.git(["merge-base", tip, default])
             base = out.strip() if rc == 0 else ""
-            how = merged_ladder.merged(shadow, tip, default, base, self.patch_ids)
-            rc, out = shadow.git(["log", "-1", "--format=%ct", tip])
-            known = ((tip, default), (base, how, int(out.strip()) if rc == 0 and out.strip().isdigit() else 0))
+            anchor = ""
+            if known is not None and known[0][0] == tip:
+                anchor = known[1][0]
+            elif known is None and previous_base is not None:
+                anchor = previous_base(sid, tip)
+            # Once the branch is integrated its merge-base can become its own tip.
+            if anchor and base and anchor != base and self._ancestor(shadow, anchor, base):
+                base = anchor
+            elif base == tip and tip != default:
+                base = _fork_before_merge(shadow, tip, default) or base
+            cover = merged_ladder.coverage(shadow, tip, default, base, self.patch_ids)
+            known = ((tip, default), (base, cover.how, cover.view_base or base, cover.view_tip or tip))
             self._facts[key] = known
         return known[1]
 
 
-def _rev(shadow, ref):
-    if not shadow.exists():
+def _fork_before_merge(shadow, tip, default):
+    """Find the fork even if this machine first saw a branch after a non-fast-forward merge."""
+    rc, history = shadow.git(["rev-list", "--first-parent", "--ancestry-path",
+                              f"--max-count={merged_ladder.MAX_COMMITS}", f"{tip}..{default}"])
+    commits = history.split() if rc == 0 else []
+    if not commits:
         return ""
-    rc, out = shadow.git(["rev-parse", "--verify", "--quiet", ref + "^{commit}"])
+    rc, out = shadow.git(["merge-base", tip, commits[-1] + "^1"])
     return out.strip() if rc == 0 else ""
+
+
+def _refs(shadow, remote_name):
+    """Read the default and all fetched team heads with one Git call."""
+    if not shadow.exists():
+        return "", {}
+    default_ref = f"refs/orch/{remote_name}/HEAD"
+    prefix = store.HEADS.format(remote_name) + "/"
+    rc, out = shadow.git(["for-each-ref", "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(committerdate:unix)",
+                          default_ref, prefix])
+    default, heads = "", {}
+    for line in out.splitlines() if rc == 0 else ():
+        ref, oid, kind, date = line.split("\0")
+        if kind != "commit":
+            continue
+        if ref == default_ref:
+            default = oid
+        elif ref.startswith(prefix):
+            heads[ref[len(prefix):]] = (oid, int(date) if date.isdigit() else 0)
+    return default, heads

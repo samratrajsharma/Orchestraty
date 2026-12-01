@@ -26,7 +26,7 @@ import threading
 from collections import namedtuple
 
 from orchestraty import config, remote, team
-from orchestraty.team import admit, commands, identity, people, pushwatch, store, teamfile, view
+from orchestraty.team import admit, commands, identity, people, pushwatch, seal, store, teamfile, view
 
 NS = 1_000_000_000
 PUSH_SETTLE_SECONDS = 3             # after a push, before the record goes: git push --all may go on
@@ -56,8 +56,8 @@ def send(state, common_dir, now, now_ns):
 
     with store.locked(shadow):
         try:
-            sealed = commands.sealed_now(state, common_dir, now)
             email = identity.my_email(common_dir)
+            sealed = commands.sealed_now(state, common_dir, now, email=email)
         except (commands.Refused, identity.NoEmail) as exc:
             return outcome(f"held: {exc}")
         if sealed.data is None:
@@ -65,7 +65,7 @@ def send(state, common_dir, now, now_ns):
         outbox = store.Outbox(shadow, chosen["remote"], sealed.record.person, sealed.record.device, email)
         try:
             commit = outbox.write(sealed, now, cfg["team_compact_commits"])
-        except store.Clash as exc:
+        except (store.Clash, seal.SealError) as exc:
             return outcome(f"held: {exc}", sealed)
         if commit is None and outbox.tip() == teamfile.read(shadow).get("last_pushed"):
             return None                                  # nothing new, and the remote has it

@@ -42,8 +42,8 @@ _NAMED = (
     ("jwt", _WORD + r"ey" r"J[A-Za-z0-9_-]{8,1024}\.ey" r"J[A-Za-z0-9_-]{8,4096}\.[A-Za-z0-9_-]{0,1024}"),
     ("private-key", r"-----BEGIN [A-Z ]{0,20}PRI" r"VATE KEY"),
     ("url-credentials", r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]{0,31}://[^\s/?#@:]{1,128}:[^\s/?#@]{1,256}@"),
-    ("assignment", r"(?i)(?:pass" r"word|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)\s{0,16}[:=]\s{0,16}"
-                   r"\S{8,255}"),
+    ("assignment", r"(?i)" + _WORD + r"(?:pass" r"word|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)"
+                   r"\s{0,16}[:=]\s{0,16}\S{1,255}"),
     ("azure-key", r"Account" r"Key=[A-Za-z0-9+/]{40,255}={0,2}"),
 )
 _COMPILED = tuple((rule, re.compile(pattern)) for rule, pattern in _NAMED)
