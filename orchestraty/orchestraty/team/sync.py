@@ -26,7 +26,7 @@ import threading
 from collections import namedtuple
 
 from orchestraty import config, gitio, remote, team
-from orchestraty.team import admit, commands, identity, people, pushwatch, recordfile, seal, store, teamfile, view
+from orchestraty.team import admit, commands, identity, people, probe, pushwatch, recordfile, seal, store, teamfile, view
 
 NS = 1_000_000_000
 PUSH_SETTLE_SECONDS = 3             # after a push, before the record goes: git push --all may go on
@@ -274,6 +274,8 @@ class TeamSync:
             return False, 0
         store.drop_unnamed(shadow, remote_name, found)
         self._names[common_dir] = found
+        if probe.https_form(url) and probe.due(shadow, now / NS):
+            probe.check(shadow, url, now / NS)          # weekly: a repository made public stops the sharing
         if self.log is not None:
             self.log.info("team fetch of %s: %d writers, %d branches named", common_dir,
                           len(store.read_writers(shadow, remote_name)), len(found))
@@ -361,7 +363,8 @@ class TeamSync:
         rc, head = shadow.git(["rev-parse", "--verify", "--quiet", f"refs/orch/{remote_name}/HEAD"]) \
             if shadow.exists() else (1, "")
         cfg = config.load(self.state)
-        key = (head.strip() if rc == 0 else "", json.dumps(team.settings(cfg, common_dir), sort_keys=True))
+        key = (head.strip() if rc == 0 else "", json.dumps(team.settings(cfg, common_dir), sort_keys=True),
+               probe.last(shadow)[0])
         kept = self._gates.get(common_dir)
         if kept is not None and kept[0] == key:
             return kept
