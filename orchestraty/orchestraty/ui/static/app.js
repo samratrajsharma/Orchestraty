@@ -10,6 +10,7 @@ const REPO_KEY = 'orch-ui-repo'
 const TOUR_KEY = 'orch-ui-tour-min'
 const EASE = 'cubic-bezier(.16, 1, .3, 1)'
 const AGENTS = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', git: 'plain git', cloud: 'cloud branch', team: 'teammate' }
+const TEAM_WORK = 'Committed, unmerged work'
 const STRENGTHS = ['strong', 'medium', 'weak']
 const STRENGTH_WORDS = {
   strong: ['Strong', 'Would break when merged. The affected agent hears before its next edit.'],
@@ -389,9 +390,15 @@ function repos () {
 function inChosen (commonDir) {
   return repos().some((r) => r.common_dir === commonDir)
 }
+function teamSyncs (r) {
+  return r.team && r.team.on && r.team.policy && r.team.policy.sync
+}
+function teamBranches (r) {
+  return teamSyncs(r) ? (r.team.sessions || []).filter((s) => s.state === 'live' && !(s.team && s.team.merged)) : []
+}
 function sessionsById () {
   const out = {}
-  for (const repo of allRepos()) for (const s of repo.sessions) out[s.id] = s
+  for (const repo of allRepos()) for (const s of [...repo.sessions, ...teamBranches(repo)]) out[s.id] = s
   return out
 }
 function liveSessions () {
@@ -416,13 +423,17 @@ let known = {}                     // every session the current view knows, by i
 function learn (map) {
   Object.assign(known, map || {})
 }
+function teammateName (s) {
+  const tm = s.team || s
+  return (tm.people || []).length ? tm.people.join(' and ') : (tm.own ? 'You, on another machine' : 'A teammate')
+}
 function sname (s, id) {
   if (!s) return String(id || '').slice(0, 8) || '?'
-  if (s.agent === 'team') {          // a teammate's branch, by who works on it: "bob · feat/refunds"
-    const who = (s.people || []).length ? s.people.join(' and ') : (s.own ? 'You, on another machine' : 'A teammate')
-    return who + ' · ' + String(s.branch || '').replace(/^[^/]*\//, '')
-  }
+  if (s.agent === 'team') return teammateName(s) + ' · ' + String(s.branch || '').replace(/^[^/]*\//, '')
   return baseName(s.worktree) || (s.branch ? s.branch : String(s.id).slice(0, 8))
+}
+function teamName (s) {
+  return h('span', { class: 'mono' }, sname(s))
 }
 const N = (id) => sname(known[id], id)
 function colorOf (id) {
@@ -446,7 +457,7 @@ function stateOf (s) {
   if (s.state !== 'live') return ['Ended', '', s.note || 'ended']
   if (s.agent === 'git') return ['Plain git', '', 'seen through git']
   if (s.agent === 'cloud') return ['Cloud branch', '', 'fetched from the remote']
-  if (s.agent === 'team') return ['Teammate', '', 'read from their commits']
+  if (s.agent === 'team') return ['Teammate', '', TEAM_WORK]
   if (s.turn === 'working') return ['Working', 'ok', 'working on a turn']
   if (s.turn === 'idle') return ['Waiting', 'medium', 'waiting for its user']
   return ['Idle', '', 'idle']
@@ -561,7 +572,8 @@ function noteWhen (n) {
   return n.kind
 }
 function noteHeadline (n) {
-  const about = symName(n.symbol) ? symName(n.symbol) + '()' : baseName(n.file)
+  const about = n.origin === 'team' && n.rule === 'tclaim' ? 'a teammate’s claim'
+    : symName(n.symbol) ? symName(n.symbol) + '()' : baseName(n.file)
   if (n.state === 'delivered') return N(n.session_id) + ' was told about ' + about + ' ' + noteWhen(n)
   if (n.state === 'withdrawn') return 'A note to ' + N(n.session_id) + ' about ' + about + ' was taken back'
   return 'A note waits for ' + N(n.session_id) + ' about ' + about + ', ' + noteWhen(n)
@@ -765,14 +777,14 @@ function glance (live) {
 // Team sync, one card a repository that has it. A teammate's words (handle, branch, ticket, task
 // line) come from their record: like every name here, they reach the page as text, never as HTML.
 function teamCards () {
-  return repos().filter((r) => r.team).map((r) => {
+  return repos().filter((r) => r.team && r.team.on).map((r) => {
     const t = r.team
     const pol = t.policy || {}
-    const sharing = t.on && pol.sync
+    const sharing = teamSyncs(r)
     const who = t.me ? 'as ' + t.me.person + (t.me.label ? ' on ' + t.me.label : '') : 'no git email is set'
     const held = (t.withheld_24h || []).reduce((n, w) => n + w.count, 0)
     const rows = []
-    for (const w of t.writers || []) {
+    for (const w of sharing ? t.writers || [] : []) {
       if (w.verdict !== 'admitted') {
         rows.push(h('li', { class: 'meta' }, 'Dropped: ' + w.person + ' (' + w.why + ')'))
         continue
@@ -784,35 +796,41 @@ function teamCards () {
           e.pushed ? '' : h('span', { class: 'faint' }, ' nothing pushed')))
       }
     }
-    for (const s of t.sessions || []) {             // teammates' branches, read from their commits
+    for (const s of teamBranches(r)) {              // teammates' branches, read from their commits
       const tm = s.team || {}
-      const people = (tm.people || []).length ? tm.people.join(' and ') : 'You, on another machine'
       const files = Object.keys((s.changes && s.changes.files) || {})
-      rows.push(h('li', {}, h('b', {}, people), ' ', h('span', { class: 'mono' }, s.branch),
+      rows.push(h('li', {}, h('b', {}, teammateName(s)), ' ', h('span', { class: 'mono' }, s.branch),
         tm.ticket ? ' [' + tm.ticket + ']' : '', tm.line ? h('span', { class: 'meta' }, ' ' + tm.line) : '',
         files.length ? h('span', { class: 'faint' }, ' · ' + files.slice(0, 3).join(', ') +
           (files.length > 3 ? ' and ' + (files.length - 3) + ' more' : '')) : ''))
     }
     return h('div', { class: 'card pad stack', 'data-anim': 'g:team' },
       h('span', { class: 'meta' }, 'Team sync · ' + r.name),
-      h('div', { class: 'row-flex' }, chip(sharing ? 'Sharing' : t.on ? 'Not sharing' : 'Off', sharing ? 'ok' : 'medium', true),
+      h('div', { class: 'row-flex' }, chip(sharing ? 'Sharing' : 'Not sharing', sharing ? 'ok' : 'medium', true),
         h('span', { class: 'meta' }, pol.why ? pol.why : who)),
       pol.widened ? h('span', { class: 'meta' }, 'The policy allows more than you agreed to: orch team on to review it.') : null,
       held ? h('span', { class: 'faint' }, 'Withheld from your record in the last 24 h: ' + held) : null,
-      rows.length ? h('ul', { class: 'list' }, rows) : h('span', { class: 'faint' }, 'No teammate’s record read yet'))
+      rows.length ? h('ul', { class: 'list' }, rows) : sharing ? h('span', { class: 'faint' }, 'No teammate’s record read yet') : null)
   })
 }
 
 // ------------------------------------------------------------------------------- activity
 function feedItems () {
   const out = []
+  const teamRepos = new Set(repos().filter(teamSyncs).map((r) => r.common_dir))
   for (const n of (ui.notes && ui.notes.notes) || []) {
+    const team = n.origin === 'team'
+    if (team && !teamRepos.has((n.repository || {}).common_dir)) continue
     learn(ui.notes.sessions)
-    out.push({ at: n.delivered || n.written || n.created, kind: 'note', icon: 'note', text: noteHeadline(n), note: n.text,
-      href: '#/overlap/' + encodeURIComponent(n.finding_key), key: 'n:' + n.id })
+    out.push({ at: n.delivered || n.written || n.created, kind: 'note', icon: 'note', text: noteHeadline(n), note: n.text, team,
+      href: team && n.rule === 'tclaim' ? null : '#/overlap/' + encodeURIComponent(n.finding_key), key: 'n:' + n.id })
   }
-  for (const f of (ui.findings && ui.findings.findings) || []) {
+  const findings = ui.findings || {}
+  const names = findings.sessions || {}
+  for (const f of findings.findings || []) {
     if (!inChosen(f.repository.common_dir) || (f.latent && !ui.showAll)) continue
+    const ids = [...(f.sessions || []), f.changer, f.receiver]
+    if (!teamRepos.has(f.repository.common_dir) && ids.some((id) => names[id] && names[id].agent === 'team')) continue
     out.push({ at: f.first_seen, kind: 'overlap', icon: 'change', cls: f.strength === 'strong' ? 'strong' : '', text: overlapTitle(f),
       href: '#/overlap/' + encodeURIComponent(f.key), key: 'f:' + f.key })
     if (f.resolved) out.push({ at: f.resolved, kind: 'overlap', icon: 'check', text: 'Resolved: ' + overlapTitle(f), href: '#/overlap/' + encodeURIComponent(f.key), key: 'r:' + f.key })
@@ -833,7 +851,8 @@ function feedRow (it, withNote) {
   return h('div', { class: 'item', 'data-anim': 'feed:' + it.key },
     h('time', { datetime: it.at, title: new Date(it.at).toLocaleString() }, clock(it.at)),
     h('span', { class: 'kind ' + (it.cls || it.kind) }, icon(it.icon, 'sm')),
-    h('div', { class: 'min0' }, it.href ? h('a', { href: it.href }, it.text) : h('span', {}, it.text),
+    h('div', { class: 'min0' }, it.team ? h('span', { class: 'meta' }, 'Team note · ') : null,
+      it.href ? h('a', { href: it.href }, it.text) : h('span', {}, it.text),
       withNote && it.note ? h('div', { class: 'bubble' }, it.note) : null))
 }
 function activityView () {
@@ -873,7 +892,8 @@ function projectRow (r) {
   h('div', { class: 'row-flex min0' }, h('span', { class: 'av git', 'aria-hidden': 'true' }, (r.name || '?').slice(0, 1).toUpperCase()),
     h('div', { class: 'min0' }, h('div', { class: 'row-flex' }, h('b', {}, r.name),
       h('span', { class: 'meta' }, r.kind === 'folder' ? 'folder without git' : 'git repository')),
-    h('div', { class: 'meta mono', title: projectFolder(r) }, middle(projectFolder(r), 64)))),
+    h('div', { class: 'meta mono', title: projectFolder(r) }, middle(projectFolder(r), 64)),
+    teamBranches(r).map((s) => h('div', { class: 'meta' }, teamName(s), ' · ', TEAM_WORK)))),
   h('div', { class: 'tags' },
     chip(live.length ? plural(live.length, 'session', 'sessions') + ': ' + Object.entries(agents).map(([k, v]) => v + ' ' + k).join(', ') : 'No live session'),
     count('strong') ? chip(plural(count('strong'), 'strong overlap', 'strong overlaps'), 'strong') : null,
@@ -886,16 +906,26 @@ function sessionsView () {
   const toggle = h('button', { type: 'button', class: 'btn sm quiet', 'data-key': 'show-all', onclick: () => setShowAll(!ui.showAll) },
     ui.showAll ? 'Hide ended sessions' : 'Show ended sessions')
   if (!allRepos().length) return [pageHead('Sessions', null, toggle), noRepos()]
-  const all = repos().flatMap((r) => r.sessions)
-  return [pageHead('Sessions', 'Every agent working on ' + repos().map((r) => r.name).join(', ') + ', each in its own worktree.', toggle),
+  const selected = repos()
+  const branches = selected.flatMap(teamBranches)
+  const all = [...selected.flatMap((r) => r.sessions), ...branches]
+  const names = selected.map((r) => r.name).join(', ')
+  const lead = branches.length ? 'Agent sessions and teammate branches on ' + names + '.'
+    : 'Every agent working on ' + names + ', each in its own worktree.'
+  return [pageHead('Sessions', lead, toggle),
     unwatchedCards(),
-    all.length ? h('div', { class: 'card rows' }, all.map((s) => h('a', { class: 'row', href: '#/session/' + encodeURIComponent(s.id), 'data-anim': 'srow:' + s.id },
-      h('div', { class: 'row-flex min0' }, avatar(s),
-        h('div', { class: 'min0' }, h('div', { class: 'row-flex' }, h('span', { class: 'title' }, sname(s)),
-          h('span', { class: 'meta' }, agentName(s.agent) + (s.branch ? ' · ' + s.branch : ''))), h('div', { class: 'meta' }, doing(s)))),
-      h('div', { class: 'side-tags' }, stateChip(s), h('span', { class: 'faint nowrap' }, since(s.last_event)), icon('next')))))
+    all.length ? h('div', { class: 'card rows' }, all.map(sessionRow))
       : [empty('No sessions', 'A session shows here as soon as an agent with the hooks starts in a watched project, or a worktree of a watched repository changes.' +
         (ui.showAll ? '' : ' Ended sessions are hidden: Show ended sessions lists them.')), connectionPanel()]]
+}
+function sessionRow (s) {
+  const team = s.agent === 'team'
+  return h('a', { class: 'row', href: '#/session/' + encodeURIComponent(s.id), 'data-anim': 'srow:' + s.id },
+    h('div', { class: 'row-flex min0' }, avatar(s),
+      h('div', { class: 'min0' }, h('div', { class: 'row-flex' }, h('span', { class: 'title' }, team ? teamName(s) : sname(s)),
+        team ? null : h('span', { class: 'meta' }, agentName(s.agent) + (s.branch ? ' · ' + s.branch : ''))),
+        h('div', { class: 'meta' }, team ? TEAM_WORK : doing(s)))),
+    h('div', { class: 'side-tags' }, stateChip(s), h('span', { class: 'faint nowrap' }, since(s.last_event)), icon('next')))
 }
 function sessionView () {
   const d = ui.detail
@@ -903,6 +933,7 @@ function sessionView () {
   if (!d) return [backTo('#/sessions', 'Sessions'), empty('Session not found', 'The record has nothing under this id. It may belong to an earlier state folder.')]
   learn(d.sessions)
   const s = d.session
+  const team = s.agent === 'team'
   const files = Object.entries(d.changes.files || {})
   const symbols = d.changes.symbols || []
   const breaking = symbols.filter((c) => c.contract === 'breaking')
@@ -910,10 +941,10 @@ function sessionView () {
   const touching = repos().flatMap((r) => r.overlaps).filter((o) => (o.sessions || []).includes(s.id) || o.changer === s.id || o.receiver === s.id)
   const [, , stateText] = stateOf(s)
   const head = h('div', { class: 'row-flex', 'data-anim': 'shead' }, avatar(s, null, 'lg'),
-    h('div', { class: 'grow min0' }, h('h1', { class: 'h1' }, sname(s)),
-      h('p', { class: 'meta' }, agentName(s.agent) + (s.branch ? ' · branch ' + s.branch : '') + ' · ' + stateText)),
-    s.state === 'live' && s.agent !== 'cloud' ? h('a', { class: 'btn', href: '#/claims?new=1&session=' + encodeURIComponent(s.id) }, 'New claim') : null,
-    h('button', { type: 'button', class: 'btn', onclick: () => copyText('orch handoff --session ' + s.id.slice(0, 12)) }, 'Hand off…'))
+    h('div', { class: 'grow min0' }, h('h1', { class: 'h1' }, team ? teamName(s) : sname(s)),
+      h('p', { class: 'meta' }, team ? stateText : agentName(s.agent) + (s.branch ? ' · branch ' + s.branch : '') + ' · ' + stateText)),
+    !team && s.state === 'live' && s.agent !== 'cloud' ? h('a', { class: 'btn', href: '#/claims?new=1&session=' + encodeURIComponent(s.id) }, 'New claim') : null,
+    team ? null : h('button', { type: 'button', class: 'btn', onclick: () => copyText('orch handoff --session ' + s.id.slice(0, 12)) }, 'Hand off…'))
   const out = [backTo('#/sessions', 'Sessions'), head,
     h('div', { class: 'grid-3' },
       h('div', { class: 'card stat' }, h('span', { class: 'meta' }, 'Files changed'), h('b', {}, String(files.length))),
@@ -1146,6 +1177,31 @@ function mergeView () {
 }
 
 // ------------------------------------------------------------------------------- settings
+function teamSharing (t) {
+  if (!t) return null
+  if (!t.enabled) return h('div', { class: 'setting' }, h('div', { class: 'min0' },
+    h('b', {}, 'Sharing paused'), h('p', { class: 'meta' }, t.reason || 'The repository policy does not allow sharing.')))
+  const share = t.share
+  const shared = ['Session agent, state and timestamps', 'branch names, base and pushed commit IDs',
+    'team handles, device labels and Git emails in commit metadata']
+  if (share.claims) shared.push('claims')
+  if (share.task === 'ticket' || share.task === 'confirmed') shared.push('tickets')
+  if (share.task === 'confirmed') shared.push('confirmed task lines')
+  if (share.unpushed) shared.push('file paths and function changes from committed work that has not been pushed')
+  if (share.activity) shared.push('whether agents are working or idle')
+  const audience = t.visibility === 'public' ? 'Anyone can read the records on the public Git remote '
+    : 'Anyone with read access to the private Git remote '
+  const unlisted = t.unlisted === 'refuse' ? 'Only listed teammates can share.' : 'Unlisted teammates may share under a generated handle.'
+  return [
+    h('div', { class: 'setting' }, h('div', { class: 'min0' }, h('b', {}, 'What is shared'),
+      h('p', { class: 'meta' }, shared.join(', ') + '.'))),
+    h('div', { class: 'setting' }, h('div', { class: 'min0' }, h('b', {}, 'With whom'),
+      h('p', { class: 'meta' }, audience, h('span', { class: 'mono' }, t.remote), '.'),
+      h('p', { class: 'meta' }, t.people.length ? 'The handles in people.yml are ' : 'No teammates listed in people.yml.',
+        t.people.length ? h('span', { class: 'mono' }, t.people.join(', ') + '.') : null),
+      h('p', { class: 'meta' }, unlisted)))
+  ]
+}
 function settingsView () {
   const cfg = ui.config
   const health = ui.health
@@ -1181,10 +1237,12 @@ function settingsView () {
           s.together && s.together.on ? 'orch together off --repo ' + folder
             : s.together && s.together.command ? 'orch together on --repo ' + folder
               : 'orch together set "<your test command>" --repo ' + folder),
-          line('Cloud agents’ branches', s.cloud && s.cloud.on, 'Fetch cloud agents’ branches read-only and compare them. The one use of the network; it asks first.',
+          line('Cloud agents’ branches', s.cloud && s.cloud.on, r.team ? 'Fetch cloud agents’ branches read-only and compare them. It asks first.'
+            : 'Fetch cloud agents’ branches read-only and compare them. The one use of the network; it asks first.',
             s.cloud && s.cloud.on ? 'orch remote off --repo ' + folder : 'orch remote on --repo ' + folder),
           line('Team sync', s.team && s.team.on, 'Share a closed record of your sessions with teammates through git, as the repository’s policy allows. It asks first.',
-            s.team && s.team.on ? 'orch team off --repo ' + folder : 'orch team on --repo ' + folder))
+            s.team && s.team.on ? 'orch team off --repo ' + folder : 'orch team on --repo ' + folder),
+          teamSharing(r.team))
       })))
   }
   out.push(h('section', { class: 'section' }, h('h2', { class: 'h2' }, 'Agents'),
@@ -1359,6 +1417,12 @@ function setShowAll (on) {
 }
 
 // ------------------------------------------------------------------------------- the frame
+function privacyText (side) {
+  if (allRepos().some((r) => r.team && r.team.on)) {
+    return (side ? 'Local dashboard. ' : '') + 'Team records sync as repository policy allows.'
+  }
+  return (side ? 'Local only. ' : '') + 'Nothing leaves this computer.'
+}
 function drawSide (route) {
   const side = $('side')
   const name = route ? route.name : 'home'
@@ -1369,7 +1433,7 @@ function drawSide (route) {
     icon(ic), h('span', { class: 'nav-label' }, text), count ? h('span', { class: 'count' + (hot ? ' hot' : '') }, String(count)) : null)
   side.replaceChildren(...PAGES.map(([id, text, ic]) => link(id, text, ic, counts[id], id === 'overlaps')),
     h('div', { class: 'side-fill' }), link('settings', 'Settings', 'gear'),
-    h('p', { class: 'side-foot' }, 'Local only. Nothing leaves this computer.'))
+    h('p', { class: 'side-foot' }, privacyText(true)))
 }
 function drawTop () {
   const pill = $('pill')
@@ -1415,7 +1479,7 @@ function drawPop () {
   const needs = ui.status ? strongCount() : 0
   pop.replaceChildren(...[
     h('div', { class: 'line' }, h('span', { class: 'dot' + (c && c.running ? '' : ' warn') }), h('b', {}, c && c.running ? 'Coordinator running' : 'Coordinator stopped')),
-    h('p', { class: 'meta' }, c && c.running ? 'Since ' + clock(c.since) + '. It watches ' + plural(liveSessions().length, 'live session', 'live sessions') + '. Nothing leaves this computer.'
+    h('p', { class: 'meta' }, c && c.running ? 'Since ' + clock(c.since) + '. It watches ' + plural(liveSessions().length, 'live session', 'live sessions') + '. ' + privacyText(false)
       : 'It starts by itself with the next agent event, and stops when idle.'),
     h('div', { class: 'line' }, h('span', { class: 'dot' + (needs ? ' strong' : '') }), h('span', {}, needs ? plural(needs, 'strong overlap needs', 'strong overlaps need') + ' a look' : 'Nothing needs you')),
     ui.lost ? h('div', { class: 'line' }, h('span', { class: 'dot off' }), h('span', {}, 'This page can’t reach orch ui' + (ui.lastOk ? ' since ' + clock(ui.lastOk.toISOString()) : ''))) : null,

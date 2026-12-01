@@ -13,9 +13,10 @@ import statistics
 import time
 from contextlib import contextmanager
 
-from orchestraty import __version__, config, connections, installed_version, sessionkinds, status
+from orchestraty import __version__, config, connections, installed_version, sessionkinds, status, team
 from orchestraty.coordinator.record import Record, repo_name
 from orchestraty.delivery import slots
+from orchestraty.delivery.deliver import TEAM_CLAIM
 
 SCHEMA = 1
 NS = 1_000_000_000
@@ -109,7 +110,7 @@ def _heard_with(notes):
     return out
 
 
-def _note(n, findings, heard):
+def _note(n, findings, heard, team_repos=None):
     f = findings.get(n["finding_key"]) or {}
     out = {"id": n["id"], "finding_key": n["finding_key"], "rule": f.get("rule") or n["finding_key"].split("|")[0],
            "strength": f.get("strength", ""), "symbol": f.get("symbol", ""), "file": f.get("file", ""),
@@ -118,7 +119,37 @@ def _note(n, findings, heard):
            "delivered": iso(n["delivered"]), "time_to_awareness_ms": awareness_ms(n), "heard_with": None}
     if n["state"] == "delivered" and n["delivered"] is None:
         out["heard_with"] = heard.get((n["finding_key"], n["session_id"]))
+    repo = (team_repos or {}).get(n["id"])
+    if repo is not None:
+        out.update(origin="team", repository={"name": repo["name"], "common_dir": repo["common_dir"]})
     return out
+
+
+def _team_active(state, cfg, repo):
+    if not repo or not config.is_watched(cfg, repo) or not team.settings(cfg, repo)["on"]:
+        return False
+    from orchestraty.team.commands import effective_for
+    return effective_for(state, repo, cfg)[-1].sync_on()
+
+
+def _activity(state, cfg, notes, findings, sessions, repos):
+    """Keep local activity as it was. Show cached teammate work only while its repo can sync."""
+    team_sessions = {s["id"]: s["repo_id"] for s in sessions if s["agent"] == sessionkinds.TEAM}
+    team_findings = {f["key"]: f["repo_id"] for f in findings.values()
+                     if any(s in team_sessions for s in (*f["sessions"], f["changer"], f["receiver"]))}
+    session_repos = {s["id"]: s["repo_id"] for s in sessions}
+    team_notes = {}
+    for n in notes:
+        key = n["finding_key"]
+        if key in team_findings:
+            team_notes[n["id"]] = team_findings[key]
+        elif key.startswith(TEAM_CLAIM):
+            team_notes[n["id"]] = session_repos.get(n["session_id"])
+    active = {rid for rid in set(team_sessions.values()) | set(team_notes.values())
+              if _team_active(state, cfg, repos.get(rid, {}).get("common_dir"))}
+    return ([n for n in notes if n["id"] not in team_notes or team_notes[n["id"]] in active],
+            [s for s in sessions if s["id"] not in team_sessions or s["repo_id"] in active],
+            {nid: repos[rid] for nid, rid in team_notes.items() if rid in active})
 
 
 def _labels(record):
@@ -169,8 +200,14 @@ def _main_worktree(common_dir):
 # The payloads
 # --------------------------------------------------------------------------------------- #
 def status_payload(state, include_ended=False, demo=False):
-    """orch status --json as it is, plus what the page needs to know about the server."""
+    """orch status --json for the page, with team work hidden where sync has stopped."""
     data = status.collect(state, include_ended=include_ended, with_lines=True)     # the page is for the person
+    for repo in data["repositories"]:
+        sharing = repo.get("team")
+        if sharing and not sharing["on"]:
+            del repo["team"]
+        elif sharing and not sharing["policy"]["sync"]:
+            sharing.update(sessions=[], writers=[])
     data["ui"] = {"version": __version__, "installed": installed_version(), "demo": bool(demo)}
     cfg = config.load(state)
     data["connections"] = [] if demo else connections.summary(state, cfg)
@@ -194,16 +231,26 @@ def session_payload(state, session_id, now=None):
         repos = {r["id"]: r for r in record.repos()}
         everyone = record.sessions()
         rows = _team_rows(record)
+        claims = (record.team_planned(active_at=int(now * NS), session_id=session_id)
+                  if s["agent"] == sessionkinds.TEAM else ())
+    cfg = config.load(state)
+    notes, everyone, team_repos = _activity(state, cfg, notes, findings, everyone, repos)
+    facts = _facts(s, repos.get(s["repo_id"]), now)
+    if s["agent"] == sessionkinds.TEAM:
+        if not any(x["id"] == session_id for x in everyone):
+            return None
+        from orchestraty.team import view
+        facts["team"] = view.session_team(rows.get(session_id), with_lines=True, claims=claims)
     heard = _heard_with(notes)
     received = [n for n in notes if n["session_id"] == session_id]
     caused = [n for n in notes if n["session_id"] != session_id and _caused_by(findings.get(n["finding_key"]), session_id)]
     changers = {f["changer"] for f in findings.values() if f["rule"] == "O6" and f["state"] == "open"}
     key = slots.file_key(s["worktree"]) + ".txt" if s["worktree"] else None
     push = [p for p in push_lines(state, everyone, changers) if p["name"] == key]
-    return {"schema": SCHEMA, "session": _facts(s, repos.get(s["repo_id"]), now),
+    return {"schema": SCHEMA, "session": facts,
             "changes": {"files": files, "unattributed": unattributed, "symbols": symbols},
-            "notes_received": [_note(n, findings, heard) for n in reversed(received)],
-            "notes_caused": [_note(n, findings, heard) for n in reversed(caused)],
+            "notes_received": [_note(n, findings, heard, team_repos) for n in reversed(received)],
+            "notes_caused": [_note(n, findings, heard, team_repos) for n in reversed(caused)],
             "events": [_event(e) for e in events], "push": push[0] if push else None,
             "sessions": {x["id"]: _who(x, rows) for x in everyone if x["repo_id"] == s["repo_id"]}}
 
@@ -249,13 +296,15 @@ def finding_payload(state, key):
 def notes_payload(state, session=None, kind=None, note_state=None, limit=NOTE_LIMIT):
     """Every note, newest first, filtered by receiving session, kind and state, with the median
     time to awareness of the delivered ones."""
-    notes, findings, sessions, rows = [], {}, [], {}
+    notes, findings, sessions, rows, repos = [], {}, [], {}, {}
     with _record(state) as record:
         if record is not None:
             notes = record.notes()
             findings = {f["key"]: f for f in record.findings(states=None)}
             sessions = record.sessions()
             rows = _team_rows(record)
+            repos = {r["id"]: r for r in record.repos()}
+    notes, sessions, team_repos = _activity(state, config.load(state), notes, findings, sessions, repos)
     heard = _heard_with(notes)
     picked = [n for n in notes if (session is None or n["session_id"] == session)
               and (kind is None or n["kind"] == kind) and (note_state is None or n["state"] == note_state)]
@@ -263,7 +312,7 @@ def notes_payload(state, session=None, kind=None, note_state=None, limit=NOTE_LI
     measured = [ms for ms in (awareness_ms(n) for n in delivered) if ms is not None]
     picked.reverse()
     return {"schema": SCHEMA, "filters": {"session": session, "kind": kind, "state": note_state},
-            "notes": [_note(n, findings, heard) for n in picked[:limit]], "total": len(picked),
+            "notes": [_note(n, findings, heard, team_repos) for n in picked[:limit]], "total": len(picked),
             "summary": {"delivered": len(delivered), "measured": len(measured),
                         "median_ms": round(statistics.median(measured), 1) if measured else None},
             "sessions": {s["id"]: _who(s, rows) for s in sessions}, "kinds": list(NOTE_KINDS),
@@ -318,17 +367,40 @@ def health_payload(state, demo=False):
             "ui": {"version": __version__, "installed": installed_version(), "demo": bool(demo)}}
 
 
+def _team_config(state, cfg, common_dir):
+    """Sharing settings as last fetched, with the people file's handles only."""
+    from orchestraty import gitio, remote
+    from orchestraty.team import commands, people, view
+    chosen, shadow, _, _, active = commands.effective_for(state, common_dir, cfg)
+    off = active.off()
+    try:
+        folks = view.people_in_force(shadow, chosen["remote"])
+    except (gitio.GitError, remote.ShadowBroken, people.Error):
+        folks = None
+    return {"remote": chosen["remote"], "enabled": off is None, "visibility": active.visibility,
+            "share": {"claims": active.claims, "task": active.task, "unpushed": active.unpushed, "activity": active.activity},
+            "people": sorted(p.handle for p in folks or ()), "unlisted": active.unlisted, "reason": off[0] if off else ""}
+
+
 def config_payload(state):
     """The steer and wake switches, the watched repositories with the commands that watch and
-    unwatch each, and the state folder."""
+    unwatch each, effective team sharing settings where on, and the state folder."""
     cfg = config.load(state)
     repos = []
-    for common_dir in cfg["repos"]:
+    known = {}
+    if cfg["watch_all"] and team.any_on(cfg):
+        with _record(state) as record:
+            known = {r["key"]: r["common_dir"] for r in record.repos()} if record else {}
+        known = {key: known.get(key, key) for key in cfg["team"] if team.settings(cfg, key)["on"]}
+    for common_dir in config.watched(cfg, known.values()):
         folder = _main_worktree(common_dir)
         if not os.path.isdir(folder):
             folder = common_dir
-        repos.append({"name": repo_name(common_dir), "common_dir": common_dir, "folder": folder,
-                      "watch": "orch watch " + _shell(folder), "unwatch": "orch unwatch " + _shell(folder)})
+        repo = {"name": repo_name(common_dir), "common_dir": common_dir, "folder": folder,
+                "watch": "orch watch " + _shell(folder), "unwatch": "orch unwatch " + _shell(folder)}
+        if team.settings(cfg, common_dir)["on"]:
+            repo["team"] = _team_config(state, cfg, common_dir)
+        repos.append(repo)
     return {"schema": SCHEMA, "steer": cfg["steer"], "wake": cfg["wake"], "track": cfg["watch_all"], "repos": repos,
             "state": state.root,
             "settings": cfg["settings"], "commands": {"init": "orch init", "restore": "orch restore"}}
