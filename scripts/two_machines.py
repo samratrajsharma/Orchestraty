@@ -276,7 +276,8 @@ def play(folder, steps, notes_only=False, url=None):
                 raise SmokeError("bob saw the next push while the remote was offline")
             steps.say("     bob did not see alice's next push while offline")
             if not teammate(before_reconnecting):
-                steps.say("     the last branch was absent from bob's status during the outage")
+                raise SmokeError("bob lost alice's branch while the remote was offline")
+            steps.say("     bob still showed alice's branch while offline")
         with steps("bob reconnects and reads the next push"):
             started = time.monotonic()
             bob.git("remote", "set-url", "origin", remote)
