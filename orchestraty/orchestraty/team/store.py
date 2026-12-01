@@ -20,8 +20,8 @@ each writer, in the same JSON. A writer switches to it after its first refusal a
 choice beside the shadow; readers always read both stores, the higher seq winning. Each commit
 says ``orchestraty records: <person>/<device> <seq> [skip ci]``, which the usual CI systems
 honour, and the branch holds no project file for one that does not. A writer that finds more
-than 500 commits there starts it again from an orphan commit, leaving out records older than
-four times ``team_stale_days``.
+than 100 commits there starts the history again with one commit per retained record, preserving
+its author. Records older than four times ``team_stale_days`` are left out.
 
 Callers hold the shadow's lock (``locked``), which the cloud fetch shares.
 """
@@ -40,7 +40,7 @@ STORE = "refs/orch-team/{}/store"
 HEADS = "refs/orch-team/{}/heads"
 MAX_NAMED = 100                   # teammates' branches one fetch brings
 BRANCH = "refs/heads/orchestraty/records"
-BRANCH_COMPACT_COMMITS = 500      # past this, a writer starts the records branch again from an orphan commit
+BRANCH_COMPACT_COMMITS = 100      # past this, a writer starts a new history for the records branch
 BRANCH_TRIES = 3
 LOCK_WAIT = 30
 COMPACT_COMMITS = 100
@@ -231,8 +231,7 @@ class BranchStore:
                                for e in listing.split("\0") if e)
 
     def _commit(self, tip, data, record, now, stale_days, names):
-        """A commit of the branch with this writer's file, on `tip` (or an orphan one holding the
-        files still fresh, when the branch has grown past BRANCH_COMPACT_COMMITS)."""
+        """Add this writer's file, keeping one commit per fresh record if compacting."""
         blob = self._out(["hash-object", "-w", "--stdin"], data=data)
         index = os.path.join(self.shadow.path, "orchestraty-records.index")
         env = {"GIT_INDEX_FILE": index}
@@ -240,35 +239,49 @@ class BranchStore:
             os.remove(index)
         except FileNotFoundError:
             pass
-        compact = bool(tip) and int(self._out(["rev-list", "--count", tip]) or 0) > BRANCH_COMPACT_COMMITS
-        if tip and not compact:
-            self._out(["read-tree", tip], env=env)
-        else:
-            self._out(["read-tree", "--empty"], env=env)
-            for path, kept in self._fresh(tip, now - 4 * stale_days * DAY) if compact else ():
-                self._out(["update-index", "--add", "--cacheinfo", f"100644,{kept},{path}"], env=env)
-        self._out(["update-index", "--add", "--cacheinfo", f"100644,{blob},{self.path}"], env=env)
+        try:
+            limit = BRANCH_COMPACT_COMMITS + 1
+            compact = bool(tip) and int(self._out(["rev-list", "--count", f"--max-count={limit}", tip])) == limit
+            parent = "" if compact else tip
+            self._out(["read-tree", parent or "--empty"], env=env)
+            if compact:
+                committer = {key: value for key, value in names.items() if key.startswith("GIT_COMMITTER_")}
+                for path, kept, old, author in self._fresh(tip, now - 4 * stale_days * DAY):
+                    # Readers get the author from the last commit changing this path.
+                    parent = self._append(parent, path, kept, old, env, dict(author, **committer))
+            return self._append(parent, self.path, blob, record, env, names)
+        finally:
+            if os.path.exists(index):
+                os.remove(index)
+
+    def _append(self, parent, path, blob, record, env, names):
+        self._out(["update-index", "--add", "--cacheinfo", f"100644,{blob},{path}"], env=env)
         tree = self._out(["write-tree"], env=env)
-        os.remove(index)
-        message = f"orchestraty records: {self.person}/{self.device} {record.seq} [skip ci]"
-        return self._out(["commit-tree", "--no-gpg-sign", tree] + (["-p", tip] if tip and not compact else [])
+        message = f"orchestraty records: {record.person}/{record.device} {record.seq} [skip ci]"
+        return self._out(["commit-tree", "--no-gpg-sign", tree] + (["-p", parent] if parent else [])
                          + ["-m", message], env=names)
 
     def _fresh(self, tip, since):
-        """(path, blob) of the branch's records written since `since`."""
-        rc, out = self.shadow.git(["ls-tree", "-r", "-z", tip, "--", "records/"])
+        """The existing checked records and their authors that compaction can keep."""
+        rc, out = self.shadow.git(["ls-tree", "-r", "-l", "-z", tip, "--", "records/"])
         for entry in out.split("\0") if rc == 0 else []:
             meta, tab, path = entry.partition("\t")
             fields = meta.split()
-            if not tab or len(fields) != 3 or path == self.path:
+            if not tab or len(fields) != 4 or path == self.path or int(fields[3]) > recordfile.MAX_BYTES:
                 continue
             rc, data = self.shadow.git(["cat-file", "blob", fields[2]], raw=True)
+            if rc != 0:
+                continue
             try:
-                written = recordfile.parse_structure(data).record.written if rc == 0 else 0
-            except recordfile.Refused:
-                written = 0
-            if written >= since:
-                yield path, fields[2]
+                record = recordfile.parse_structure(data).record
+                if record.written < since or path != f"records/{record.person}/{record.device}.json":
+                    continue
+                seal.verify(data)
+                email = self._out(["log", "-1", "--format=%ae", tip, "--", path])
+                names = _author(record.person, email, record.written)
+            except (recordfile.Refused, seal.SealError):
+                continue
+            yield path, fields[2], record, names
 
     def _out(self, args, env=None, data=None):
         rc, out = self.shadow.git(args, env=env, data=data)
@@ -306,7 +319,9 @@ class Outbox:
             return tip
         if not tip:
             return there
-        if there == tip or there == teamfile.read(self.shadow).get("last_pushed") or self._ancestor(there, tip):
+        kept = teamfile.read(self.shadow)
+        # The older custom ref can stay on the host while the fallback outbox compacts.
+        if there in (tip, kept.get("last_pushed"), kept.get("last_ref_pushed")) or self._ancestor(there, tip):
             return tip
         teamfile.update(self.shadow, clash={"device": self.device, "at": int(time.time())})
         raise Clash(clash_message(self.device))
@@ -399,8 +414,9 @@ class Outbox:
         tip = self.tip()
         if not tip:
             return Sent("unchanged", "nothing written yet")
-        for attempt in (1, 2):
-            result = self.shadow.push(url, self.ref, self.dst, self.remote_tip(), ssh_configured=ssh_configured)
+        expected = self.remote_tip()
+        for _ in range(2):
+            result = self.shadow.push(url, self.ref, self.dst, expected, ssh_configured=ssh_configured)
             if result.kind in ("new", "fast-forward", "forced", "up to date"):
                 self._pushed(tip)
                 return Sent("pushed" if result.kind != "up to date" else "unchanged", "")
@@ -412,13 +428,17 @@ class Outbox:
                 self.parent()
             except Clash as exc:
                 return Sent("stale", str(exc))
+            # A host can hide an existing ref from pushes while fetches still see it.
+            # An absence lease lets that host report the refusal without replacing the ref.
+            fetched = self.remote_tip()
+            expected = "" if fetched == expected else fetched
         return Sent("stale", result.detail)
 
     # plumbing
     def _pushed(self, tip):
         """The remote has `tip` now: the lease of the next push is on it."""
         self._out(["update-ref", self.seen, tip])
-        teamfile.update(self.shadow, last_pushed=tip)
+        teamfile.update(self.shadow, store="ref", last_pushed=tip, last_ref_pushed=tip)
 
     def _fetch_own(self, url, ssh_configured):
         try:

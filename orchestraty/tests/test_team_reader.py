@@ -4,17 +4,19 @@ push), and each record goes through the incoming gate into team_writers. This de
 record is skipped and the person's other devices are read. A failed fetch keeps what was read
 and waits longer; the fetch prunes nothing of the cloud fetch's."""
 import os
+from dataclasses import replace
 
 import pytest
 
 from orchestraty import config, remote
 from orchestraty.coordinator.record import Record
-from orchestraty.team import identity, store, teamfile
+from orchestraty.team import identity, recordfile, store, teamfile
 from team_harness import BILLING, NS, Machine, run_git, team  # noqa: F401  (fixtures)
 
 pytestmark = pytest.mark.heavy        # git-heavy: the quick Windows run in CI leaves it to the full run
 
 TAX = BILLING.replace("currency)", "currency, tax)")
+DEVICE = "0123456789ab"
 
 
 def common(machine):
@@ -36,6 +38,62 @@ def fetched(machine):
 def shadow_refs(machine, prefix):
     rc, out = remote.Shadow(machine.state, common(machine)).git(["for-each-ref", "--format=%(refname)", prefix])
     return out.split()
+
+
+def publish_fallback(remote_path, record, parent=""):
+    """Make one fallback tip with the writer's payload, as a new root or an append."""
+    oid = run_git(remote_path, "hash-object", "-w", "--stdin", data=recordfile.dumps(record))
+    for mode, kind, name in (("100644", "blob", DEVICE + ".json"), ("040000", "tree", "alice"),
+                             ("040000", "tree", "records")):
+        oid = run_git(remote_path, "mktree", data=f"{mode} {kind} {oid}\t{name}\n".encode("ascii"))
+    tip = run_git(remote_path, "commit-tree", oid, *(["-p", parent] if parent else []),
+                  "-m", "record after fetch" if parent else "fallback record",
+                  identity=("alice", "alice@example.com"))
+    run_git(remote_path, "update-ref", store.BRANCH, tip)
+    return tip
+
+
+@pytest.mark.parametrize("change", ["append", "compact", "same-seq-edit"])
+def test_fallback_reader_keeps_an_admitted_record_only_when_the_bytes_match(team, change):  # noqa: F811
+    bob = team.bob
+    written = recordfile.minute(team.clock() / NS)
+    base = run_git(team.remote, "rev-parse", "refs/heads/main")
+    policy = run_git(team.remote, "rev-parse", base + ":.orchestraty/policy.yml")
+    entry = recordfile.Entry("s-123456789abc", "claude", "live", written, written, 0, "", "feat/work", base)
+    record = recordfile.Record("alice", DEVICE, "", 3, written, "0.2.0", policy, (entry,))
+    before = publish_fallback(team.remote, record)
+    bob.team_on()
+    bob.settle()
+    row = writers(bob)[("alice", DEVICE)]
+    assert (row["seq"], row["verdict"], row["commit_id"]) == (3, "admitted", before)
+
+    if change == "same-seq-edit":
+        record = replace(record, sessions=(replace(entry, branch="feat/rewritten"),))
+    if change == "compact":
+        after = run_git(team.remote, "commit-tree", before + "^{tree}", "-m", "compacted record",
+                        identity=("alice", "alice@example.com"))
+        run_git(team.remote, "update-ref", store.BRANCH, after)
+    else:
+        after = publish_fallback(team.remote, record, parent=before)
+    assert after != before
+    team.clock.advance(150)
+    bob.settle()
+    row = writers(bob)[("alice", DEVICE)]
+    if change == "same-seq-edit":
+        assert (row["verdict"], row["why"], row["entries"]) == ("dropped", "rollback", [])
+        bob.close()                                                              # A rejected copy cannot reset the sequence.
+        bob.settle()
+        row = writers(bob)[("alice", DEVICE)]
+        assert (row["verdict"], row["why"]) == ("dropped", "rollback")
+        publish_fallback(team.remote, replace(record, sessions=()), parent=after)
+        team.clock.advance(150)
+        bob.settle()
+        row = writers(bob)[("alice", DEVICE)]
+        assert (row["verdict"], row["why"]) == ("dropped", "rollback")
+    else:
+        assert (row["seq"], row["verdict"], row["why"]) == (3, "admitted", "")
+        assert row["entries"][0]["branch"] == "feat/work"
+        assert row["commit_id"] == (after if change == "compact" else before)
 
 
 def test_bob_reads_alices_record_after_one_fetch(team):  # noqa: F811

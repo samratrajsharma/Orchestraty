@@ -1,16 +1,17 @@
 """The records branch, refs/heads/orchestraty/records: where this device's record goes when the host
-refuses custom refs (it hides them, or a hook says no), switched to on the first refusal and kept.
+refuses custom refs (it hides them, or a hook says no), switched to on a refusal.
 Each writer is one file, records/<person>/<device>.json; every commit says [skip ci]; two writers
 racing both land; the branch compacts; and readers read both stores, the higher seq winning."""
 import json
+from dataclasses import replace
 
 import pytest
 
-from orchestraty import remote
+from orchestraty import __version__, remote, status
 from orchestraty.coordinator.record import Record
 from orchestraty.coordinator.team import session_id
-from orchestraty.team import store, sync, teamfile
-from team_harness import BILLING, NS, Machine, publish_raw, run_git, team, refusing_remote  # noqa: F401  (fixtures)
+from orchestraty.team import recordfile, store, sync, teamfile
+from team_harness import BILLING, NS, REFUSE_HOOK, Machine, publish_raw, run_git, team, refusing_remote  # noqa: F401
 
 pytestmark = pytest.mark.heavy        # git-heavy: the quick Windows run in CI leaves it to the full run
 
@@ -57,7 +58,7 @@ def falls_back(remote_path, tmp_path, team):  # noqa: F811
         device = ann.device()["id"]
         assert run_git(remote_path, "ls-tree", "-r", "--name-only", BRANCH) == f"records/alice/{device}.json"
         assert run_git(remote_path, "for-each-ref", "refs/orchestraty") == ""
-        assert teamfile.read(shadow_of(ann))["store"] == "branch"                  # kept from now on
+        assert teamfile.read(shadow_of(ann))["store"] == "branch"
         (row,) = sent(ann)
         assert (row["result"], row["store"]) == ("pushed", "branch")
         ben.team_on()
@@ -173,8 +174,11 @@ def test_readers_merge_ref_and_branch_writers(team):  # noqa: F811
     alice.team_on()
     bob.team_on()
     alice.push_work("A1", "feat/x", "pkg/billing.py", TAX)                       # seq 1, under its ref
-    teamfile.update(shadow_of(alice), store="branch")                             # then the records branch
+    hook = team.remote / "hooks" / "pre-receive"
+    hook.write_bytes(REFUSE_HOOK.encode("utf-8"))
+    hook.chmod(0o755)
     alice.push_work("A2", "feat/y", "pkg/other.py", "Y = 1\n")                     # seq 2 goes there
+    hook.unlink()
     bob.push_work("B1", "feat/z", "pkg/zed.py", "Z = 1\n")                         # bob, under his ref
     team.clock.advance(150)
     bob.settle()
@@ -216,6 +220,72 @@ def test_branch_store_compacts(team, refusing_remote, tmp_path, monkeypatch):  #
         files = run_git(refusing_remote.hook, "ls-tree", "-r", "--name-only", BRANCH).splitlines()
         assert files == [f"records/alice/{ann.device()['id']}.json"]                # carol's old record went
         assert publish_raw
+    finally:
+        ann.close()
+        ben.close()
+
+
+def _seed_records(remote_path, tip, clock):
+    """Use one fast-import to build a history of records from Bob's other device."""
+    device = "0123456789ab"
+    now = recordfile.minute(clock() / NS)
+    policy = run_git(remote_path, "rev-parse", "main:.orchestraty/policy.yml")
+    record = recordfile.Record("bob", device, "", 1, now, __version__, policy)
+    commands = bytearray()
+    for seq in range(1, 101):
+        message = f"orchestraty records: bob/{device} {seq} [skip ci]\n"
+        data = recordfile.dumps(replace(record, seq=seq))
+        commands.extend(f"commit {BRANCH}\ncommitter bob <bob@example.com> {now} +0000\n"
+                        f"data {len(message)}\n{message}".encode())
+        if seq == 1:
+            commands.extend(f"from {tip}\n".encode())
+        commands.extend(f"M 100644 inline records/bob/{device}.json\ndata {len(data)}\n".encode())
+        commands.extend(data)
+        commands.extend(b"\n")
+    run_git(remote_path, "fast-import", "--quiet", data=bytes(commands) + b"done\n")
+    return device
+
+
+def test_compaction_keeps_what_a_teammate_fetched_before(team, refusing_remote, tmp_path):  # noqa: F811
+    remote_path = refusing_remote.hook
+    ann, ben = on(remote_path, tmp_path, team)
+    try:
+        ann.team_on()
+        ann.push_work("A1", "feat/x", "pkg/billing.py", TAX)
+        device = ann.device()["id"]
+        tip = run_git(remote_path, "rev-parse", BRANCH)
+        bob_device = _seed_records(remote_path, tip, team.clock)
+        before = run_git(remote_path, "rev-parse", BRANCH)
+        assert run_git(remote_path, "rev-list", "--count", before) == "101"
+        bob_path = f"records/bob/{bob_device}.json"
+        before_blob = run_git(remote_path, "rev-parse", f"{before}:{bob_path}")
+
+        ben.team_on()
+        ben.settle()
+        assert writers(ben)[("alice", device)]["seq"] == 1
+        seen = writers(ben)[("bob", bob_device)]
+        assert (seen["store"], seen["seq"], seen["verdict"]) == ("branch", 100, "admitted")
+
+        ann.push_work("A2", "feat/y", "pkg/other.py", "Y = 1\n")
+        after = run_git(remote_path, "rev-parse", BRANCH)
+        assert run_git(remote_path, "rev-list", "--count", after) == "2"
+        assert run_git(remote_path, "rev-list", "--max-parents=0", after) != tip
+        subjects = run_git(remote_path, "log", "--format=%s", after).splitlines()
+        assert all(subject.endswith(" [skip ci]") for subject in subjects)
+        files = run_git(remote_path, "ls-tree", "-r", "--name-only", after).splitlines()
+        assert files == [f"records/alice/{device}.json", bob_path]
+        assert run_git(remote_path, "rev-parse", f"{after}:{bob_path}") == before_blob
+        assert run_git(remote_path, "log", "-1", "--format=%ae %ce", after, "--", bob_path) == (
+            "bob@example.com alice@example.com")
+
+        team.clock.advance(150)
+        ben.settle()
+        current = writers(ben)
+        assert (current[("alice", device)]["seq"], current[("alice", device)]["verdict"]) == (2, "admitted")
+        assert (current[("bob", bob_device)]["seq"], current[("bob", bob_device)]["verdict"]) == (100, "admitted")
+        assert current[("bob", bob_device)]["commit_id"] != seen["commit_id"]
+        (repo,) = status.collect(ben.state)["repositories"]
+        assert {row["branch"] for row in repo["team"]["sessions"]} == {"origin/feat/x", "origin/feat/y"}
     finally:
         ann.close()
         ben.close()

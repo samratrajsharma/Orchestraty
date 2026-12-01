@@ -242,7 +242,7 @@ What team sync does for the repository. It is read locally, from config.json, th
 | --- | --- | --- |
 | `on` | boolean | Whether team sync is on for the repository (`orch team on`). |
 | `remote` | string | The team remote. |
-| `store` | string | Where this machine's records go on it: `ref`, one ref per writer under `refs/orchestraty/`; or `branch`, the branch `orchestraty/records`, once the host refused custom refs. |
+| `store` | string | `ref` for the custom ref under `refs/orchestraty/`, or `branch` for the fallback `orchestraty/records` after a refusal. A successful retry switches it back to `ref`. |
 | `agents_told` | boolean | Whether teammates' work reaches this machine's agents. `false` in this version. |
 | `policy` | object | The policy in force and the effective policy. See [team.policy](#teampolicy). |
 | `me` | object or null | Who this machine shares as; null when no git email is set for the repository. See [team.me](#teamme). |
