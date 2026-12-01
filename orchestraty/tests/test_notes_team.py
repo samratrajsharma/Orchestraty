@@ -100,9 +100,9 @@ def test_one_two_and_three_people_and_the_own_other_machine():
     assert "so they can agree with that teammate: nobody on that branch" in notes.for_user(o3(nobody, B1), nobody)
 
 
-def test_a_handle_and_a_branch_come_out_cleaned():
+def test_a_malformed_handle_and_branch_are_withheld():
     odd = dict(ASHA, people=["asha<b>"], branch="origin/feat x\n")
-    assert notes.describe(odd) == "teammate asha?b? (branch feat?x?)"
+    assert notes.describe(odd) == "a teammate (branch name withheld)"
     text = notes.for_user(o3(odd, B1), odd)
     assert "<b>" not in text and "\n" not in text and "feat x" not in text
 
