@@ -154,3 +154,26 @@ def test_patterns_and_urls():
     assert remote.safe_url("https://me:token@example.com/r.git") == "https://example.com/r.git"
     assert remote.settings({}, "/r/.git") == {"on": False, "remote": "origin", "patterns": ["claude/*", "codex/*",
                                                                                             "copilot/*"]}
+
+
+def test_an_unreachable_remote_is_no_broken_shadow_and_keeps_what_was_fetched(state, repo, origin, agent, git):
+    turn_on(state, repo)
+    assert fetch(state, repo)["ok"] is True
+    shadow = remote.Shadow(state, str(repo / ".git"))
+    before = git(shadow.path, "for-each-ref", "--format=%(refname) %(objectname)", "refs/orch/")
+    assert "refs/orch/origin/HEAD" in before
+    git(repo, "remote", "set-url", "origin", str(origin.parent / "gone.git"))     # unreachable: git says it
+    assert fetch(state, repo)["ok"] is False                                   # "Could not read from remote"
+    assert not shadow.broken()
+    assert fetch(state, repo)["ok"] is False                                   # still offline: nothing made afresh
+    assert git(shadow.path, "for-each-ref", "--format=%(refname) %(objectname)", "refs/orch/") == before
+
+
+def test_only_a_missing_object_counts_as_a_broken_shadow():
+    assert not remote.broken_error("ssh: connect to host github.com port 22: Network is unreachable\n"
+                                   "fatal: Could not read from remote repository.")
+    assert not remote.broken_error("fatal: 'gone.git' does not appear to be a git repository\n"
+                                   "fatal: Could not read from remote repository.")
+    for text in ("error: Could not read 3f2a9c1e4b\nfatal: bad object HEAD", "fatal: missing blob 3f2a9c1e",
+                 "error: unable to read sha1 file of a.py", "fatal: loose object 3f2a is corrupt"):
+        assert remote.broken_error(text), text

@@ -4,6 +4,10 @@ Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestr
 
 ## Unreleased
 
+### Fixed
+
+- When the remote could not be reached over ssh (or its path was gone), git's "Could not read from remote repository" was taken for a damaged shadow repository, which was then made afresh: everything fetched (the cloud agents' branches) was thrown away while offline. Only a missing object counts as damage now, and an outage keeps what was fetched.
+
 ### Added
 
 - `orch team`: team sync's first half, for a repository whose remote has a team policy (`.orchestraty/policy.yml`) and people file (`.orchestraty/people.yml`). `orch team init` prints both to start from and `orch team check` reads them; `orch team on` reads the copy in force on the remote's default branch (asking first, since it is a fetch), shows what would be shared, where and when, and asks; a policy that later allows more waits until you agree again. `orch team preview` shows the exact record this machine would send, and what was withheld from it; `orch team task` gives a session a ticket or a task line you confirm; `whoami`, `device` and `off` do the rest. Off by default: a solo user sees nothing new.
