@@ -20,6 +20,8 @@ _SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _BRANCH_CHARS = re.compile(r"[A-Za-z0-9._/+-]+")
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 _DRIVE = re.compile(r"[A-Za-z]:")
+_LOCAL_PATH_TEXT = re.compile(
+    r"(?<![\w./\\-])(?:[a-z]:[/\\]|\\\\|(?<!:)//(?=[^/\s])|/(?![/\s])|~[/\\]|file:[/\\])", re.I)
 _DUPLICATE = re.compile(r"#[1-9][0-9]{0,5}")
 _TICKET_KEY = re.compile(r"[A-Z][A-Z0-9]{1,9}")
 _ISSUE = re.compile(r"(?:#|GH-)[0-9]{1,7}")
@@ -150,13 +152,23 @@ def symbol(value):
 def reason(value):
     """A reason for a contract change: one of the forms contracts.py gives (REASON_FORMS),
     with its path, if it names one, a repository path."""
+    return _reason_match(value) is not None
+
+
+def reason_path(value):
+    """The repository path named by a reason, if there is one."""
+    match = _reason_match(value)
+    return match.groupdict().get("path") if match else None
+
+
+def _reason_match(value):
     if not _text(value, MAX_REASON):
-        return False
+        return None
     for form in REASON_FORMS:
         m = form.fullmatch(value)
-        if m:
-            return "path" not in form.groupindex or path(m.group("path"))
-    return False
+        if m and ("path" not in form.groupindex or path(m.group("path"))):
+            return m
+    return None
 
 
 def _condition(c):
@@ -228,6 +240,11 @@ def task_line(value):
     """A task line its author confirmed: one line of printable text, at most 120 characters,
     with no space at either end. The secret scanner checks it too, when it is sealed."""
     return _text(value, MAX_TASK_LINE) and value.isprintable() and value == value.strip()
+
+
+def has_local_path(line):
+    """Whether a line names an absolute or home-relative path."""
+    return bool(_LOCAL_PATH_TEXT.search(line))
 
 
 def time(value):

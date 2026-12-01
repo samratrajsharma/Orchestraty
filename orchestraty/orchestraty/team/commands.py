@@ -200,10 +200,7 @@ def on(state, args, confirm):
         folks = _people_in_force(shadow, remote_name) or people.People.empty()
     except people.Error as exc:
         raise Refused(f"the people file in force cannot be read ({exc}): fix {PEOPLE_FILE}") from None
-    me = identity.who_am_i(folks, email)
-    if not me.listed and force.unlisted != "share":
-        raise Refused(f"you are not in {PEOPLE_FILE}, and the policy shares only for the people it lists: "
-                      "orch team whoami prints the lines to add")
+    me = _sharing_writer(folks, email, force)
     answer = probe.check(shadow, url, time.time()) if asked else None
     candidate = policy.effective(force, force, chosen["narrow"], chosen["never_branches"], anonymous_read=answer)
     if candidate.off():
@@ -226,6 +223,16 @@ def on(state, args, confirm):
     return 0
 
 
+def _sharing_writer(folks, email, effective):
+    if not identity.shareable_email(email, effective):
+        raise Refused(identity.UNSAFE_EMAIL)
+    me = identity.who_am_i(folks, email)
+    if not me.listed and effective.unlisted != "share":
+        raise Refused(f"you are not in {PEOPLE_FILE}, and the policy shares only for the people it lists: "
+                      "orch team whoami prints the lines to add")
+    return me
+
+
 def _describe(state, remote_name, url, eff, me, widened, agreed_before, already_on):
     try:
         device = identity.Device.load(state)
@@ -236,6 +243,7 @@ def _describe(state, remote_name, url, eff, me, widened, agreed_before, already_
     print(f"  - who you are: {me.person} ("
           + ("in .orchestraty/people.yml" if me.listed else "not in .orchestraty/people.yml, so as an unlisted teammate")
           + "), and this device")
+    print("  - your git email in the record commit's author and committer fields")
     print("  - for each session here on a branch the policy shares (" + ", ".join(eff.share_branches)
           + (f"; never {', '.join(eff.never_branches)}" if eff.never_branches else "") + "): its agent kind, "
           "state and times, its branch, its base and the commit the remote has")
@@ -251,7 +259,7 @@ def _describe(state, remote_name, url, eff, me, widened, agreed_before, already_
     if eff.activity:
         print("  - whether its agent is working or idle")
     print("  Not: " + ", ".join(no + ["prompts", "transcripts", "file contents", "paths outside the repository",
-                                      "your email", "host names", "commit messages"]) + ".")
+                                      "host names", "commit messages"]) + ".")
     ref = f"refs/orchestraty/{me.person}/{device.id if device else '<this device>'}"
     print(f"It goes in one ref of its own, {ref}, pushed right after your own successful push to {remote_name}, and "
           f"teammates' records are read from {remote_name} every few minutes.")
@@ -448,7 +456,7 @@ def preview(state, args, confirm):
     return 0
 
 
-def sealed_now(state, common_dir, now):
+def sealed_now(state, common_dir, now, email=None):
     """seal.Sealed for the record this machine would send for a repository now. Raises Refused
     while team sync is off for it."""
     cfg = config.load(state)
@@ -459,14 +467,15 @@ def sealed_now(state, common_dir, now):
     if off:
         raise Refused(f"team sync is off: {off[0]}; fix: {off[1]}")
     try:
-        email = identity.my_email(common_dir)
+        if email is None:
+            email = identity.my_email(common_dir)
         device = identity.Device.load(state)
         folks = _people_in_force(shadow, chosen["remote"]) or people.People.empty()
     except (identity.NoEmail, identity.DeviceError, people.Error) as exc:
         raise Refused(str(exc)) from None
     if device is None:
         raise Refused("this machine has no device yet: orch team on makes one")
-    me = identity.who_am_i(folks, email)
+    me = _sharing_writer(folks, email, eff)
     if os.path.exists(state.record):
         rec = Record(state.record, readonly=True)
         try:

@@ -2,8 +2,8 @@
 and team sync's fetches kept. Doctor never fetches, pushes or runs the anonymous-read probe; it
 shows the probe's last answer.
 
-Where team sync is off but the repository's own ``origin/HEAD`` has a policy, the only line is a
-note that it can be turned on. Where it is on: the git email; the policy in force (it reads, its
+Where team sync is off, check a policy asking to share on the locally known remote default branch.
+Where it is on: the git email; the policy in force (it reads, its
 version and deny kinds are known, sync, visibility and public_sync agree); the people file and
 whether it lists you; the last probe against the policy's visibility; a policy that now allows
 more than you agreed to; a working copy of the policy that differs from the one in force; the
@@ -28,16 +28,21 @@ def checks(state, cwd, ok, problem, note):
     common_dir, top = info["common_dir"], info["top"]
     chosen = team.settings(config.load(state), common_dir)
     name = chosen["remote"]
+    shadow = remote.Shadow(state, common_dir)
     if not chosen["on"]:
-        if _git_ok(["cat-file", "-e", f"refs/remotes/{name}/HEAD:{policy.FILE}"], common_dir):
-            yield note("this repository's policy shares with teammates: orch team on")
+        force = _local_policy(common_dir, name)
+        if force is not None and force.sync:
+            off = _policy_problem(force, probe.last(shadow)[0])
+            if off:
+                yield problem(f"team policy: {off[0]}", off[1])
+            else:
+                yield note("this repository's policy shares with teammates: orch team on")
         return
     try:
         email = identity.my_email(common_dir)
     except identity.NoEmail as exc:
         yield problem("team: no git email is set for this repository, so team sync stays off there", exc.fix)
         email = None
-    shadow = remote.Shadow(state, common_dir)
     try:
         force = policy.in_force(shadow, name)
     except (gitio.GitError, remote.ShadowBroken):
@@ -45,7 +50,7 @@ def checks(state, cwd, ok, problem, note):
     if force is None:
         yield problem(f"team policy: none is known on {name}'s default branch", "orch team on reads it again")
         return
-    off = force.off()
+    off = _policy_problem(force, probe.last(shadow)[0])
     if off:
         yield problem(f"team policy: {off[0]}", off[1])
     else:
@@ -55,10 +60,6 @@ def checks(state, cwd, ok, problem, note):
     for key in force.ignored:
         yield note(f"team policy: {key} is not a setting this version knows, so it grants nothing")
     yield from _people(shadow, name, email, force, problem, note, ok)
-    answer, _ = probe.last(shadow)
-    if answer is True and force.visibility == "private":
-        why, fix = policy.PROBE_PUBLIC
-        yield problem(f"team policy: {why}", fix)
     agreed = policy.from_normalised(chosen["consented"]) if chosen["consented"] else None
     widened = policy.widened(force, agreed) if agreed is not None else []
     if widened:
@@ -169,6 +170,30 @@ def _working_blob(common_dir, top):
     return _git_out(["hash-object", "--", path], common_dir)
 
 
+def _local_policy(common_dir, name):
+    """Read a bounded policy blob from the user's last known default branch without fetching."""
+    ref = f"refs/remotes/{name}/HEAD"
+    entry = _git_out(["ls-tree", "-l", ref, "--", policy.FILE], common_dir).split()
+    if (len(entry) == 5 and entry[0] in ("100644", "100755") and entry[1] == "blob"
+            and entry[3].isdigit() and int(entry[3]) <= policy.MAX_BYTES and entry[4] == policy.FILE):
+        try:
+            return policy.parse(gitio.run(["cat-file", "blob", entry[2]], common_dir, text=False))
+        except gitio.GitError:
+            pass
+    return None
+
+
+def _policy_problem(force, anonymous_read):
+    off = force.off()
+    if anonymous_read is True:
+        if off == policy.NO_VISIBILITY:
+            return ("anyone can read this repository without signing in, but the policy does not declare it public",
+                    policy.PROBE_PUBLIC[1])
+        if off is None and force.visibility == "private":
+            return policy.PROBE_PUBLIC
+    return off
+
+
 def _local_config(common_dir):
     found = []
     if _git_out(["config", "--local", "--get-regexp", r"^credential\."], common_dir):
@@ -183,11 +208,3 @@ def _git_out(args, cwd):
         return gitio.run(args, cwd).strip()
     except gitio.GitError:
         return ""
-
-
-def _git_ok(args, cwd):
-    try:
-        gitio.run(args, cwd)
-    except gitio.GitError:
-        return False
-    return True

@@ -133,6 +133,19 @@ def test_doctor_notes_a_policy_when_team_is_off(state, with_policy, repo, git):
     assert run_checks(state, repo) == [("note", "this repository's policy shares with teammates: orch team on", "")]
 
 
+def test_doctor_warns_about_public_sharing_before_team_on(state, origin, repo, git):
+    public = POLICY.replace("visibility: private", "visibility: public")
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+    why, fix = policy.PUBLIC
+    for text, expected in ((public, [("fix", f"team policy: {why}", fix)]),
+                           (public + "public_sync: true\n",
+                            [("note", "this repository's policy shares with teammates: orch team on", "")]),
+                           (public.replace("sync: on", "sync: off"), [])):
+        commit_files(git, repo, {".orchestraty/policy.yml": text})
+        git(repo, "push", "-q", "origin", "main")
+        assert run_checks(state, repo) == expected
+
+
 def test_doctor_team_needs_a_git_email(state, with_policy, repo, git):
     team_on()
     git(repo, "config", "--unset", "user.email")
@@ -168,6 +181,21 @@ def test_doctor_team_probe_contradicts_the_policy(state, with_policy, repo):
     teamfile.update(remote.Shadow(state, str(repo / ".git")), probe={"anonymous_read": True, "checked": 60})
     why, fix = policy.PROBE_PUBLIC
     assert ("fix", f"team policy: {why}", fix) in run_checks(state, repo)
+
+
+def test_doctor_uses_cached_public_visibility_when_policy_omits_it(state, with_policy, repo, git):
+    team_on()
+    commit_files(git, repo, {".orchestraty/policy.yml": POLICY.replace("visibility: private\n", "")})
+    git(repo, "push", "-q", "origin", "main")
+    shadow = remote.Shadow(state, str(repo / ".git"))
+    policy.in_force(shadow, "origin", url=str(with_policy))
+    teamfile.update(shadow, probe={"anonymous_read": True, "checked": 60})
+    expected = ("fix", "team policy: anyone can read this repository without signing in, but the policy does not "
+                "declare it public", policy.PROBE_PUBLIC[1])
+    assert expected in run_checks(state, repo)
+    assert cli.main(["team", "off"]) == 0
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+    assert run_checks(state, repo) == [expected]
 
 
 def test_doctor_team_policy_widened(state, with_policy, repo):

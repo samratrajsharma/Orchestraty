@@ -24,10 +24,12 @@ from collections import namedtuple
 from dataclasses import dataclass
 
 from orchestraty import gitio
-from orchestraty.team import grammar
+from orchestraty.team import grammar, scan
 from orchestraty.team.people import normalise_email
 
 FIX_EMAIL = "git config user.email you@example.com"
+UNSAFE_EMAIL = "the git email cannot be shared safely as team record metadata"
+_EMAIL = re.compile(r"[A-Za-z0-9_.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*")
 _SECRET = re.compile(r"[0-9a-f]{32}")
 
 Me = namedtuple("Me", "person listed")
@@ -63,6 +65,12 @@ def my_email(common_dir):
     if not email:
         raise NoEmail()
     return email
+
+
+def shareable_email(email, effective=None):
+    """The author address Git will write is a plain address and passes the outgoing checks."""
+    return (isinstance(email, str) and len(email) <= 254 and _EMAIL.fullmatch(email) is not None
+            and not scan.scan(email) and (effective is None or not effective.word_denied(email)))
 
 
 def unlisted_handle(email):

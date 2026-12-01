@@ -122,7 +122,7 @@ class Coordinator:
         self.cloud = CloudBranches(state, self.log)
         self.team = None                   # team sync's work: made once a repository has it on
         self.teamwork = None               # teammates' branches as sessions, made with it
-        self._team_seen = {}               # team session id -> (tip, as of, writers) when last changed
+        self._team_seen = {}               # team session id -> branch, comparison and writer facts last kept
         self._team_followed = {}           # (repository key, remote) -> branches followed as team sessions
         self._saw_hooked = any(s["agent"] not in NO_NOTES for s in self.sessions.values())
         self.together = together.Worker(state)
@@ -471,10 +471,12 @@ class Coordinator:
                 listed = {}
             heads = {sid: listed.get(os.path.normcase(os.path.normpath(self.sessions[sid]["worktree"])), "")
                      for sid in local}
-        team = {sid: (self.livemap.branches.get(sid, ("", ""))[1], self.sessions[sid]["base_commit"]) for sid in team_ids}
+        rows = {sid: self.record.team_session(sid) for sid in team_ids}
+        # The live map may compare against a merge tree. Ancestry needs the actual remote commit.
+        team = {sid: (row["tip"], self.sessions[sid]["base_commit"]) for sid, row in rows.items() if row is not None}
         for sid, (inside, on) in self.teamwork.relate(common_dir, team, heads).items():
-            row = self.record.team_session(sid)
-            if row is not None and (row["contained_in"], row["builds_on"]) != (inside, on):
+            row = rows[sid]
+            if (row["contained_in"], row["builds_on"]) != (inside, on):
                 row["contained_in"], row["builds_on"] = inside, on
                 with self.record.transaction():
                     self.record.put_team_session(row)
@@ -672,7 +674,8 @@ class Coordinator:
         if self.teamwork is None:
             self.teamwork = TeamWork(self.state)
         facts = self.teamwork.settle(common_dir, remote_name, admitted, self.team.me(common_dir),
-                                     self.team.fetched_names(common_dir), now / NS, self.cfg["team_max_sessions"])
+                                     self.team.fetched_names(common_dir), now / NS, self.cfg["team_max_sessions"],
+                                     previous_base=self._team_previous_base)
         shadow_path = remote.Shadow(self.state, common_dir).path
         stale_before = now / NS - self.cfg["team_stale_days"] * 86400
         followed, seen = set(), set()
@@ -694,7 +697,8 @@ class Coordinator:
                     continue
                 seen.add(sid)
                 followed.add(f.branch)
-                if session is None:
+                opened = session is None
+                if opened:
                     rid = self.record.repo_id(common_dir)
                     self._repo_keys[rid] = key
                     session = {"id": sid, "agent": TEAM_AGENT, "repo_id": rid, "cwd": "", "worktree": "",
@@ -703,8 +707,9 @@ class Coordinator:
                     self.sessions[sid] = session
                     self.record.put_session(session)
                     self.log.info("teammate's branch %s/%s, base %s", remote_name, f.branch, f.base[:12])
-                changed = (f.tip, f.as_of, json.dumps(f.writers, sort_keys=True), repr(f.claims))
-                if self._team_seen.get(sid) != changed:     # its tip or the records naming it changed
+                changed = (f.tip, f.base, f.view_base, f.view_tip, f.as_of,
+                           json.dumps(f.writers, sort_keys=True), repr(f.claims))
+                if opened or self._team_seen.get(sid) != changed:
                     self._team_seen[sid] = changed
                     session["base_commit"], session["last_seen"] = f.base, now
                     self.record.put_session(session)
@@ -716,16 +721,22 @@ class Coordinator:
                     self._dirty_repos.add(session["repo_id"])
                 session["people"], session["own"] = list(f.people), f.own     # for the notes (2.3)
                 view = self.livemap.views.get(sid)
-                if view is None or view.base != f.base:
+                if view is None or view.base != f.view_base:
                     self.livemap.forget(sid)
                     self._dirty_repos.add(session["repo_id"])
-                    self.livemap.track_branch(session, key, shadow_path, f.tip)
-                elif self.livemap.branches.get(sid, ("", ""))[1] != f.tip:
-                    self.livemap.move_branch(sid, f.tip)
+                    self.livemap.track_branch(dict(session, base_commit=f.view_base), key, shadow_path, f.view_tip)
+                elif self.livemap.branches.get(sid, ("", ""))[1] != f.view_tip:
+                    self.livemap.move_branch(sid, f.view_tip)
             for sid, s in mine.items():
                 if sid not in seen and sid in self.sessions and s["state"] == "live":
                     self._end(s, "no longer in a teammate's record")
         self._team_followed[(key, remote_name)] = followed
+
+    def _team_previous_base(self, sid, tip):
+        """The fork previously found locally for this same branch tip, even after it ended."""
+        row = self.record.team_session(sid)
+        session = self.record.session(sid) if row is not None and row["tip"] == tip else None
+        return session["base_commit"] if session is not None else ""
 
     def _end_team_elsewhere(self, repos):
         """End the team sessions of repositories where team sync is no longer on, or that are
