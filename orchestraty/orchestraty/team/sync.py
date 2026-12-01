@@ -342,7 +342,8 @@ class TeamSync:
         tips, stores = {}, {}
         for person, device_id, tip in admit.read_tips(shadow, mine):
             tips[(person, device_id)], stores[(person, device_id)] = tip, "ref"
-        for person, device_id, tip in store.read_branch_writers(shadow, remote_name):
+        left = admit.MAX_FETCH_BYTES - sum(len(t.blob) for t in tips.values() if t.blob is not None)
+        for person, device_id, tip in store.read_branch_writers(shadow, remote_name, max(left, 0)):
             if (person, device_id) == (me.person, device.id):
                 continue
             held = tips.get((person, device_id))

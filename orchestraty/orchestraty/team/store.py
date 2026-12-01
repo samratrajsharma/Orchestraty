@@ -135,11 +135,14 @@ def drop_unnamed(shadow, remote_name, names):
             shadow.git(["update-ref", "-d", ref])
 
 
-def read_branch_writers(shadow, remote_name):
+def read_branch_writers(shadow, remote_name, budget=None):
     """[(person, device, admit.Tip)] of the records in the records branch as last fetched: each
     file records/<person>/<device>.json, under the commit that last changed it. A file of any
-    other place or name is not read, nor one over 256 KiB."""
-    from orchestraty.team.admit import Tip
+    other place or name is not read, nor one over 256 KiB. As for record refs, at most 64
+    writers, and at most `budget` bytes (by default 4 MiB, what the refs left of it) are read: a
+    file past either is not (its Tip's why is cap)."""
+    from orchestraty.team.admit import MAX_FETCH_BYTES, MAX_WRITERS, Tip
+    budget = MAX_FETCH_BYTES if budget is None else budget
     tip = _rev(shadow, STORE.format(remote_name))
     if not tip:
         return []
@@ -151,12 +154,17 @@ def read_branch_writers(shadow, remote_name):
         if not tab or len(fields) != 4 or fields[:2] != ["100644", "blob"] or not _record_path(path):
             continue
         person, device = parts[1], parts[2][:-len(".json")]
+        size = int(fields[3])
+        if len(found) >= MAX_WRITERS or size <= recordfile.MAX_BYTES and size > budget:
+            found.append((person, device, Tip("", "", None, "cap")))
+            continue
         rc, log = shadow.git(["log", "-1", "--format=%H %ae", tip, "--", path])
         commit, _, author = log.strip().partition(" ")
         if int(fields[3]) > recordfile.MAX_BYTES:
             found.append((person, device, Tip(commit, author, None, "too-large")))
             continue
         rc, data = shadow.git(["cat-file", "blob", fields[2]], raw=True)
+        budget -= size
         found.append((person, device, Tip(commit, author, data if rc == 0 else None, "" if rc == 0 else "not-a-record")))
     return sorted(found, key=lambda x: (x[0], x[1]))
 
