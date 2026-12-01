@@ -278,19 +278,20 @@ def off(state, args, confirm):
     info = _watched(state, args)
     common_dir, name = info["common_dir"], os.path.basename(info["top"])
     chosen = team.settings(config.load(state), common_dir)
-    if args.forget:
-        if not confirm(f"Delete your record ref on {chosen['remote']} (made from this device)?", args.yes):
-            print("Nothing changed.")
-            return 1
-        print(_forget(state, common_dir, chosen["remote"]))
-    team.save_settings(state, common_dir, on=False)
+    if args.forget and not confirm(f"Delete your record on {chosen['remote']} (made from this device)?", args.yes):
+        print("Nothing changed.")
+        return 1
+    team.save_settings(state, common_dir, on=False)      # first: a delete that fails must not leave it sending
     print(f"Team sync off for {name}: nothing more is sent or read.")
+    if args.forget:
+        print(_forget(state, common_dir, chosen["remote"]))
     return 0
 
 
 def _forget(state, common_dir, remote_name):
-    """Delete this device's record ref on the remote, with a lease on what this device pushed.
-    Returns what was done; raises Refused when the ref was not deleted."""
+    """Delete what this device published on the remote: its file in the records branch (written
+    while the host refused custom refs) and its record ref, each with a lease on what this device
+    wrote there. Returns what was done; raises Refused when something was not deleted."""
     try:
         device = identity.Device.load(state)
     except identity.DeviceError:
@@ -307,17 +308,37 @@ def _forget(state, common_dir, remote_name):
     except recordfile.Refused:
         person = ""
     if not grammar.person(person):
-        raise Refused("this device's last record cannot be read, so its ref is not deleted")
+        raise Refused("this device's last record cannot be read, so it is not deleted")
     try:
         url = remote.push_url(common_dir, remote_name)
     except remote.RemoteError as exc:
         raise Refused(str(exc)) from None
+    try:
+        email = identity.my_email(common_dir)
+    except identity.NoEmail:
+        email = ""
+    ssh = remote._ssh_configured(common_dir)
+    done, failed = [], []
+    branch = store.BranchStore(shadow, remote_name, person, device.id, email)
+    result = branch.forget(url, int(time.time()), ssh)
+    if result == "removed":
+        done.append(f"Took {branch.path} out of {store.BRANCH_NAME} on {remote_name}.")
+    elif result != "absent":
+        failed.append(f"{branch.path} was not taken out of {store.BRANCH_NAME} on {remote_name}: {result}")
     dst = f"refs/orchestraty/{person}/{device.id}"
-    result = shadow.push(url, "", dst, tip)
-    if result.kind not in ("deleted", "up to date"):
-        raise Refused(f"{dst} was not deleted on {remote_name}: {result.kind} ({result.detail})")
+    pushed = teamfile.read(shadow).get("last_ref_pushed") or store.Outbox(shadow, remote_name, person,
+                                                                          device.id, email).remote_tip()
+    if pushed:                                        # none: the host refused the ref from the start
+        sent = shadow.push(url, "", dst, pushed, ssh_configured=ssh)
+        if sent.kind in ("deleted", "up to date"):
+            done.append(f"Deleted {dst} on {remote_name}.")
+        else:
+            failed.append(f"{dst} was not deleted on {remote_name}: {sent.kind} ({sent.detail})")
+    if failed:
+        raise Refused(" ".join(done + failed))
     shadow.git(["update-ref", "-d", outbox])
-    return f"Deleted {dst} on {remote_name}."
+    teamfile.update(shadow, last_ref_pushed="")
+    return " ".join(done) or "Nothing of yours was on the remote, so there was nothing to delete."
 
 
 def whoami(state, args, confirm):
