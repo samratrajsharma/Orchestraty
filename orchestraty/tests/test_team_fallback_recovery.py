@@ -123,3 +123,34 @@ def test_an_older_custom_ref_is_known_after_the_fallback_outbox_compacts(team, r
     assert block(alice)["store"] == "ref"
     assert block(alice)["sent"]["seq"] == 3
     assert run_git(team.remote, "rev-parse", source) != old
+
+
+def test_off_forget_takes_this_devices_record_out_of_the_records_branch(team):  # noqa: F811
+    alice, bob = team.alice, team.bob
+    refuse_refs(team.remote)
+    alice.team_on()
+    bob.team_on()
+    first = alice.push_work("A1", "feat/charge", "pkg/billing.py", BILLING.replace("currency)", "currency, tax)"))
+    path = f"records/alice/{alice.device()['id']}.json"
+    assert path in run_git(team.remote, "ls-tree", "-r", "--name-only", store.BRANCH).split()
+    bob_reads(bob, first)
+
+    args = SimpleNamespace(repo=str(alice.clone), forget=True, yes=True)
+    assert commands.off(alice.state, args, lambda question, yes: True) == 0
+    assert path not in run_git(team.remote, "ls-tree", "-r", "--name-only", store.BRANCH).split()
+    assert not commands.team.settings(config.load(alice.state), str(alice.clone / ".git"))["on"]
+    bob.clock.advance(150)
+    bob.settle()
+    assert block(bob)["sessions"] == []                  # the record is gone, so is her session
+
+
+def test_a_refused_forget_still_turns_sync_off(team, monkeypatch):  # noqa: F811
+    alice = team.alice
+    alice.team_on()
+    alice.push_work("A1", "feat/charge", "pkg/billing.py", BILLING.replace("currency)", "currency, tax)"))
+    common_dir = str(alice.clone / ".git")
+    monkeypatch.setattr(commands.remote, "push_url", lambda *a: (_ for _ in ()).throw(remote.RemoteError("offline")))
+    args = SimpleNamespace(repo=str(alice.clone), forget=True, yes=True)
+    with pytest.raises(commands.Refused):
+        commands.off(alice.state, args, lambda question, yes: True)
+    assert not commands.team.settings(config.load(alice.state), common_dir)["on"]   # nothing more is sent

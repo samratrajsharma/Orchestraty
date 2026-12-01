@@ -40,6 +40,7 @@ STORE = "refs/orch-team/{}/store"
 HEADS = "refs/orch-team/{}/heads"
 MAX_NAMED = 100                   # teammates' branches one fetch brings
 BRANCH = "refs/heads/orchestraty/records"
+BRANCH_NAME = BRANCH[len("refs/heads/"):]
 BRANCH_COMPACT_COMMITS = 100      # past this, a writer starts a new history for the records branch
 BRANCH_TRIES = 3
 LOCK_WAIT = 30
@@ -217,6 +218,54 @@ class BranchStore:
             if result.kind != "stale":
                 return Sent("refused" if result.kind == "refused" else "failed", result.detail)
         return Sent("stale", result.detail if result else "")
+
+    def forget(self, url, now, ssh_configured=False):
+        """Take this writer's file out of the records branch, with a lease on the tip it was taken
+        from (a writer that pushed meanwhile makes it fetch and try again, at most three times).
+        Returns "removed", "absent" (not there), or why it was not taken out. Earlier commits keep
+        it until the branch next compacts, as an unreferenced object stays until the host's gc."""
+        result = None
+        for _ in range(BRANCH_TRIES):
+            if not self._fetch_branch(url, ssh_configured):
+                return "the records branch could not be fetched"
+            tip = _rev(self.shadow, self.seen)
+            if not tip or self.shadow.git(["cat-file", "-e", f"{tip}:{self.path}"])[0] != 0:
+                return "absent"
+            if not self._record_tree(tip):
+                return "the records branch contains files other than team records"
+            email = self.email
+            if not identity.shareable_email(email):    # the address already on its earlier commits
+                email = self._out(["log", "-1", "--format=%ae", tip, "--", self.path])
+            try:
+                names = _author(self.person, email, now)
+            except seal.SealError as exc:
+                return str(exc)
+            commit = self._without(tip, names)
+            result = self.shadow.push(url, commit, BRANCH, tip, ssh_configured=ssh_configured)
+            if result.kind in ("new", "fast-forward", "forced", "up to date"):
+                self.shadow.git(["update-ref", self.seen, commit])
+                return "removed"
+            if result.kind != "stale":
+                return f"{result.kind} ({result.detail})"
+        return f"stale ({result.detail if result else ''})"
+
+    def _without(self, tip, names):
+        index = os.path.join(self.shadow.path, "orchestraty-records.index")
+        env = {"GIT_INDEX_FILE": index}
+        try:
+            os.remove(index)
+        except FileNotFoundError:
+            pass
+        try:
+            self._out(["read-tree", tip], env=env)
+            removal = f"0 {'0' * 40}\t{self.path}\n".encode()     # mode 0 takes the entry out
+            self._out(["update-index", "--index-info"], env=env, data=removal)
+            tree = self._out(["write-tree"], env=env)
+            message = f"orchestraty records: {self.person}/{self.device} removed [skip ci]"
+            return self._out(["commit-tree", "--no-gpg-sign", tree, "-p", tip, "-m", message], env=names)
+        finally:
+            if os.path.exists(index):
+                os.remove(index)
 
     def _fetch_branch(self, url, ssh_configured):
         try:
