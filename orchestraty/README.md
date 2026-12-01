@@ -42,7 +42,7 @@ The main package: the `orch` command, the hook shims, the coordinator, the live 
 | `orch remote on\|off [--remote NAME]` | Cloud agents' branches for the repository here: fetched read-only and compared with your sessions (see [Cloud agents' branches](#cloud-agents-branches-level-0)). Off by default; `on` says what it will do and asks first (`--yes` skips the question). `--repo DIR` names another repository. |
 | `orch remote patterns [add\|remove GLOB]` | The branches followed: by default `claude/*`, `codex/*` and `copilot/*`. |
 | `orch remote fetch` | Fetches now, and says how it went. `orch remote` alone shows the settings and the last fetch. |
-| `orch team [on\|off\|init\|check\|whoami\|preview\|task\|device]` | Team sync for the repository here: the policy and people files, what would be shared and what you agreed to (see [Teams: people and policy](#teams-people-and-policy)). Off by default; `orch team on` asks first. |
+| `orch team [on\|off\|init\|check\|whoami\|preview\|push\|fetch\|log\|task\|device]` | Team sync for the repository here: the policy and people files, what would be shared and what you agreed to (see [Teams: people and policy](#teams-people-and-policy)). Off by default; `orch team on` asks first. |
 | `orch together [on\|off]`, `orch together set "<command>" [--timeout 120]` | The together check, for the repository here (`--repo DIR` names another): off by default. See [The together check](#the-together-check-opt-in). `orch together` alone shows the settings. |
 | `orch ts [on\|off] [--timeout 300]` | TypeScript contracts, for the repository here (`--repo DIR` names another): off by default, since they run the project's compiler. See [TypeScript contracts](#typescript-contracts-opt-in). `orch ts` alone shows the settings and each session's latest run. |
 | `orch config [steer\|wake\|track] [on\|off]` | Off by default. **track**: follow every project an agent works in (`watch_all`), git or not; `orch init` asks for it. **steer**: a strong finding's note before an edit (O3 or O4 about Python) stops that edit with the reason, so the agent re-plans (otherwise the note only informs, and the agent's usual permission prompts apply). **wake**: a note for a session that waits for its user wakes it (adds a background hook). |
@@ -183,87 +183,172 @@ Tested with local remotes; not yet with a real cloud agent's branch on a hosting
 
 ## Teams: people and policy
 
-Team sync is how teammates' agents, on any vendor, hear of each other's work through git: no server and no account. After `orch team on`, this machine's record of its sessions goes to the team remote right after each of your own successful pushes there, and teammates' records are read from it every two minutes while the coordinator runs; `orch team preview` shows the exact record before it goes. This version has the two files a team keeps in its repository, the gates a record passes on its way out and in, the push and the fetch, `orch team`, and what status and doctor show of teammates' records.
+Team sync lets you and your teammates see work on each other's branches and hear about
+changes that cross them. It uses the repository's Git remote. It starts off for every
+repository and each teammate turns it on in their own clone.
 
-**The two files** live in `.orchestraty/` on the remote's default branch and are reviewed like code. The copy in force is the one there: a change made on another branch counts once it is merged. `orch team init` prints both to start from (and a CODEOWNERS line, `/.orchestraty/ @your-org/leads`, so changes to them are reviewed), and `orch team check` reads them in a working copy.
+### Turn it on
+
+1. In your clone, run `orch watch` if Orchestraty does not already watch the repository.
+2. Run `orch team init` for templates, or start with the two files below. Set the people
+   entries to match each teammate's Git commit email. Check both files in your working copy
+   with `orch team check`, then commit them to the remote's default branch through your
+   usual review process. Team sync reads the copies on that branch.
+3. In each teammate's clone, run `orch team on`. It reads the policy in force and shows
+   what this machine can share, who can read it, and which remote it uses. Check those
+   details before you agree. The default remote is `origin`.
+4. You can check the handle and device with `orch team whoami` and see the exact record
+   with `orch team preview`. Push an allowed branch with committed work as usual. A teammate
+   can run `orch team fetch` to read the records right away.
+
+The shared policy can turn sharing off or narrow it for everyone. This machine also keeps
+the policy you agreed to. A wider policy grants nothing new until you run `orch team on`
+again and agree to it. Local `narrow` and `never_branches` settings can only share less.
 
 ```yaml
 # .orchestraty/policy.yml
-version: 1
-sync: on                  # on or off; off unless it says on
-visibility: private       # private or public: required when sync is on
-public_sync: false        # must be true for sync to run in a public repository
-share:
-  claims: true            # live claims: their kind, target and end (for teammates, they only inform)
-  task: ticket            # none, ticket or confirmed: confirmed also shares lines their authors confirm
-  unpushed: false         # committed but unpushed work: its files and functions
-  activity: false         # whether a session's agent is working or idle
-tickets:
-  keys: [PAY, OPS]        # KEY-123: each key two to ten capital letters and digits
-  issues: true            # #123 and GH-123
-branches:
-  share: ["*"]            # branch globs, one * at most, which spans /
-  never: ["security/*"]
-deny:
-  paths: ["customers/**"] # path globs never named in a record
-  words: ["acme bank"]    # words never shared: any case; - _ . / and space count as one
-people:
-  unlisted: share         # share or refuse: whether someone not in people.yml shares, as unlisted-<hash>
-signatures: off           # off; verify gives a note; require keeps sync off (records are not signed yet)
+version: 1                    # The policy file format this version reads.
+sync: on                      # Allow team sync when each person also turns it on.
+visibility: private           # Say whether the repository is private or public.
+public_sync: false            # Public repositories need this set to true as well.
+share:                        # Optional fields to include in the record.
+  claims: true                # Share live claims, including their target and expiry.
+  task: confirmed             # none shares no task. ticket shares tickets. confirmed also shares approved lines.
+  unpushed: false             # true allows paths and functions from committed work without a pushed branch.
+  activity: false             # true adds whether the session is working or idle.
+tickets:                      # Ticket forms to recognise when the task setting allows them.
+  keys: [PAY, OPS]              # Allow ticket names such as PAY-123 and OPS-42.
+  issues: true                 # Also allow #123 and GH-123.
+branches:                     # Choose which branches can appear in a record.
+  share: ["feat/*"]             # Allow branches under feat/. The * can span slashes.
+  never: ["feat/private/*"]     # Exclude this part of feat/ even though it matches share.
+deny:                         # Leave out matching paths and text.
+  paths: ["customers/**"]       # Leave out paths under customers/.
+  words: ["acme bank"]          # Deny this phrase regardless of case and common separators.
+people:                       # Decide which writers can take part.
+  unlisted: refuse              # Require an email listed in people.yml. share allows a generated handle.
+signatures: off               # Records are unsigned. verify warns and require keeps sync off.
 ```
 
 ```yaml
 # .orchestraty/people.yml
-version: 1
-people:
-  - handle: alice
-    emails: [alice@example.com, 1234+alice@users.noreply.github.com]
-    logins: ["@alice"]
-    teams: ["@acme/payments"]
-    keys: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGn2rnCq6TtUZtGkkw4x5B7XcLWY3XdWb3oyl2L5pEYp alice@laptop"]
-    name: Alice Example
+version: 1                    # The people file format this version reads.
+people:                       # A list of the repository's teammates.
+  - handle: alice             # Short name used in notices and status.
+    emails: [alice@example.com] # Commit emails that identify Alice.
+    logins: ["@alice"]           # Optional GitHub login in CODEOWNERS form.
+    teams: ["@acme/payments"]    # Optional GitHub team in CODEOWNERS form.
+    keys: []                    # Optional public signing keys. This version does not verify signatures.
+    name: Alice Example         # Optional name recorded in this file.
+  - handle: bob               # Start a second teammate entry.
+    emails: [bob@example.com]  # Commit emails that identify Bob. The remaining fields are optional.
 ```
 
-- **Reading them.** Both are a strict subset of YAML: block mappings and lists, one-line `[...]` lists, quoted and plain values and comments; no tabs, anchors, tags, second documents, multi-line values, repeated keys or null. A policy that cannot be read keeps sync off and says why, with its line, and so does one this version cannot honour: an unknown version or kind of deny entry, `signatures: require`, or an unknown key anywhere but under `share`, where an unknown key grants nothing. A people file with anything wrong in it is refused whole. Every share setting is off unless the policy turns it on; `branches.share` is `["*"]` unless it says otherwise.
-- **No pattern becomes a regular expression.** A branch glob has one `*`, which spans `/`. A path glob is matched part by part, `**` standing for any number of parts and `[` for itself, without regard to case; a glob with no `/` but at its end matches a part at any depth, and a folder it matches denies all inside it. Deny words are found in one pass over the text, however many there are. At most 200 entries of each kind, each at most 200 characters, and 64 KiB in all. Paths that usually hold secrets are always denied: `.env`, `.env.*`, `*.env`, `.envrc`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.ppk`, `*.kdbx`, `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, `.ssh`, `.aws`, `.gnupg`, `.netrc`, `_netrc`, `.git-credentials`, `.pypirc`, `.npmrc`, `.htpasswd`, `credentials.json`, `*.tfstate`, `*.tfstate.*` and `*.tfvars`.
-- **What you agreed to.** What is shared follows the most restrictive of the copy in force, the copy you agreed to at `orch team on` and your own narrowing in `config.json` (`narrow`, such as `{"task": "none"}`, and `never_branches`, in the repository's `team` entry). So a narrowing on the default branch applies at once, and a widening waits until you run `orch team on` again, which shows the difference and asks.
-- **Public repositories.** The policy must say `visibility`; `public` also needs `public_sync: true`, and `orch team on` then says that anyone who can read the repository can read what you share. To catch a repository the policy calls private that anyone can read, `orch team on` asks the remote's https address for its branch list with no credentials at all (ssh addresses are asked as their https form; a user name or token in a URL is never sent): when that works, sync stays off. Doctor shows the last answer and never asks.
-- **Who you are.** The handle `people.yml` gives your git email (`git config user.email` in the repository, so an includeIf counts), or `unlisted-` and the first eight hex digits of its sha256 when it does not list you; `orch team whoami` prints the lines to add. Your device is `team/device.json` in the state folder: a random id, an optional label (`orch team device --label laptop`) and a secret that never leaves the machine. `orch team device --new` gives a copied state folder its own.
-- **The record.** What would be shared is one small JSON record per device and repository: for each session here on a branch the policy shares, its agent kind, state and times, branch, base and the commit the remote has, and, as the policy allows, its ticket (from the branch's name or `orch team task --ticket`), a task line its author confirmed (`orch team task --line`), its claims and whether its agent is working, and, where the policy shares unpushed work and the branch is not on the remote, the files and Python functions its commits changed, read from the commits: never what is not committed. A session on a detached HEAD is left out, since no teammate can follow it. It has no field for a prompt, a transcript, file contents, a path outside the repository, a host name, an email or a commit message. On its way out, every field must follow its grammar and pass the deny lists and a secret scanner, or its smallest item is withheld, and status counts what was withheld by rule and field, never its value. A teammate's record is taken in only through a second gate, which drops one that is too large, malformed, written as someone else, older than one already read, or that breaks a field's grammar.
-- **Where records go.** Each device tries its own ref, `refs/orchestraty/<you>/<device>`, which a plain `git fetch` or `git clone` does not bring. If the host hides the ref or a hook refuses it, the writer sends the record to `orchestraty/records`. The next changed record tries the custom ref again. Run `orch team push` to retry even when nothing changed. Once the records branch passes 100 commits, the next write starts a short history with one commit per retained writer, keeping each writer's identity and dropping records older than four times `team_stale_days`. The branch holds one file per writer and no project files. Readers check both places and use the newest sequence. An ordinary fetch brings the records branch.
-- **Teammates' branches.** Each branch of the team remote that a teammate's admitted record names becomes a session of agent `team` here, whoever named it (two people on one branch are one session). Its files and functions are worked out here from the fetched Git commits. Your own other devices show the same way. A session shows the work still missing from the default branch. A merge, squash, rebase or cherry-pick can end it when all of its changes have landed. A partial cherry-pick leaves the remaining changes, and a revert that brings work back can reopen the session. A session also ends if its branch is deleted, no longer named by any record, or 14 days pass without a new commit or record (`team_stale_days`). `orch events` gives the reason. A teammate's branch gets no notes and keeps no coordinator awake. A branch a cloud pattern also matches is followed once, as a teammate's.
-- **Rules across people.** The overlap rules compare the sessions on this machine with each teammate's branch, never two teammates' branches with each other. A breaking change on their branch that code you are changing uses is strong, as it is read from their commits; a breaking change of yours that a file they are changing uses is told to you; working on the same function is medium. Their changes count as updates for your callers left behind, and they get no O6 here: their own machine tells them. A pair is left alone where one copy holds the other's commits: your copy holds their tip, or their branch builds on your commits (your copy behind on the same branch included). Their claims, when the policy shares them, take part in O7 and only inform; they never become claims here.
-- **Notes about teammates.** A note names a teammate by their handle and branch ("teammate asha (branch feat/refunds)") and says that nobody on that branch is told from here, so your agent asks you to agree with them; a note about your change says their machine tells their sessions once you push it. A note never carries their task line, email, device or session id, and puts in words only the reasons of the forms this version knows ("its contract changed" otherwise). Your own work on another machine is "your user's work on another machine". `orch status` names their branch `asha:feat/refunds`, and merge-order advice `asha's feat/refunds`, so neither is taken for a local branch of the same name.
-- **How those notes arrive.** As any other: before an edit of a file that uses their breaking change, and with the next step. Under steer, a breaking change read from their commits stops the edit, as a local one does, and with wake on it wakes a session waiting for its user. A teammate's shared claim is told before an edit of what it covers, and with the next step to a session that already changed it; it only informs, whatever its kind: it never makes an edit ask or stop, and it is taken back when it leaves their record or its time runs out. The push line also names the teammates' branches that use what your branch changed: `orchestraty: charge, which this branch changed, is used on 1 teammate's branch (asha: feat/refunds). Run: orch status`.
-- **Where else teammates show.** `orch status` lists each teammate's shared claims under their branch, as informing only (`claimed: the folder billing/ until 15:40 (informs only here)`): a hard flag is shown and never honoured. The MCP tools answer about a teammate's branch in the notes' words: `who_is_changing` lists it with `people`, `teammate: true` and `evidence`, and their claims on the file; `check_before_edit` gives their breaking change and their claims (`"claim": null, "teammate": true`, never hard); `my_overlaps` names them. A teammate's branch is never the caller: naming it as `session` is refused. The dashboard names it `asha · feat/refunds`. Where team sync is on, `orch stats` adds a count of teammates' branches, notes by origin (`local` or `team`) and the labels of findings with a teammate's branch; nothing is counted by person.
-- **Status.** Where team sync is on, `orch status` and the dashboard show a team block: the policy in force, who you are, the last record sent, what was withheld and each teammate's record. A teammate's confirmed task line is shown only on a terminal, in `orch status --json --with-lines` and in the dashboard: never in a note, an MCP answer or `status.json`. `orch doctor` adds the team checks.
+Use spaces for indentation. These files accept mappings, lists, quoted and plain values,
+and comments. Keep values on one line and give each mapping key once. A policy that cannot
+be read keeps sync off. A bad people file is refused whole. Where `people.unlisted` is
+`share`, an email missing from the people file gets an `unlisted-…` handle.
+
+### What is shared and who can read it
+
+Each device has one small record for the repository. For sessions on branches the policy
+allows, it includes the agent kind, state, times, branch and base commit. It records the
+pushed commit when the branch is on the remote.
+It carries your handle and device ID and can include the device label. Git puts your
+configured commit email in the record commit's author and committer fields after it passes
+the sharing checks.
+
+The policy can also allow live claims, tickets, a task line you approve, whether the agent
+is working or idle, or the file and function names from committed work on a branch the
+remote does not have. A task line must pass the same checks as other shared fields. Use a
+short description you are willing to show everyone who can read the repository.
+
+There are no record fields for prompts, transcripts, environment values, file contents,
+paths outside the repository, host names, or commit messages. The device secret and the
+session ID from the agent stay on this machine. Uncommitted work stays here too. The policy's
+deny lists, field checks and secret scanner can withhold items. The built-in path list always
+denies `.env`, `.env.*`, `*.env`, `.envrc`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`,
+`*.keystore`, `*.ppk`, `*.kdbx`, `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, `.ssh`,
+`.aws`, `.gnupg`, `.netrc`, `_netrc`, `.git-credentials`, `.pypirc`, `.npmrc`, `.htpasswd`,
+`credentials.json`, `*.tfstate`, `*.tfstate.*` and `*.tfvars`.
+
+**Everyone with read access to the team remote can read the records.** The people file
+identifies writers. Access to the records follows the repository's Git permissions. A
+public repository needs `visibility: public` and `public_sync: true`. For supported HTTPS
+or SSH remotes, the anonymous-read check can keep sync off when the policy says private
+and the remote is readable without credentials. Records are unsigned. Someone with push
+access can try to write a record under another person's name. See [SECURITY.md](../SECURITY.md#between-teammates).
+
+### What a teammate sees
+
+- **Status and the dashboard.** `orch status` shows the repository's team block, which
+  remote it shares with, the last push and read, and teammate handles and branches. The
+  dashboard marks the branches in Projects and Sessions as committed, unmerged work.
+  Activity shows team notes. In Settings, the repository's Team sync card shows what is
+  shared and who can read it. `orch doctor` shows the sharing checks and any reason to pause.
+- **Branches.** Orchestraty reads a teammate's files and function changes from the branch's
+  Git commits. It shows the work still missing from the default branch. A merge, squash,
+  rebase or cherry-pick can end the session once all its changes have landed. A partial
+  cherry-pick leaves the rest. A revert can bring the session back if the change is missing
+  from the default branch again. A branch deleted from the remote ends too.
+- **Notes.** If Alice changes the contract of a function on `feat/refunds` and your session
+  works with its old form, a note can name Alice's handle, branch and the affected call.
+  This machine tells its own sessions. A teammate's claim only informs, even when it is
+  marked hard. The teammate's approved task line stays out of notes and is shown to people
+  in the dashboard, on a terminal, or with `orch status --json --with-lines`.
+
+### Turn it off
+
+Run `orch team off` in your clone. This machine stops sending and reading team records for
+the repository. Records already on the remote can still be read there. Use
+`orch team off --forget` to also try to remove this device's custom record ref, with
+confirmation. It cannot remove a record from the fallback branch or from someone else's
+copy. To stop sharing for everyone, set `sync: off` on the remote's default branch.
+
+### Team commands
 
 ```text
-orch team                                    the team settings of the repository here
-orch team init [--write]                     print a policy and a people file to start from; --write writes them (asks first, commits nothing)
-orch team on [--remote NAME] [--yes]         read the policy in force, show what will be shared, where and when, and ask
-orch team off [--forget] [--yes]             stop; --forget also deletes this device's record ref on the remote (asks first)
-orch team whoami                             your git email, handle and device; the people.yml lines to add when it does not list you
-orch team preview [--json]                   the exact bytes of the record that would be sent now, and each item withheld
-orch team push                               send this device's record now, as after a push of yours
-orch team fetch                              read teammates' records and the branches they name now
-orch team log                                the records this device wrote, and what was sent
-orch team task [--session ID] (--ticket T | --line L | --from-declared | --clear)
-orch team device [--label NAME | --new]      label this machine's device, or give it a new id and secret
-orch team check [PATH]                       check policy.yml and people.yml in a working copy; exit 1, with the line, on a problem
+orch team                                    Show the team settings of the repository here.
+orch team init [--write]                     Print example files. --write asks before creating missing files.
+orch team on [--remote NAME] [--yes]         Show what can be shared and turn on sync after you agree.
+orch team off [--forget] [--yes]             Stop sending and reading. --forget also tries to remove this device's record ref.
+orch team whoami                             Show this clone's Git email, handle and device.
+orch team preview [--json]                   Show the exact record and what was withheld.
+orch team push                               Send this device's record now.
+orch team fetch                              Read teammate records and the branches they name now.
+orch team log                                Show this device's record history and last push.
+orch team task [--session ID] (--ticket T | --line L | --from-declared | --clear)  Set or clear what to share about a session's work.
+orch team device [--label NAME | --new]      Show or label this device, or give it a new identity.
+orch team check [PATH]                       Check the policy and people files and report any errors.
 ```
 
-Each action takes `--repo DIR` for a repository other than the one here, and turning team sync on needs the repository watched. Tested with local bare repositories; not yet on a hosting service.
+Use `--repo DIR` to choose a repository for the repository commands. `task` uses the
+current worktree or `--session ID`. `device` uses this machine's state folder and applies
+to all repositories in that folder. `orch team on --yes` accepts both prompts.
+`orch team off --forget --yes` confirms removal without a prompt. Use `--from-declared`
+in a terminal to review and confirm a session's declared line. The policy must allow the
+ticket or confirmed line before it goes into the record.
 
-## Team sync (level 0)
+### Team sync (level 0)
 
-Once `orch team on` ran for a repository, its coordinator shares and reads through git, as [above](#teams-people-and-policy) and in [SECURITY.md](../SECURITY.md#between-teammates):
+Your machine sends a changed record after a successful push to the team remote, in a
+separate Git connection that does not prompt. It can catch up on recent pushes when the
+coordinator starts. It reads teammates' records at startup and about every two minutes while
+the coordinator runs. `orch team push` sends the record by hand and retries the custom ref.
 
-- **Your record goes with your own push.** git writes "update by push" in its reflog each time your push to the team remote works; the coordinator reads that (or, where git keeps no such reflog, sees the remote-tracking refs move while no fetch ran) and, 3 seconds later, pushes this device's record as a connection of its own that never prompts. A push git refused, a fetch, or no push at all sends nothing, and a record with nothing new is not sent. A push made while no coordinator ran is caught up at its next start, within a day. `orch team push` sends the record by hand; `orch team log` lists the records this device wrote and what was sent.
-- **Teammates' records are read every two minutes** while the coordinator runs (it runs while your agents work, and for a minute after a push), at its start and right after its own push; `orch team fetch` reads them now. A teammate's branch shows here within about two minutes of their push.
-- **What you see.** `orch status` adds, under the team block, each teammate's branch: who, its last commit, their last record and what its commits changed (files and contracts, worked out here); `orch status --json` has them in `team.sessions` and the last fetch in `team.fetch` (see [docs/status-json.md](docs/status-json.md)). The dashboard lists them in its team card, the MCP `status` tool gives them cleaned, and the Claude Code mod names a teammate's session "teammate alice (branch origin/feat/x)". Their agents are told on their own machines, and in this version yours are not told of their work yet.
-- **`orch doctor`** says how a push is seen here, where records go (with the `branches-ignore` line for a CI that does not honour `[skip ci]`), when a public repository lacks explicit public sharing consent, when git is older than 2.38 (squash merges are then found by patch id only), when another machine writes as this device, how the last push and fetch went, and when teammates sealed their records under another policy. `orch uninstall` asks whether to delete this device's record refs, never anyone else's.
-- **Limits.** Teammates see your work only as often as you push: what is not committed is never shared. The record push uses the credentials your own pushes use, without a prompt: one that asks for a password or a touch makes it fail (status and doctor say so), and a credential helper or `core.sshCommand` set in the repository's own config is not seen. Records are not signed yet, so anyone who can push to the remote can write a record in anyone's name; the incoming gate stops mistakes, not someone set on it.
+A device normally writes to `refs/orchestraty/<handle>/<device>`. A plain clone or fetch
+does not bring those custom refs. If the host hides or refuses them, the writer can use the
+`orchestraty/records` branch. This is an ordinary Git branch that contains record files
+only. The next changed record tries the custom ref again. Readers check both places and
+use the newest sequence. The fallback branch is compacted after it grows past 100 commits
+by default. Old records can age out. See the team data under `team.sessions` and `team.fetch`
+in the [status JSON reference](docs/status-json.md).
+
+The record push uses the credentials available to the background Git process. If those
+credentials need a password prompt or a touch, the push can fail. A credential helper or
+`core.sshCommand` set only in the working repository's config is unavailable to that
+process. Status and doctor show the result of the last push and read. Team sync has been
+tested with local bare repositories.
 
 ### Keep record pushes out of CI
 

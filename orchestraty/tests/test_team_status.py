@@ -18,6 +18,10 @@ NS = 1_000_000_000
 STATIC = Path(__file__).resolve().parents[1] / "orchestraty" / "ui" / "static"
 BOB = {"agent": "codex", "state": "live", "branch": "feat/invoices", "pushed": False, "ticket": "PAY-7",
        "line": "Refund flow for annual plans"}
+READERS = "anyone with read access to the Git remote origin can read team records"
+RECORD = "team records can include handles, device IDs and labels, and Git email in record commit metadata"
+SESSION = ("on allowed branches, records can include agent kinds, session states and times, branch names, "
+           "and base and pushed commit IDs")
 
 
 def team_on():
@@ -67,7 +71,8 @@ def test_status_team_block_when_on(state, with_policy, repo, capsys):
     text = status.render(status.collect(state))
     assert (f"  team: on (policy on origin's default branch, {blob.strip()[:7]}, private); you are alice on device "
             f"{device.id[:6]}") in text
-    assert "    sharing: sessions, branches, claims, tickets (not: task lines, unpushed work, activity)" in text
+    for line in (READERS, RECORD, SESSION, "the policy also allows live claims, tickets"):
+        assert f"    {line}\n" in text
     assert "    your record: not sent yet; it goes with your next push to origin" in text
     with_rows(state, repo, withheld=[seal.Withheld("sessions[].branch", "github-token", "1a2b3c4d")] * 2
               + [seal.Withheld("sessions[].work.files[]", "deny-path", "5e6f7a8b")], sent=(42, "c" * 40, 900, 3, "pushed"))
@@ -80,6 +85,18 @@ def test_status_team_block_when_on(state, with_policy, repo, capsys):
     assert re.search(r"your record: sent \d\d:\d\d \(seq 42, 3 sessions\); next with your next push", text)
     assert cli.main(["team", "off"]) == 0
     assert "team" not in the_repo(state)
+
+
+def test_status_team_block_retained_after_switching_off(state, with_policy, repo):
+    team_on()
+    with_rows(state, repo, writers=[{"entries": [BOB]}], sent=(42, "c" * 40, 900, 3, "pushed"))
+    assert cli.main(["team", "off"]) == 0
+    text = status.render(status.collect(state))
+    assert "team: off" in text
+    assert "nothing is shared from this machine while team sync is off" in text
+    assert "your record: sent" in text
+    assert READERS not in text
+    assert "next with your next push" not in text
 
 
 def test_status_json_unchanged_without_team(solo):
@@ -130,7 +147,8 @@ def run_checks(state, repo):
 def test_doctor_notes_a_policy_when_team_is_off(state, with_policy, repo, git):
     assert run_checks(state, repo) == []                                          # origin/HEAD is not known yet
     git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
-    assert run_checks(state, repo) == [("note", "this repository's policy shares with teammates: orch team on", "")]
+    assert run_checks(state, repo) == [
+        ("note", "team sync is off here (orch team on shows what the policy would share)", "")]
 
 
 def test_doctor_warns_about_public_sharing_before_team_on(state, origin, repo, git):
@@ -139,11 +157,27 @@ def test_doctor_warns_about_public_sharing_before_team_on(state, origin, repo, g
     why, fix = policy.PUBLIC
     for text, expected in ((public, [("fix", f"team policy: {why}", fix)]),
                            (public + "public_sync: true\n",
-                            [("note", "this repository's policy shares with teammates: orch team on", "")]),
+                            [("note", "team sync is off here (orch team on shows what the policy would share)", "")]),
                            (public.replace("sync: on", "sync: off"), [])):
         commit_files(git, repo, {".orchestraty/policy.yml": text})
         git(repo, "push", "-q", "origin", "main")
         assert run_checks(state, repo) == expected
+
+
+def test_status_and_doctor_say_anyone_can_read_public_team_records(state, origin, repo, git):
+    public = POLICY.replace("visibility: private", "visibility: public\npublic_sync: true").replace(
+        "task: ticket", "task: confirmed\n  unpushed: true\n  activity: true")
+    commit_files(git, repo, {".orchestraty/policy.yml": public})
+    git(repo, "push", "-q", "origin", "main")
+    team_on()
+    lines = ("anyone can read team records on origin, which the policy says is public",
+             "the policy also allows live claims, tickets, confirmed task lines, "
+             "files and functions from committed, unpushed work, whether the agent is working or idle")
+    text = status.render(status.collect(state))
+    found = run_checks(state, repo)
+    for line in lines:
+        assert f"    {line}\n" in text
+        assert ("note", line, "") in found
 
 
 def test_doctor_team_needs_a_git_email(state, with_policy, repo, git):
@@ -156,12 +190,18 @@ def test_doctor_team_needs_a_git_email(state, with_policy, repo, git):
 def test_doctor_team_policy_in_force(state, with_policy, repo, git):
     team_on()
     blob = remote.Shadow(state, str(repo / ".git")).git(["rev-parse", "refs/orch/origin/HEAD:.orchestraty/policy.yml"])[1]
-    assert ("ok", f"team policy: in force on origin's default branch ({blob.strip()[:7]}), private", "") in run_checks(state, repo)
+    found = run_checks(state, repo)
+    assert ("ok", f"team policy: in force on origin's default branch ({blob.strip()[:7]}), private", "") in found
+    for line in (READERS, RECORD, SESSION, "the policy also allows live claims, tickets"):
+        assert ("note", line, "") in found
+    assert "alice@example.com" not in str(found)
     commit_files(git, repo, {".orchestraty/policy.yml": POLICY.replace("visibility: private\n", "")})
     git(repo, "push", "-q", "origin", "main")
     policy.in_force(remote.Shadow(state, str(repo / ".git")), "origin", url=str(with_policy))    # as the next fetch does
     assert ("fix", "team policy: the policy does not say whether the repository is public",
             "the policy must say visibility: private or public") in run_checks(state, repo)
+    assert READERS not in status.render(status.collect(state))
+    assert "it goes with your next push" not in status.render(status.collect(state))
 
 
 def test_doctor_team_people_file(state, with_policy, repo, git):
@@ -204,8 +244,11 @@ def test_doctor_team_policy_widened(state, with_policy, repo):
     entry = next(iter(cfg["team"].values()))
     entry["consented"]["share"]["claims"] = False                                   # agreed to less than in force
     Path(state.config).write_text(json.dumps(cfg), encoding="utf-8")
+    found = run_checks(state, repo)
     assert ("note", "team policy: it now allows more than you agreed to (share.claims turned on): orch team on to "
-                    "review it", "") in run_checks(state, repo)
+                    "review it", "") in found
+    assert ("note", "the policy also allows tickets", "") in found
+    assert "    the policy also allows tickets\n" in status.render(status.collect(state))
 
 
 def test_doctor_team_working_copy_policy_differs(state, with_policy, repo):
