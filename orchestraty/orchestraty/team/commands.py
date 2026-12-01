@@ -586,7 +586,7 @@ def push(state, args, confirm):
     info, chosen = _on_here(state, args)
     from orchestraty.team import sync
     try:
-        outcome = sync.send(state, info["common_dir"], time.time(), time.time_ns())
+        outcome = sync.send(state, info["common_dir"], time.time(), time.time_ns(), retry_ref=True)
     except store.Busy as exc:
         raise Refused(f"{exc}; try again in a moment") from None
     if outcome is None:

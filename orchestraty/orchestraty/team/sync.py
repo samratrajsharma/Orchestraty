@@ -25,8 +25,8 @@ import random
 import threading
 from collections import namedtuple
 
-from orchestraty import config, remote, team
-from orchestraty.team import admit, commands, identity, people, pushwatch, seal, store, teamfile, view
+from orchestraty import config, gitio, remote, team
+from orchestraty.team import admit, commands, identity, people, pushwatch, recordfile, seal, store, teamfile, view
 
 NS = 1_000_000_000
 PUSH_SETTLE_SECONDS = 3             # after a push, before the record goes: git push --all may go on
@@ -38,10 +38,11 @@ MAX_BACKOFF_SECONDS = 3600
 Outcome = namedtuple("Outcome", "common_dir remote store ts seq commit size sessions result withheld")
 
 
-def send(state, common_dir, now, now_ns):
+def send(state, common_dir, now, now_ns, retry_ref=False):
     """Seal, write and push this device's record of a repository now, under the shadow's lock.
     An Outcome, or None when there was nothing to send (team sync off here, or nothing new
-    and the remote has it). Raises store.Busy when another fetch or push holds the shadow."""
+    and the remote has it). A manual push can retry custom refs even with the same record.
+    Raises store.Busy when another fetch or push holds the shadow."""
     cfg = config.load(state)
     chosen = team.settings(cfg, common_dir)
     if not chosen["on"]:
@@ -67,49 +68,69 @@ def send(state, common_dir, now, now_ns):
             commit = outbox.write(sealed, now, cfg["team_compact_commits"])
         except (store.Clash, seal.SealError) as exc:
             return outcome(f"held: {exc}", sealed)
-        if commit is None and outbox.tip() == teamfile.read(shadow).get("last_pushed"):
+        tip = commit or outbox.tip()
+        kept = teamfile.read(shadow)
+        already_sent = commit is None and tip == kept.get("last_pushed")
+        if not tip or (already_sent and not (retry_ref and kept.get("store") == "branch")):
             return None                                  # nothing new, and the remote has it
+        if commit is None:
+            # Reusing an outbox commit keeps its original sequence and bytes.
+            rc, data = shadow.git(["cat-file", "blob", f"{tip}:record.json"], raw=True)
+            try:
+                record = recordfile.parse_structure(data).record if rc == 0 else None
+            except recordfile.Refused:
+                record = None
+            if record is None:
+                return outcome("failed: the outbox's last record cannot be read", sealed, tip)
+            sealed = sealed._replace(data=data, record=record)
         try:
             url = remote.push_url(common_dir, chosen["remote"])
         except remote.RemoteError as exc:
-            return outcome(f"failed: {exc}", sealed, outbox.tip())
+            return outcome(f"failed: {exc}", sealed, tip)
         ssh = remote._ssh_configured(common_dir)
-        branch = store.BranchStore(shadow, chosen["remote"], sealed.record.person, sealed.record.device, email)
-        if (teamfile.read(shadow).get("store") or "ref") == "ref":
-            sent = outbox.push(url, now, ssh)
-            if sent.kind == "refused":                   # the host refuses custom refs: the records branch
-                teamfile.update(shadow, store="branch")
-                sent = _to_branch(branch, outbox, shadow, url, now, cfg, ssh)
-        else:
-            sent = _to_branch(branch, outbox, shadow, url, now, cfg, ssh)
+        sent = outbox.push(url, now, ssh)                 # the host may now accept custom refs
+        if sent.kind == "refused":
+            if already_sent:
+                return None                              # the fallback already holds this record
+            last_ref = outbox.remote_tip() or kept.get("last_ref_pushed")
+            teamfile.update(shadow, store="branch", last_ref_pushed=last_ref)
+            branch = store.BranchStore(shadow, chosen["remote"], sealed.record.person, sealed.record.device, email)
+            sent = branch.push(url, sealed.data, sealed.record, now, cfg["team_stale_days"], ssh)
+            if sent.kind in ("pushed", "unchanged"):
+                teamfile.update(shadow, last_pushed=tip)
         kept = teamfile.read(shadow).get("push") or {}
         ok = sent.kind in ("pushed", "unchanged")
         teamfile.update(shadow, push={"at": int(now), "ok": ok, "error": "" if ok else sent.detail[:300],
                                       "failures": 0 if ok else int(kept.get("failures") or 0) + 1})
         result = sent.kind if ok or not sent.detail else f"{sent.kind}: {sent.detail}"
-        return outcome(result, sealed, outbox.tip())
-
-
-def _to_branch(branch, outbox, shadow, url, now, cfg, ssh):
-    """Push the outbox's last record to the records branch; the outbox remembers it as pushed."""
-    tip = outbox.tip()
-    rc, data = shadow.git(["cat-file", "blob", f"{tip}:record.json"], raw=True)
-    if rc != 0:
-        return store.Sent("failed", "the outbox's last record cannot be read")
-    from orchestraty.team import recordfile
-    sent = branch.push(url, data, recordfile.parse_structure(data).record, now, cfg["team_stale_days"], ssh)
-    if sent.kind in ("pushed", "unchanged"):
-        teamfile.update(shadow, last_pushed=tip)
-    return sent
+        return outcome(result, sealed, tip)
 
 
 def _seq(tip):
     """The seq a tip's record says, 0 for one that cannot be read."""
-    from orchestraty.team import recordfile
     try:
         return recordfile.parse_structure(tip.blob).record.seq if tip.blob is not None else 0
     except recordfile.Refused:
         return 0
+
+
+def _previous_seq(shadow, person, device, tip, transport, previous):
+    """The sequence to beat, unless Git still holds the exact record we already admitted."""
+    seq = previous["seq"]
+    if previous["verdict"] != "admitted":
+        return seq
+    if tip.commit == previous["commit_id"]:
+        return 0
+    if "branch" in (transport, previous["store"]) and _seq(tip) == seq and previous["commit_id"]:
+        # Compaction and a return to custom refs can change the commit while keeping its record.
+        path = f"records/{person}/{device}.json" if previous["store"] == "branch" else "record.json"
+        try:
+            rc, old = shadow.git(["cat-file", "blob", f"{previous['commit_id']}:{path}"], raw=True)
+        except (gitio.GitError, remote.ShadowBroken):
+            return seq
+        if rc == 0 and old == tip.blob:
+            return 0
+    return seq
 
 
 class TeamSync:
@@ -282,15 +303,18 @@ class TeamSync:
         if kept is not None and kept[0] == seen:
             return kept[1]
         repo_id = record.repo_id(common_dir)
-        tips = {(p, d): c for p, d, _, c in refs}
-        last_seqs = {(w["person"], w["device"]): w["seq"] for w in record.team_writers(repo_id)
-                     if w["commit_id"] != tips.get((w["person"], w["device"]))}   # a tip read before is no rollback
-        out = self._admitted(shadow, common_dir, remote_name, now, last_seqs, refs)
+        previous = {(w["person"], w["device"]): w for w in record.team_writers(repo_id)
+                    if w["remote"] == remote_name and w["seq"]}
+        out = self._admitted(shadow, common_dir, remote_name, now, previous, refs)
         stores = self._stores.get(common_dir, {})
         with record.transaction():
             for person, device, tip, verdict in out:
-                record.put_team_writer(admit.writer_row(repo_id, remote_name, person, device, tip, verdict, now / NS,
-                                                        stores.get((person, device), "ref")))
+                key = (person, device)
+                row = admit.writer_row(repo_id, remote_name, person, device, tip, verdict, now / NS,
+                                       stores.get(key, "ref"))
+                if verdict.record is None and key in previous:
+                    row["seq"] = previous[key]["seq"]     # A rejected tip cannot lower the sequence to beat.
+                record.put_team_writer(row)
         self._read[common_dir] = (seen, out)
         return out
 
@@ -308,7 +332,7 @@ class TeamSync:
         """The branches the last team fetch of this coordinator asked for, None before one worked."""
         return self._names.get(common_dir)
 
-    def _admitted(self, shadow, common_dir, remote_name, now, last_seqs, refs=None):
+    def _admitted(self, shadow, common_dir, remote_name, now, previous, refs=None):
         gate = self._gate(shadow, common_dir, remote_name)
         if gate is None:
             return []
@@ -325,6 +349,8 @@ class TeamSync:
             if held is None or _seq(tip) > _seq(held):          # a writer in both stores: the higher seq wins
                 tips[(person, device_id)], stores[(person, device_id)] = tip, "branch"
         self._stores[common_dir] = stores
+        last_seqs = {(p, d): _previous_seq(shadow, p, d, tips[(p, d)], stores[(p, d)], row)
+                     for (p, d), row in previous.items() if (p, d) in tips}
         return admit.admit_all([(p, d, t) for (p, d), t in sorted(tips.items())], folks, eff, last_seqs, now / NS,
                                admit.exists_in(shadow, f"refs/orch/{remote_name}/HEAD"))
 
