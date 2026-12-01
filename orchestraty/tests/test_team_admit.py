@@ -267,3 +267,14 @@ def test_unknown_agent_becomes_other():
         v = verdict(changed(lambda r, v: r["sessions"][0].update(agent=v), agent))
         assert v.record.sessions[0].agent == "other" and v.discarded == Counter()
     assert json.loads(recordfile.dumps(verdict(EXAMPLE).record))["sessions"][0]["agent"] == "claude"
+
+
+def test_a_pushed_ref_the_policy_does_not_share_is_dropped():
+    mine = reader(READER + 'branches:\n  never: ["private/*"]\n')
+    record = copy.deepcopy(EXAMPLE)
+    record["sessions"][0]["pushed"]["ref"] = "refs/heads/private/refunds"       # allowed name here, not there
+    v = verdict(record, eff=mine)
+    assert [e.branch for e in v.record.sessions] == [EXAMPLE["sessions"][1]["branch"]]
+    assert v.discarded["policy:branch"] == 1
+    denied = verdict(record, eff=reader(READER + 'deny:\n  words: ["private"]\n'))
+    assert denied.discarded["policy:branch"] == 1

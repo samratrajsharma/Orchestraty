@@ -318,7 +318,10 @@ class _Policy:
     def record(self, r):
         sessions = []
         for e in r.sessions:
-            if not self.effective.branch_shared(e.branch) or self.effective.word_denied(e.branch):
+            # The remote branch is the one tracked here: a name the policy keeps out may not ride
+            # in under a local branch name it allows.
+            names = [e.branch] + ([e.pushed.ref.removeprefix("refs/heads/")] if e.pushed is not None else [])
+            if any(not self.effective.branch_shared(n) or self.effective.word_denied(n) for n in names):
                 self.drop("branch")
                 continue
             sessions.append(self.entry(e))
