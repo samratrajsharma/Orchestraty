@@ -46,6 +46,6 @@ What each kind adds. The session, finding or note is described as the record has
 | `team_withheld` | When a value was held back from a record before it was sent | `withheld` (its number); `field` (which field of the record) and `rule` (what caught it). Never the value. |
 | `team_dropped` | When a teammate's record was read and not admitted | `remote`, `person`, `device` (whose record); `why`: the reason, while that writer's record is still not admitted |
 
-The last three come with teammates' records (record schema 6). Nothing in this version logs them yet: they are there for the team sync that sends and reads those records.
+The last three come with teammates' records (record schema 6), and are logged only in repositories where team sync is on.
 
 A note's text is never part of an event, and neither is a declaration's task line.
