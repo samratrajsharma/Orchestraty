@@ -64,6 +64,8 @@ MAX_FAILURES = 20
 MAX_FOLDERS_LOOKED_AT = 16        # a session passed over is looked at again in at most this many folders
 LEVEL0_BUDGET_SECONDS = 0.5       # plain-git worktrees looked at in one pass, at most this long ...
 LEVEL0_MIN_PER_PASS = 4           # ... and at least this many of the queue
+TEAM_BUDGET_SECONDS = 1.0         # teammates' branches compared in one pass, at most this long (a fork and a
+                                  # trial merge each): the rest wait for the next pass, as they were
 LEVEL0_MAX_SECONDS = 60           # a worktree that stays the same is looked at less often, down to this
 NS = 1_000_000_000
 SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")   # as the hook names a session's spool file
@@ -328,7 +330,7 @@ class Coordinator:
             self.livemap.mark_all(skip_agent=None if full else LEVEL0_AGENT)
             forced, self._scan_now = self._scan_now, set()
             self.scan_level0(forced, full)
-            self.scan_team()
+            self.scan_team(None if full else TEAM_BUDGET_SECONDS)
             self.scan_cloud()
         self.look_at_trees(None if full else LEVEL0_BUDGET_SECONDS)
         self.changed = self.livemap.refresh_pending()
@@ -644,7 +646,7 @@ class Coordinator:
             self.team = TeamSync(self.state, self.log, self.now_ns)
         return self.team
 
-    def scan_team(self):
+    def scan_team(self, budget=None):
         """Team sync, on the level-0 timer, in each repository where it is on: read teammates'
         records as last fetched, fetch where due (on a thread), and look for the user's push,
         whose record then goes from step(), on a thread too."""
@@ -655,11 +657,11 @@ class Coordinator:
         sync, now = self._team_sync(), self.now_ns()
         for common_dir, remote_name in repos.items():
             admitted = sync.records(self.record, common_dir, remote_name, now)
-            self._sync_team(common_dir, remote_name, admitted, now)
+            self._sync_team(common_dir, remote_name, admitted, now, budget)
             sync.fetch_if_due(common_dir, remote_name, self.cfg["team_fetch_minutes"] * 60, now)
             sync.look(common_dir, remote_name, now)
 
-    def _sync_team(self, common_dir, remote_name, admitted, now):
+    def _sync_team(self, common_dir, remote_name, admitted, now, budget=None):
         """Make each branch teammates' admitted records name a session of agent team, follow the
         ones that moved and end the ones merged, gone, no longer named or stale. A branch named
         but not fetched yet stays as it was, and so does everything through a failed fetch."""
@@ -675,7 +677,7 @@ class Coordinator:
             self.teamwork = TeamWork(self.state)
         facts = self.teamwork.settle(common_dir, remote_name, admitted, self.team.me(common_dir),
                                      self.team.fetched_names(common_dir), now / NS, self.cfg["team_max_sessions"],
-                                     previous_base=self._team_previous_base)
+                                     previous_base=self._team_previous_base, budget=budget)
         shadow_path = remote.Shadow(self.state, common_dir).path
         stale_before = now / NS - self.cfg["team_stale_days"] * 86400
         followed, seen = set(), set()
