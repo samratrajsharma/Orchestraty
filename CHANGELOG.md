@@ -2,6 +2,12 @@
 
 Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestraty`.
 
+## Unreleased
+
+### Fixed
+
+- When the remote could not be reached over ssh (or its path was gone), git's "Could not read from remote repository" was taken for a damaged shadow repository, which was then made afresh: everything fetched (the cloud agents' branches) was thrown away while offline. Only a missing object counts as damage now, and an outage keeps what was fetched.
+
 ## 0.1.5 (23 November 2026)
 
 Every agent's sessions land in the project they work in, and you can see whether each agent is connected. A session that starts in a folder holding a git repository moves to that repository at its first edit there, Antigravity's current edits are read, and a git failure is reported instead of hidden. `orch init --agent all` sets up Claude Code, Codex and Antigravity together, and `orch ui`'s dark theme is black with red accents.
