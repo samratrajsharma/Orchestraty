@@ -207,7 +207,7 @@ def on(state, args, confirm):
         raise Refused("team sync stays off: {}; fix: {}".format(*candidate.off()))
     agreed = policy.from_normalised(chosen["consented"]) if chosen["consented"] else None
     widened = policy.widened(force, agreed) if agreed is not None else []
-    if chosen["on"] and agreed is not None and not widened:
+    if chosen["on"] and agreed is not None and not widened and remote_name == chosen["remote"]:
         print(f"Team sync is on for {name} already, and the policy in force asks for nothing new.")
         return 0
     _describe(state, remote_name, url, candidate, me, widened, agreed is not None, chosen["on"])

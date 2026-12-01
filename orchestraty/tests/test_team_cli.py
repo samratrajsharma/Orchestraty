@@ -293,3 +293,12 @@ def test_enabled_marker_follows_config(state, with_policy, repo, capsys):
     finally:
         c.close()
     assert (Path(state.root) / "team" / "device.json").exists()                  # the device stays
+
+
+def test_on_with_another_remote_switches_to_it(state, with_policy, repo, git, capsys):
+    assert cli.main(["team", "on", "--yes"]) == 0
+    git(repo, "remote", "add", "upstream", str(with_policy))                    # the same policy, another name
+    capsys.readouterr()
+    assert cli.main(["team", "on", "--remote", "upstream", "--yes"]) == 0
+    assert "asks for nothing new" not in capsys.readouterr().out
+    assert entry(state, repo)["remote"] == "upstream"
