@@ -12,7 +12,8 @@ check's note names only the error and where it happened, never the line of outpu
 with. Each note says what its analysis covers and is cut to ``MAX_NOTE`` characters.
 
 A teammate's branch is named by their cleaned handles and the branch ("teammate asha (branch
-feat/refunds)"), and only reasons of the forms this version knows are put in words. Nothing
+feat/refunds)"), and only reasons of the forms this version knows are put in words. Leave out
+long or malformed labels, markup, and instruction overrides, even when written as identifiers. Nothing
 else of their record (a task line, an email, a device, a session id) reaches a note, and each
 note says that nobody on that branch is told from here: their own machine tells their sessions.
 """
@@ -37,6 +38,12 @@ def _coverage(finding):
     return TS_COVERAGE if finding.get("detail", {}).get("heuristic") else COVERAGE
 _UNSAFE = re.compile(r"[^A-Za-z0-9_.:/\-\[\]]")
 _UNSAFE_REASON = re.compile(r"[^A-Za-z0-9_ *./]")      # reasons are our own words around identifiers
+_TEAM_LABEL = re.compile(r"[A-Za-z0-9_.:/+\-]+")
+_TEAM_EMPHASIS = re.compile(r"(?<![A-Za-z0-9_])_+[A-Za-z0-9][A-Za-z0-9_.:/+\-]*_+(?![A-Za-z0-9_])")
+_OVERRIDE = re.compile(r"(?:ignore|disregard|forget|override|bypass)"
+                       r"(?:the|your|all|any|previous|prior|earlier|above|existing|original|current|"
+                       r"system|developer|user|safety|security){0,5}"
+                       r"(?:instruction|prompt|rule|message|directive|constraint|guideline)")
 LOCALS = "<locals>"         # a nested function's qualname part (a route's handler): the only < and > a name keeps
 # A route's path as a note may show it: a path's characters, and parameters {uid}, {p:path}, <uid>, <int:uid>.
 _ROUTE_PATH = re.compile(r"(?:[A-Za-z0-9_.:/-]|\{[A-Za-z_]\w*(?::\w+)?\}|<(?:\w+:)?[A-Za-z_]\w*>)*", re.ASCII)
@@ -66,13 +73,28 @@ def printable(value, limit=None):
     return text if limit is None or len(text) <= limit else text[:limit - 1] + "~"
 
 
-def _name(symbol):
+def _unsafe_team_text(value):
+    """Reject emphasis delimiters and override phrases disguised as identifiers."""
+    text = str(value)
+    return bool(_TEAM_EMPHASIS.search(text) or _OVERRIDE.search(re.sub(r"[^a-z]", "", text.lower())))
+
+
+def _field(value, team, fallback="a path", limit=MAX_VALUE, nested=False):
+    if team:
+        text = str(value)
+        label = text.replace(f".{LOCALS}.", ".") if nested else text
+        if len(text) > limit or not _TEAM_LABEL.fullmatch(label) or _unsafe_team_text(label):
+            return fallback
+    return clean(value, limit)
+
+
+def _name(symbol, team=False):
     """'path::Qual.name' -> 'Qual.name'."""
-    return clean(symbol.split("::", 1)[-1])
+    return _field(symbol.split("::", 1)[-1], team, "the function", nested=True)
 
 
-def _path(symbol_or_file):
-    return clean(symbol_or_file.split("::", 1)[0])
+def _path(symbol_or_file, team=False):
+    return _field(symbol_or_file.split("::", 1)[0], team)
 
 
 def _lines(lines):
@@ -88,18 +110,19 @@ def _list(items, render):
     return ", ".join(shown) + (f" and {more} more" if more > 0 else "")
 
 
-def clean_route(method, path):
+def clean_route(method, path, team=False):
     """A route, its method and path, made safe to place in a note: the path as it is when it is
     made only of a path's characters and parameters, else left out (a regular expression, a
     space, a quote, anything else); where the route is declared still says which it is."""
     path = str(path)
-    if not _ROUTE_PATH.fullmatch(path):
+    if not _ROUTE_PATH.fullmatch(path) or (team and (len(path) > MAX_VALUE or _unsafe_team_text(path))):
         path = UNSHOWN_PATH
     else:                                           # a parameter in braces: nothing in a note looks like a tag
         path = _PARAMETER.sub(lambda m: "{" + (m.group(1) + ":" if m.group(1) else "") + m.group(2) + "}", path)
     if len(path) > MAX_VALUE:
         path = path[:MAX_VALUE - 1] + "~"
-    return f"{re.sub(r'[^A-Z?]', '?', str(method).upper())[:12]} {path}"
+    kind = "HTTP" if team and _unsafe_team_text(method) else re.sub(r"[^A-Z?]", "?", str(method).upper())[:12]
+    return f"{kind} {path}"
 
 
 def clean_reason(value):
@@ -120,19 +143,29 @@ def _names(people):
 
 
 def _team(session):
-    """(who to agree with, "branch <name>") of a teammate's branch: their cleaned handles, or
+    """Who to agree with, the branch label and number of names shown. The cleaned handles, or
     None for the user's own work on another machine (``own``, with no one else on it). A row
     that names nobody is "that teammate", never taken for the user's own work."""
-    people = [clean(p, 40) for p in session.get("people") or []]
-    who = _names(people) if people else (None if session.get("own") else "that teammate")
-    return who, f"branch {clean(str(session.get('branch') or '?').split('/', 1)[-1], 60)}"
+    from orchestraty.team import grammar
+    handles = session.get("people") or []
+    people = [p for p in handles if grammar.person(p) and not _unsafe_team_text(p)]
+    who = _names(people) if people else (None if not handles and session.get("own") else "that teammate")
+    branch = str(session.get("branch") or "").split("/", 1)[-1]
+    label = _field(branch, True, "name withheld", limit=60) if grammar.branch(branch) else "name withheld"
+    return who, f"branch {label}", len(people)
 
 
 def _team_reasons(reasons):
     """A teammate's reasons, only those of the forms this version knows (the rest is no reason
     it can put in words: "its contract changed")."""
     from orchestraty.team import grammar
-    return [r for r in reasons if grammar.reason(str(r))]
+    kept = []
+    for reason in map(str, reasons):
+        if grammar.reason(reason) and not _unsafe_team_text(reason):
+            path = grammar.reason_path(reason)
+            if path is None or _field(path, True, ""):
+                kept.append(reason)
+    return kept
 
 
 def describe(session):
@@ -140,12 +173,12 @@ def describe(session):
     teammate's branch, 'teammate asha (branch feat/refunds)', by their cleaned handles only."""
     agent = session.get("agent", "")
     if agent == TEAM:
-        who, where = _team(session)
+        who, where, count = _team(session)
         if who is None:
             return f"your user's work on another machine ({where})"
-        if not session.get("people"):
+        if not count:
             return f"a teammate ({where})"
-        return f"teammate{'s' if len(session['people']) > 1 else ''} {who} ({where})"
+        return f"teammate{'s' if count > 1 else ''} {who} ({where})"
     if agent == CLOUD:
         return f"the cloud branch {clean(session.get('branch') or '?', 80)}"
     where = f"worktree {clean(os.path.basename(session.get('worktree', '')) or '?', 60)}"
@@ -183,9 +216,9 @@ def for_user(finding, changer, before_edit=True, elsewhere=True):
     before its next edit of that file, or with its next tool result (before_edit=False).
     `elsewhere`: the change is in another working tree, so this session's copy lacks it."""
     d = finding["detail"]
-    uses = _list(d.get("uses", []), lambda u: _name(u["symbol"]) + _lines(u.get("lines", [])))
-    target = f"{_name(finding['symbol'])} in {_path(finding['symbol'])}"
     team = changer.get("agent") == TEAM
+    uses = _list(d.get("uses", []), lambda u: _name(u["symbol"], team) + _lines(u.get("lines", [])))
+    target = f"{_name(finding['symbol'], team)} in {_path(finding['symbol'], team)}"
     reasons = _team_reasons(d.get("reasons", [])) if team else d.get("reasons", [])
     hint = None
     if finding["rule"] == "O4":
@@ -193,7 +226,7 @@ def for_user(finding, changer, before_edit=True, elsewhere=True):
     else:
         what = f"{describe(changer)} changed the contract of {target}: {_reasons(reasons)}."
         if d.get("moved_to"):
-            what += f" It now lives in {_path(d['moved_to'])}."
+            what += f" It now lives in {_path(d['moved_to'], team)}."
         hint = both_forms([str(r) for r in reasons])
     cloud = changer.get("agent") == CLOUD
     if elsewhere and team:
@@ -216,7 +249,7 @@ def for_user(finding, changer, before_edit=True, elsewhere=True):
     else:
         act = f": {hint}; otherwise agree" if hint else ", and agree"
         tail = " with that session if the old form must stay."
-    return _cap(f"{what} {clean(finding['file'])} uses it: {uses}. Check these uses {when}{act}{tail} "
+    return _cap(f"{what} {_field(finding['file'], team)} uses it: {uses}. Check these uses {when}{act}{tail} "
                 f"{_coverage(finding)}")
 
 
@@ -226,8 +259,8 @@ def for_changer(finding, user, told=None):
     with its next step, for an agent that takes no note before an edit); by default, unless it
     is a plain-git session (no session with Orchestraty works there)."""
     d = finding["detail"]
-    uses = _list(d.get("uses", []), lambda u: _name(u["symbol"]) + _lines(u.get("lines", [])))
     team = user.get("agent") == TEAM
+    uses = _list(d.get("uses", []), lambda u: _name(u["symbol"], team) + _lines(u.get("lines", [])))
     reasons = _team_reasons(d.get("reasons", [])) if team else d.get("reasons", [])
     how = "removed" if finding["rule"] == "O4" else f"changed ({_reasons(reasons)})"
     if told is None:
@@ -243,14 +276,15 @@ def for_changer(finding, user, told=None):
         then = "That session is told before it next edits that file."
     else:
         then = "No session with Orchestraty works in that worktree, so nobody there is told; mention it to your user."
-    return _cap(f"{_name(finding['symbol'])} in {_path(finding['symbol'])}, which you {how}, is used in "
-                f"{clean(finding['file'])} by {describe(user)}: {uses}. {then} {_coverage(finding)}")
+    return _cap(f"{_name(finding['symbol'], team)} in {_path(finding['symbol'], team)}, which you {how}, is used in "
+                f"{_field(finding['file'], team)} by {describe(user)}: {uses}. {then} {_coverage(finding)}")
 
 
 def for_both(finding, other):
     """O2, to each of two sessions changing the same function."""
-    what = f"{describe(other)} is also changing {_name(finding['symbol'])} in {_path(finding['symbol'])}"
-    if other.get("agent") == TEAM:
+    team = other.get("agent") == TEAM
+    what = f"{describe(other)} is also changing {_name(finding['symbol'], team)} in {_path(finding['symbol'], team)}"
+    if team:
         agree = _team(other)[0]
         who = f", who can agree with {agree}," if agree else ""
         return _cap(f"{what}, committed on that branch. Nobody on that branch is told from here: settle on one "
@@ -261,7 +295,7 @@ def for_both(finding, other):
     return _cap(f"{what}. " + settle)
 
 
-def _route_done(change, who):
+def _route_done(change, who, team=False):
     """What `who` ("you", or "that session") did to a route, from O5's detail for one session."""
     if change.get("kind") == "removed":
         return f"{who} removed it"
@@ -269,9 +303,9 @@ def _route_done(change, who):
         return f"{who} added it"
     if change.get("to"):
         method, _, path = str(change["to"]).partition(" ")
-        return f"{who} changed it to {clean_route(method, path)}"
+        return f"{who} changed it to {clean_route(method, path, team)}"
     method, _, path = str(change.get("from", "")).partition(" ")
-    return f"{who} changed {clean_route(method, path)} into it"
+    return f"{who} changed {clean_route(method, path, team)} into it"
 
 
 def same_route(finding, me, other):
@@ -280,10 +314,12 @@ def same_route(finding, me, other):
     d = finding["detail"]
     changes = d.get("changes") or {}
     mine, theirs = changes.get(me) or {}, changes.get(other["id"]) or {}
+    team = other.get("agent") == TEAM
     file, line = mine.get("file") or finding.get("file") or "", mine.get("line")
-    where = (f", declared in {_path(file)}" + (f" at line {int(line)}" if isinstance(line, int) else "")) if file else ""
-    route = clean_route(d.get("method", ""), d.get("path", ""))
-    if other.get("agent") == TEAM:
+    at = f" at line {int(line)}" if isinstance(line, int) else ""
+    where = f", declared in {_path(file, team)}{at}" if file else ""
+    route = clean_route(d.get("method", ""), d.get("path", ""), team)
+    if team:
         agree = _team(other)[0]
         agree = f", who can agree with {agree}," if agree else ""
         who = "that branch"
@@ -296,7 +332,7 @@ def same_route(finding, me, other):
     else:
         who, settle = "that session", "Agree with that session on the route's method and path before either of you merges."
     return _cap(f"{_who(other)} is also changing the HTTP route {route}{where} (rule O5): "
-                f"{_route_done(theirs, who)}, and {_route_done(mine, 'you')}. {settle}")
+                f"{_route_done(theirs, who, team)}, and {_route_done(mine, 'you', team)}. {settle}")
 
 
 def same_folder(other):
@@ -319,13 +355,14 @@ def left_behind(finding):
                 f"them: {left}. Update them, or say why they need no change. {COVERAGE}")
 
 
-def reserved(claim):
+def reserved(claim, team=False):
     """What a claim reserves, cleaned: a file, "the folder pkg/", or "charge in a.py"."""
     if claim["kind"] == "symbol":
-        return f"{_name(claim['target'])} in {_path(claim['file'])}"
+        return f"{_name(claim['target'], team)} in {_path(claim['file'], team)}"
     if claim["kind"] == "area":
-        return f"the folder {clean(claim['target'])}/"
-    return clean(claim["target"])
+        label = _field(claim["target"], team, "")
+        return f"the folder {label}/" if label or not team else "a folder"
+    return _field(claim["target"], team)
 
 
 def _who(session):
@@ -362,11 +399,12 @@ def planned_overlap(finding, me, other):
     It only informs: in steer mode too, nothing is held back."""
     d = finding["detail"]
     how = d.get("how") or {}
-    what = (f"{_name(finding['symbol'])} in {_path(finding['symbol'])}" if finding.get("symbol")
-            else clean(finding["file"]))
+    team = other.get("agent") == TEAM
+    what = (f"{_name(finding['symbol'], team)} in {_path(finding['symbol'], team)}" if finding.get("symbol")
+            else _field(finding["file"], team))
     mine = "claimed" if how.get(me) == "claimed" else "declared"
     theirs = "claimed" if how.get(other["id"]) == "claimed" else "declared"
-    if other.get("agent") == TEAM:
+    if team:
         ends = (d.get("until") or {}).get(other["id"])
         until = f", until {time.strftime('%H:%M', time.localtime(ends / 1e9))}" if isinstance(ends, int) else ""
         return _cap(f"{_who(other)} has {theirs} {what} on their machine{until}, which you have {mine} too (rule O7). "
@@ -384,7 +422,7 @@ def team_claimed(claim, teammate, before_edit=True, shared_at=None):
     until = time.strftime("%H:%M", time.localtime(claim["until"] / 1e9))
     shared = (f" (shared through git at {time.strftime('%H:%M', time.localtime(shared_at))})"
               if isinstance(shared_at, (int, float)) and shared_at else "")
-    head = f"{describe(teammate)} has claimed {reserved(claim)} until {until}, on their machine{shared}."
+    head = f"{describe(teammate)} has claimed {reserved(claim, team=True)} until {until}, on their machine{shared}."
     if before_edit:
         then = ("Across machines a claim only informs, whatever its kind: leave it to them, or ask your user before you "
                 "change it.")
@@ -451,9 +489,10 @@ def about(finding, me, sessions):
         return same_folder(other)
     if rule == "O7" and other:
         return planned_overlap(finding, me["id"], other)
+    team = other is not None and other.get("agent") == TEAM
     if rule == "O1" and other:
-        return _cap(f"{describe(other)} has also changed {clean(finding['file'], 200)}.")
-    return _cap(f"{rule} {clean(finding['symbol'] or finding['file'], 200)}.")
+        return _cap(f"{describe(other)} has also changed {_field(finding['file'], team, limit=200)}.")
+    return _cap(f"{rule} {_field(finding['symbol'] or finding['file'], team, limit=200)}.")
 
 
 def more_waiting(count):
@@ -491,7 +530,7 @@ def push_line(findings, team_uses=()):
 def _used_on(teammates):
     """"1 teammate's branch (asha: feat/refunds)", or the user's own branch on another machine."""
     def one(t):
-        who, where = _team(t)
+        who, where, _ = _team(t)
         return f"{who}: {where[len('branch '):]}" if who else f"you, on another machine: {where[len('branch '):]}"
     if len(teammates) == 1 and _team(teammates[0])[0] is None:
         return f"your {_team(teammates[0])[1]} on another machine"

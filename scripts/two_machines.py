@@ -1,12 +1,13 @@
 """Run two Orchestraty machines against one local bare Git repository.
 
-    python -B scripts/two_machines.py [--keep]
+    python -B scripts/two_machines.py [--notes-only] [--keep]
 
 Each clone has its own Git identity, home, hook settings, state and coordinator. The
 installed hook commands receive session and edit events on stdin. The coordinators
 run on the wall clock and poll the team remote every minute. The run checks discovery
-within 120 seconds of the push, delivery before an edit, recovery after a failed fetch,
-and retirement after a merge that leaves the feature branch on the remote.
+within 120 seconds of the push and note delivery through all three installed hooks. It also
+checks recovery after a failed fetch and retirement after a merge that leaves the feature
+branch on the remote. --notes-only skips the outage and merge.
 """
 import argparse
 import json
@@ -18,6 +19,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from real_day import agent_event
 from smoke import (A_PY, A_PY_KEYWORD_ONLY, B_PY, NO_WINDOW, Session, SmokeError, Steps,
                    hook_commands, isolated_env, remove_tree, run, write)
 
@@ -152,12 +154,57 @@ def merged(repo):
         for w in team.get("writers", []))
 
 
-def play(folder, steps):
+def old_callers(bob):
+    """Start two sessions in distinct worktrees and report their old calls through the installed hooks."""
+    callers = {}
+    for agent in ("codex", "antigravity"):
+        top = str(bob.folder / f"wt-{agent}")
+        sid = f"bob-{agent}"
+        agent_event(bob.env, agent, sid, top, "SessionStart")
+        bob.wait(f"{agent} session registration", lambda: any(
+            row["id"] == sid and row["agent"] == agent for row in bob.status().get("sessions", [])))
+        name = f"{agent}_caller.py"
+        path = os.path.join(top, name)
+        write(path, B_PY)
+        if agent == "codex":
+            agent_event(bob.env, agent, sid, top, "PostToolUse", tool_name="apply_patch",
+                        tool_input={"command": f"*** Begin Patch\n*** Add File: {name}\n*** End Patch\n"})
+        else:
+            agent_event(bob.env, agent, sid, top, "PostToolUse",
+                        toolCall={"name": "write_file", "args": {"Path": path}})
+        callers[agent] = (sid, top, name)
+    return callers
+
+
+def check_note(note, name):
+    if f"teammate alice (branch {BRANCH}) changed the contract of charge" not in note or name not in note:
+        raise SmokeError(f"bob's hook returned the wrong note for {name}: {note}")
+
+
+def next_notes(bob, callers, steps):
+    sid, top, name = callers["codex"]
+    response = bob.wait("a Codex note for the caller", lambda: agent_event(
+        bob.env, "codex", sid, top, "PostToolUse", tool_name="Bash"))
+    check_note(response.get("hookSpecificOutput", {}).get("additionalContext", ""), name)
+    steps.say("     codex PostToolUse " + json.dumps(response))
+    agent_event(bob.env, "codex", sid, top, "SessionEnd")
+
+    sid, top, name = callers["antigravity"]
+    response = bob.wait("an Antigravity note for the caller", lambda: agent_event(
+        bob.env, "antigravity", sid, top, "PreInvocation"))
+    check_note((response.get("injectSteps") or [{}])[0].get("ephemeralMessage", ""), name)
+    steps.say("     antigravity PreInvocation " + json.dumps(response))
+
+
+def play(folder, steps, notes_only=False):
     with steps("one bare remote and two clones with their own team settings and hooks"):
         alice, bob = Machine(folder / "alice", "alice"), Machine(folder / "bob", "bob")
         remote = seed_remote(folder, alice.env)
         a = alice.install(remote.as_uri(), BRANCH)
         b = bob.install(remote.as_uri(), "feat/pay")
+        for agent in ("codex", "antigravity"):
+            bob.orch("init", "--agent", agent, "--yes", "--no-git-hooks")
+            bob.git("worktree", "add", "-q", "-b", f"feat/{agent}", bob.folder / f"wt-{agent}")
         for m in (alice, bob):
             me = m.status()["team"]["me"]
             if not me["listed"] or me["person"] != m.person:
@@ -168,6 +215,8 @@ def play(folder, steps):
                 s.start()
                 m.wait("session registration", lambda: any(row["id"] == s.sid
                                                            for row in m.status().get("sessions", [])))
+        with steps("two more sessions report old callers through their installed hooks"):
+            callers = old_callers(bob)
         with steps(f"a pushed contract change appears in team status within {SHOW_SECONDS} s"):
             tip = commit_edit(alice, a, A_PY_KEYWORD_ONLY, "make currency keyword-only")
             started = time.monotonic()
@@ -180,9 +229,14 @@ def play(folder, steps):
         with steps("bob's hook delivers the team note before editing the old caller"):
             caller = str(bob.repo / "b.py")
             note = bob.wait("a note for the caller", lambda: b.before_edit(caller))
-            if f"teammate alice (branch {BRANCH}) changed the contract of charge" not in note or "b.py" not in note:
-                raise SmokeError(f"bob's hook returned the wrong note: {note}")
+            check_note(note, "b.py")
             steps.say("     " + note)
+        with steps("bob's hooks deliver the team note with the next steps"):
+            next_notes(bob, callers, steps)
+        if notes_only:
+            a.end()
+            b.end()
+            return
         with steps("bob loses access to the remote"):
             previous_seq = alice.status()["team"]["sent"]["seq"]
             bob.git("remote", "set-url", "origin", (folder / "offline.git").as_uri())
@@ -227,11 +281,12 @@ def play(folder, steps):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Run two local clones through team sync.")
     parser.add_argument("--keep", action="store_true", help="keep the temporary folder and print its path")
+    parser.add_argument("--notes-only", action="store_true", help="skip the outage and merge checks")
     args = parser.parse_args(argv)
     folder = Path(tempfile.mkdtemp(prefix="orch-two-")).resolve()
     steps = Steps(say=lambda line: print(line, flush=True))
     try:
-        play(folder, steps)
+        play(folder, steps, notes_only=args.notes_only)
     except (OSError, SmokeError, subprocess.TimeoutExpired) as exc:
         print(f"\nThe two-machine run failed: {exc}", file=sys.stderr)
         return 1
