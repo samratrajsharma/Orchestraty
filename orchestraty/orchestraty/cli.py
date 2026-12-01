@@ -1576,58 +1576,82 @@ def build_parser():
     rem.add_argument("--repo", metavar="DIR", help="a folder inside the repository (default: here)")
     rem.set_defaults(handler=cmd_remote)
 
-    tm = commands.add_parser("team", help="team sync: teammates' agents told of each other's work, through git",
-                             description="Share a closed record of the sessions here with teammates, through the "
-                                         "repository's remote, as the policy on its default branch "
-                                         "(.orchestraty/policy.yml) allows. Off by default, for each watched "
-                                         "repository. Without an action: the repository's team settings.")
+    tm = commands.add_parser("team", help="share session records with teammates through git",
+                             description="Share a small record of your sessions through the repository's remote, "
+                                         "as .orchestraty/policy.yml on its default branch allows. Team sync is "
+                                         "off by default for each watched repository. Run orch team by itself "
+                                         "to show the repository's team settings.")
     tm_actions = tm.add_subparsers(dest="action", metavar="<action>")
     t_init = tm_actions.add_parser("init", parents=[where], help="print a policy and a people file to start from",
-                                   description="Print .orchestraty/policy.yml and people.yml (with your entry) to "
-                                               "start from, and a CODEOWNERS line.")
-    t_init.add_argument("--write", action="store_true", help="write the two files (asks first; commits nothing)")
-    t_on = tm_actions.add_parser("on", parents=[where], help="turn team sync on (asks first)",
-                                 description="Read the policy in force on the remote's default branch, show what "
-                                             "will be shared, where and when, and ask.")
-    t_on.add_argument("--remote", metavar="NAME", help="the team remote (default: origin)")
-    t_on.add_argument("--yes", action="store_true", help="do not ask first")
+                                   description="Print .orchestraty/policy.yml, .orchestraty/people.yml with your "
+                                               "entry, and a CODEOWNERS line to review changes to those files.")
+    t_init.add_argument("--write", action="store_true",
+                        help="write missing files after asking. Commit the files yourself.")
+    t_on = tm_actions.add_parser("on", parents=[where], help="turn team sync on after you agree",
+                                 description="Ask to read the policy and people file on the remote's default "
+                                             "branch. Show what will be shared and who can read it, then ask "
+                                             "you to agree. Your record goes with your next successful push "
+                                             "to that remote.")
+    t_on.add_argument("--remote", metavar="NAME", help="the team remote (your saved choice, or origin by default)")
+    t_on.add_argument("--yes", action="store_true", help="agree to both prompts without asking")
     t_off = tm_actions.add_parser("off", parents=[where], help="turn team sync off",
-                                  description="Send and read nothing more.")
-    t_off.add_argument("--forget", action="store_true", help="also delete this device's record ref on the remote "
-                                                             "(asks first)")
-    t_off.add_argument("--yes", action="store_true", help="do not ask first")
-    tm_actions.add_parser("whoami", parents=[where], help="who this machine shares as",
-                          description="Your git email, handle, whether people.yml lists you, and your device; the "
-                                      "lines to add to people.yml when it does not.")
+                                  description="Stop sending and reading team records for this repository. "
+                                              "Copies on the orchestraty/records branch and copies teammates "
+                                              "already fetched can remain.")
+    t_off.add_argument("--forget", action="store_true",
+                       help="ask to delete this device's custom record ref on the remote before turning sync off")
+    t_off.add_argument("--yes", action="store_true", help="confirm the deletion without asking when --forget is set")
+    tm_actions.add_parser("whoami", parents=[where], help="show your team identity and device",
+                          description="Show your git email, handle and device. Read .orchestraty/people.yml on "
+                                      "the remote's default branch as last read, or in the working copy before "
+                                      "the first fetch. If you are unlisted, print the entry to add.")
     t_preview = tm_actions.add_parser("preview", parents=[where], help="the exact record that would be sent now",
-                                      description="The exact bytes of the record this machine would send now, and "
-                                                  "each item withheld from it (field and rule).")
-    t_preview.add_argument("--json", action="store_true", help="as JSON")
+                                      description="Show the exact bytes of this device's record without sending it. "
+                                                  "List each withheld field and why. Requires team sync to be on.")
+    t_preview.add_argument("--json", action="store_true", help="print the exact bytes and withheld fields as JSON")
     tm_actions.add_parser("push", parents=[where], help="send this device's record now",
-                          description="Seal, write and push this device's record now, as after a push of yours.")
+                          description="Send this device's record now. If it was last sent to orchestraty/records, "
+                                      "retry the custom ref even if the record is the same. Requires team sync "
+                                      "to be on.")
     tm_actions.add_parser("fetch", parents=[where], help="read teammates' records now",
-                          description="Fetch teammates' records and the branches they name now, read-only.")
-    tm_actions.add_parser("log", parents=[where], help="this device's record history",
-                          description="The records this device wrote (its outbox chain) and what was sent.")
-    t_task = tm_actions.add_parser("task", parents=[where], help="give a session a ticket or a task line to share",
-                                   description="The ticket or the task line a session works on, confirmed by you; "
-                                               "a line is shared only under the policy's share.task: confirmed.")
-    t_task.add_argument("--session", metavar="ID", help="the session (default: the one working here)")
+                          description="Read teammates' records and the branches they name now, using a read-only "
+                                      "fetch into Orchestraty's own git repository. Requires team sync to be on.")
+    tm_actions.add_parser("log", parents=[where], help="show this device's record history",
+                          description="Show the local record history for this repository, the last push result "
+                                      "and recent sends. Requires team sync to be on.")
+    t_task = tm_actions.add_parser("task", help="give a live session a ticket or a task line to share",
+                                   description="Give a live session a ticket or task line. A ticket is shared "
+                                               "only where the policy permits it. A task line is shared only "
+                                               "where the policy says share.task: confirmed.")
+    t_task.add_argument("--repo", metavar="DIR", default=argparse.SUPPRESS,
+                        help="to choose a session, run in its worktree or pass --session")
+    t_task.add_argument("--session", metavar="ID",
+                        help="a live session ID or its unique start (default: a session in this worktree)")
     what = t_task.add_mutually_exclusive_group(required=True)
-    what.add_argument("--ticket", metavar="T", help="a ticket: KEY-123, #123 or GH-123")
-    what.add_argument("--line", metavar="L", help="a task line, one line of at most 120 characters")
-    what.add_argument("--from-declared", action="store_true", help="start from the line the session's agent "
-                                                                   "declared: edit it, then confirm")
-    what.add_argument("--clear", action="store_true", help="clear the session's ticket and line")
-    t_device = tm_actions.add_parser("device", parents=[where], help="this machine's device: label it or renew it",
-                                     description="Without an option: the device id and label.")
+    what.add_argument("--ticket", metavar="T", help="set a ticket such as KEY-123, #123 or GH-123")
+    what.add_argument("--line", metavar="L", help="set one printable task line of at most 120 characters")
+    what.add_argument("--from-declared", action="store_true",
+                      help="edit and confirm the line the session's agent declared (requires a terminal)")
+    what.add_argument("--clear", action="store_true", help="clear both the session's ticket and task line")
+    t_device = tm_actions.add_parser("device", help="show, label or renew this machine's device",
+                                     description="Show the device ID and label in this machine's state folder. "
+                                                 "The same ID applies to every repository using this folder.")
+    t_device.add_argument("--repo", metavar="DIR", default=argparse.SUPPRESS,
+                          help="the device belongs to this machine's state folder")
     which = t_device.add_mutually_exclusive_group()
-    which.add_argument("--label", metavar="NAME", help="a label, such as laptop (lowercase words and dashes)")
-    which.add_argument("--new", action="store_true", help="a new id and secret (for a copied state folder)")
+    which.add_argument("--label", metavar="NAME",
+                       help="use lowercase letters and digits joined by single dashes, at most 24 characters. "
+                            "An empty label clears it.")
+    which.add_argument("--new", action="store_true",
+                       help="give a copied or damaged state folder a new device ID and secret. Keep its label "
+                            "if available.")
     t_check = tm_actions.add_parser("check", parents=[where], help="check .orchestraty/*.yml in a working copy",
-                                    description="Read .orchestraty/policy.yml and people.yml offline; exit 1, with "
-                                                "the line, when something is wrong.")
-    t_check.add_argument("path", nargs="?", help="the working copy or .orchestraty folder (default: here)")
+                                    description="Check .orchestraty/policy.yml and .orchestraty/people.yml in a "
+                                                "working copy, offline. Exit 1 on a problem and give the file "
+                                                "and line when available.")
+    t_check.add_argument("path", metavar="PATH", nargs="?",
+                         help="a working copy or .orchestraty folder. Default is the repository selected by --repo "
+                              "or the one you are in.")
     tm.add_argument("--repo", metavar="DIR", help="a folder inside the repository (default: here)")
     tm.set_defaults(handler=cmd_team)
 

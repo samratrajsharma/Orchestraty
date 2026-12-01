@@ -5,7 +5,8 @@ shows the probe's last answer.
 Where team sync is off, check a policy asking to share on the locally known remote default branch.
 Where it is on: the git email; the policy in force (it reads, its
 version and deny kinds are known, sync, visibility and public_sync agree); the people file and
-whether it lists you; the last probe against the policy's visibility; a policy that now allows
+whether it lists you; what the effective policy shares and who can read it; the last probe
+against the policy's visibility; a policy that now allows
 more than you agreed to; a working copy of the policy that differs from the one in force; the
 secret scanner's self-test; a credential helper or ssh command set in the repository's own config,
 which Orchestraty's fetches and pushes do not use; a shallow or partial clone; how a push is seen
@@ -36,7 +37,7 @@ def checks(state, cwd, ok, problem, note):
             if off:
                 yield problem(f"team policy: {off[0]}", off[1])
             else:
-                yield note("this repository's policy shares with teammates: orch team on")
+                yield note("team sync is off here (orch team on shows what the policy would share)")
         return
     try:
         email = identity.my_email(common_dir)
@@ -50,17 +51,19 @@ def checks(state, cwd, ok, problem, note):
     if force is None:
         yield problem(f"team policy: none is known on {name}'s default branch", "orch team on reads it again")
         return
-    off = _policy_problem(force, probe.last(shadow)[0])
+    agreed = policy.from_normalised(chosen["consented"]) if chosen["consented"] else None
+    answer, _ = probe.last(shadow)
+    effective = policy.effective(force, agreed, chosen["narrow"], chosen["never_branches"], anonymous_read=answer)
+    off = _policy_problem(effective, answer)
     if off:
         yield problem(f"team policy: {off[0]}", off[1])
     else:
-        yield ok(f"team policy: in force on {name}'s default branch ({force.blob[:7]}), {force.visibility}")
+        yield ok(f"team policy: in force on {name}'s default branch ({force.blob[:7]}), {effective.visibility}")
     for text in force.notes:
         yield note(f"team policy: {text}")
     for key in force.ignored:
         yield note(f"team policy: {key} is not a setting this version knows, so it grants nothing")
-    yield from _people(shadow, name, email, force, problem, note, ok)
-    agreed = policy.from_normalised(chosen["consented"]) if chosen["consented"] else None
+    yield from _people(shadow, name, email, effective, problem, note, ok)
     widened = policy.widened(force, agreed) if agreed is not None else []
     if widened:
         yield note(f"team policy: it now allows more than you agreed to ({'; '.join(widened)}): orch team on to "
@@ -141,7 +144,7 @@ def _other_policies(shadow, name, blob, limit=64):
     return n
 
 
-def _people(shadow, name, email, force, problem, note, ok):
+def _people(shadow, name, email, effective, problem, note, ok):
     try:
         folks = view.people_in_force(shadow, name)
     except people.Error as exc:
@@ -153,12 +156,16 @@ def _people(shadow, name, email, force, problem, note, ok):
     me = identity.who_am_i(folks, email)
     if me.listed:
         yield ok(f"people file: you are {me.person}")
-    elif force.unlisted == "refuse":
+    elif effective.unlisted == "refuse":
         yield problem("people file: you are not in .orchestraty/people.yml, and the policy shares only for the people "
                       "it lists", "add yourself to .orchestraty/people.yml (orch team whoami prints the lines)")
+        return
     else:
         yield note(f"people file: you are not in .orchestraty/people.yml, so you share as {me.person}; orch team "
                    "whoami prints the lines to add")
+    if effective.sync_on() and identity.shareable_email(email, effective):
+        for text in view.sharing_lines(name, effective.visibility, view.share_fields(effective)):
+            yield note(text)
 
 
 def _working_blob(common_dir, top):

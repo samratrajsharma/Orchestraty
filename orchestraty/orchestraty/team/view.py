@@ -68,7 +68,7 @@ def block(state, cfg, common_dir, writers, withheld, sent, now, with_lines=False
     return {
         "on": chosen["on"], "remote": chosen["remote"], "store": kept.get("store") or "ref", "agents_told": False,
         "policy": {"blob": force.blob[:7] if force is not None else "", "sync": off is None, "visibility": eff.visibility,
-                   "share": {"claims": eff.claims, "task": eff.task, "unpushed": eff.unpushed, "activity": eff.activity},
+                   "share": share_fields(eff),
                    "widened": bool(force is not None and agreed is not None and policy.widened(force, agreed)),
                    "why": off[0] if off else "", "fix": off[1] if off else ""},
         "me": _me(state, common_dir, shadow, chosen["remote"]),
@@ -165,6 +165,29 @@ def _writer(w, with_lines):
 
 # ------------------------------------------------------------------------------- the text
 
+def share_fields(effective):
+    return {key: getattr(effective, key) for key in policy.SHARE_KEYS}
+
+
+def sharing_lines(name, visibility, share):
+    """Describe the record and the readers of the remote, using only the effective policy."""
+    audience = (f"anyone can read team records on {name}, which the policy says is public" if visibility == "public"
+                else f"anyone with read access to the Git remote {name} can read team records")
+    yield audience
+    yield "team records can include handles, device IDs and labels, and Git email in record commit metadata"
+    yield ("on allowed branches, records can include agent kinds, session states and times, branch names, "
+           "and base and pushed commit IDs")
+    extra = [word for on, word in (
+        (share["claims"], "live claims"),
+        (share["task"] != "none", "tickets"),
+        (share["task"] == "confirmed", "confirmed task lines"),
+        (share["unpushed"], "files and functions from committed, unpushed work"),
+        (share["activity"], "whether the agent is working or idle"),
+    ) if on]
+    if extra:
+        yield "the policy also allows " + ", ".join(extra)
+
+
 def lines(t, tty=False, local=None):
     """The block's lines in orch status (indented two spaces). Teammates' task lines only on a
     terminal (`tty`). `local(iso)` gives a time as HH:MM."""
@@ -177,25 +200,22 @@ def lines(t, tty=False, local=None):
         who = f"; you are {me['person']} on {device}" + (f" ({me['device'][:6]})" if me["label"] else "")
     head = f"  team: {'on' if t['on'] else 'off'} ({where}" + (f", {pol['visibility']}" if pol["visibility"] else "") + f"){who}"
     out = [head]
-    if pol["why"]:
+    if not t["on"]:
+        out.append("    nothing is shared from this machine while team sync is off")
+    elif pol["why"]:
         out.append(f"    nothing is shared: {pol['why']}; fix: {pol['fix']}")
     else:
-        share = pol["share"]
-        yes, no = ["sessions", "branches"], []
-        (yes if share["claims"] else no).append("claims")
-        (yes if share["task"] != "none" else no).append("tickets")
-        (yes if share["task"] == "confirmed" else no).append("task lines")
-        (yes if share["unpushed"] else no).append("unpushed work")
-        (yes if share["activity"] else no).append("activity")
-        out.append(f"    sharing: {', '.join(yes)}" + (f" (not: {', '.join(no)})" if no else ""))
-    if pol["widened"]:
+        out.extend("    " + line for line in sharing_lines(t["remote"], pol["visibility"], pol["share"]))
+    if t["on"] and pol["widened"]:
         out.append("    the policy in force allows more than you agreed to: orch team on to review it")
+    may_send = t["on"] and pol["sync"] and me and me["device"]
     s = t["sent"]
     if s is None:
-        out.append(f"    your record: not sent yet; it goes with your next push to {t['remote']}")
+        after = f"; it goes with your next push to {t['remote']}" if may_send else ""
+        out.append("    your record: not sent yet" + after)
     elif s["ok"]:
-        out.append(f"    your record: sent {local(s['at'])} (seq {s['seq']}, {s['sessions']} sessions); "
-                   "next with your next push")
+        after = "; next with your next push" if may_send else ""
+        out.append(f"    your record: sent {local(s['at'])} (seq {s['seq']}, {s['sessions']} sessions)" + after)
     else:
         out.append(f"    your record: not sent at {local(s['at'])}: {s['error']}")
     held = t["withheld_24h"]
