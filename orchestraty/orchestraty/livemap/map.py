@@ -336,6 +336,7 @@ class LiveMap:
         if self.ts.on(old.repo_key):
             self._typescript(sid, new, mine)
         self.views[sid] = new
+        self.indexes.want(new.repo_key, base, top, new.files)      # a large commit is indexed around them
         return new.key() != old.key()
 
     def _typescript(self, sid, view, mine):
@@ -376,6 +377,7 @@ class LiveMap:
             new.error = str(exc)[:300]
             self.log.warning("cloud branch %s: not read: %s", session.get("branch", sid), exc)
         self.views[sid] = new
+        self.indexes.want(new.repo_key, base, git_dir, new.files)
         return new.key() != old.key() or new.error != old.error
 
     def _parses(self, top, base, python, at=None):
@@ -498,7 +500,8 @@ class LiveMap:
         idx = self.indexes.get(v.repo_key, v.base, v.source)
         if idx is None:
             return None
-        key = (tuple(sorted(v.head_blobs.items(), key=lambda kv: kv[0])),     # a file not compared stands in
+        key = (getattr(idx, "serial", 0),                                    # built again: its graph changed
+               tuple(sorted(v.head_blobs.items(), key=lambda kv: kv[0])),     # a file not compared stands in
                tuple(sorted(v.not_compared.items())))                       # for itself: not the same as gone
         cached = self._graphs.get(sid)
         if cached and cached[0] == key:
@@ -516,7 +519,8 @@ class LiveMap:
         idx = self.indexes.get(v.repo_key, v.base, v.source)
         if idx is None:
             return None
-        key = (v.base, tuple(sorted(v.head_blobs.items(), key=lambda kv: kv[0])), tuple(sorted(v.not_compared.items())))
+        key = (v.base, getattr(idx, "serial", 0), tuple(sorted(v.head_blobs.items(), key=lambda kv: kv[0])),
+               tuple(sorted(v.not_compared.items())))
         cached = self._routes.get(sid)
         if cached and cached[0] == key:
             return cached[1]
@@ -535,7 +539,8 @@ class LiveMap:
         if idx is None:
             return None
         code = {p: s for p, s in v.files.items() if p.endswith(tsimports.CODE_EXTS)}
-        key = (v.base, tuple(sorted(code.items())), tuple(sorted(v.ts_blobs.items(), key=lambda kv: kv[0])))
+        key = (v.base, getattr(idx, "serial", 0), tuple(sorted(code.items())),
+               tuple(sorted(v.ts_blobs.items(), key=lambda kv: kv[0])))
         cached = self._ts_uses.get(sid)
         if cached and cached[0] == key:
             return cached[1]
