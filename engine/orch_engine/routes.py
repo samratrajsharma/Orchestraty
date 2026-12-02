@@ -47,6 +47,7 @@ Not read: routes added by calls (``add_url_rule``, ``add_api_route``), class-bas
 from __future__ import annotations
 
 import ast
+import re
 
 from .graph import _Resolver
 from .parsing import _block_suites, _BLOCK_STMTS, _import_binds, _names_in, _statements
@@ -595,8 +596,9 @@ class _Linker:
 
     # ---- FastAPI and Flask: where an app or router serves its routes
     def contexts(self, obj, depth=0, seen=()):
-        """[(prefix, reasons)]: each prefix the routes declared on `obj` are served under (Flask:
-        None for none), with what could not be worked out about it."""
+        """[(prefix, reasons, app)]: each prefix the routes declared on `obj` are served under (Flask:
+        None for none), with what could not be worked out about it, and the app at the top of the
+        chain ("file::name", "" when it is not known)."""
         if depth == 0 and obj in self._contexts:
             return self._contexts[obj]
         kind = self.kind(obj)
@@ -609,29 +611,30 @@ class _Linker:
         mounts = self.mounted.get(obj, [])
         if not mounts:
             if kind in APPS:
-                out.append((None if flask else "", ()))
+                out.append((None if flask else "", (), f"{obj[0]}::{obj[1]}"))
             elif flask:
                 out.append((_flask_join(UNKNOWN, own) if own is not None else UNKNOWN,
-                            tuple(x for x in (f"blueprint {name} is registered in no app that is known", own_why) if x)))
+                            tuple(x for x in (f"blueprint {name} is registered in no app that is known", own_why) if x),
+                            ""))
             else:
                 out.append((UNKNOWN + own, tuple(x for x in (f"router {name} is included in no app that is known",
-                                                              own_why) if x)))
+                                                              own_why) if x), ""))
         for parent, m, file in mounts:
             text, why = _value(m["prefix"], "prefix", file, m["line"])
             if parent is None or parent == obj or parent in seen or depth >= MAX_DEPTH:
                 above = [(UNKNOWN, (f"{m['how']} on {m['parent_text']} ({file} line {m['line']}), "
-                                    "which is not known to be an app or a router",))]
+                                    "which is not known to be an app or a router",), "")]
             else:
                 above = self.contexts(parent, depth + 1, seen + (obj,))
-            for up, up_why in above:
+            for up, up_why, app in above:
                 reasons = up_why + tuple(x for x in (why,) if x)
                 if flask:
                     mine = text if m["prefix"] is not None else own   # a registration's prefix replaces the blueprint's
                     if m["prefix"] is None and own_why:
                         reasons += (own_why,)
-                    out.append((_flask_nest(up, mine), reasons))
+                    out.append((_flask_nest(up, mine), reasons, app))
                 else:                                # FastAPI: the parent's prefix, the mount's, then the router's own
-                    out.append(((up or "") + text + (own or ""), reasons + tuple(x for x in (own_why,) if x)))
+                    out.append(((up or "") + text + (own or ""), reasons + tuple(x for x in (own_why,) if x), app))
         if depth == 0:
             self._contexts[obj] = out
         return out
@@ -645,7 +648,7 @@ class _Linker:
             if receiver.lower() in NOT_ROUTERS or path_why or not path.startswith("/"):
                 return []                            # @cache.get("key") and the like: no route
             framework, contexts = "", [(UNKNOWN, (f"{rt['receiver']} ({file} line {rt['line']}) is not known to "
-                                                  "be an app or a router",))]
+                                                  "be an app or a router",), "")]
         else:
             kind = self.kind(obj)
             if rt["attr"] not in KIND_ATTRS[kind]:
@@ -662,11 +665,11 @@ class _Linker:
             methods, method_why = [UNKNOWN_METHOD], (f"methods are computed ({file} line {rt['line']})",)
         handler = f"{file}::{rt['handler']}"
         out = []
-        for prefix, why in contexts:
+        for prefix, why, app in contexts:
             full = _flask_join(prefix, path) if framework == "flask" else (prefix or "") + path
             reasons = why + tuple(x for x in (path_why,) if x) + method_why
             for m in methods:
-                out.append(_route(m, full, handler, file, rt["line"], framework, reasons))
+                out.append(_route(m, full, handler, file, rt["line"], framework, reasons, app))
         return out
 
     # ---- Django
@@ -750,9 +753,31 @@ class _Linker:
         return sorted(out, key=lambda r: (r["path"], r["method"], r["file"], r["line"], r["handler"]))
 
 
-def _route(method, path, handler, file, line, framework, reasons):
-    return {"method": method, "path": path, "handler": handler, "file": file, "line": line,
-            "framework": framework, "confidence": HEURISTIC if reasons else EXACT, "unresolved": list(reasons)}
+_CAPTURES = (
+    (re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*(:[^{}]*)?\}"), lambda m: "{" + (m.group(1) or "") + "}"),   # FastAPI
+    (re.compile(r"<(?:([A-Za-z_][A-Za-z0-9_]*):)?[A-Za-z_][A-Za-z0-9_]*>"),
+     lambda m: "<" + (m.group(1) + ":" if m.group(1) else "") + ">"),                                  # Flask, Django
+    (re.compile(r"\(\?P<[A-Za-z_][A-Za-z0-9_]*>"), lambda m: "(?P<>"),                                   # Django re_path
+)
+
+
+def pattern(path):
+    """The URLs a path matches, whatever its captures are named: /refunds/{rid} and /refunds/{ref}
+    are one pattern, /refunds/{}; a converter stays (<int:id> is <int:>, {p:path} is {:path})."""
+    for regex, repl in _CAPTURES:
+        path = regex.sub(repl, path)
+    return path
+
+
+def key(route):
+    """What a route is: the app serving it, its method and its pattern."""
+    return (route.get("app", ""), route["method"], route.get("pattern", route["path"]))
+
+
+def _route(method, path, handler, file, line, framework, reasons, app=""):
+    return {"method": method, "path": path, "pattern": pattern(path), "app": app, "handler": handler, "file": file,
+            "line": line, "framework": framework, "confidence": HEURISTIC if reasons else EXACT,
+            "unresolved": list(reasons)}
 
 
 def resolve(parsed_files):
@@ -779,11 +804,11 @@ def for_index(idx):
 
 def diff(base, head):
     """How the routes changed from one list (from resolve) to another: {"added": [...],
-    "removed": [...], "changed": [{"from": route, "to": route}]}. A route is its method and
-    path; a route removed and one added with the same handler are one route whose method or
-    path changed."""
-    bk = {(r["method"], r["path"]): r for r in base}
-    hk = {(r["method"], r["path"]): r for r in head}
+    "removed": [...], "changed": [{"from": route, "to": route}]}. A route is its app, method and
+    pattern (key); a route removed and one added with the same handler are one route whose method,
+    path or app changed."""
+    bk = {key(r): r for r in base}
+    hk = {key(r): r for r in head}
     removed = [bk[k] for k in sorted(set(bk) - set(hk))]
     added = [hk[k] for k in sorted(set(hk) - set(bk))]
     waiting = {}
@@ -795,9 +820,9 @@ def diff(base, head):
         new = waiting.get(r["handler"]) if r["handler"] else None
         if new:
             to = new.pop(0)
-            paired.add((to["method"], to["path"]))
+            paired.add(key(to))
             changed.append({"from": r, "to": to})
         else:
             gone.append(r)
-    return {"added": [r for r in added if (r["method"], r["path"]) not in paired], "removed": gone,
+    return {"added": [r for r in added if key(r) not in paired], "removed": gone,
             "changed": changed}

@@ -44,8 +44,9 @@ or O4 about TypeScript is medium, never strong, and says so (``heuristic``); O6 
 it.
 
 O5 compares the routes of each session's copy of the code with its base commit's
-(``livemap.routes``: FastAPI, Flask and Django routes, from the engine). A route whose method or
-path changed counts under both its old and its new one. Only a route the engine is sure of
+(``livemap.routes``: FastAPI, Flask and Django routes, from the engine). A route is one app's
+method and pattern: two apps' routes never meet, and /refunds/{rid} and /refunds/{ref} are one
+route. A route whose method or path changed counts under both its old and its new one. Only a route the engine is sure of
 (``exact``: every part of its path a literal, and its chain up to an app known) counts, on both
 sides: a heuristic route never makes this strong finding. When both sessions changed the function
 that handles a route O5 is about, O2 stays silent on that function: the O5 finding says it.
@@ -247,7 +248,8 @@ def _route_change(change, route):
 
 
 def same_route(a, b, routes):
-    """O5: both sessions changed the same route, method and path, each as sure of it as can be.
+    """O5: both sessions changed the same route (one app's method and pattern: the same URLs, whatever
+    each named its captures), each as sure of it as can be.
     routes(sid) gives that session's livemap.routes.RouteView, or None while it is not known.
     The key keeps a "|" in a path out of its separators."""
     ra, rb = routes(a), routes(b)
@@ -257,10 +259,10 @@ def same_route(a, b, routes):
         (ca, route_a), (cb, route_b) = ra.touched[key], rb.touched[key]
         if route_a["confidence"] != EXACT or route_b["confidence"] != EXACT:
             continue
-        method, path = key
-        yield Finding(f"O5|{method} {path.replace('|', '%7C')}|{a}|{b}", "O5", STRONG, (a, b),
+        _, method, pattern = key
+        yield Finding(f"O5|{method} {pattern.replace('|', '%7C')}|{a}|{b}", "O5", STRONG, (a, b),
                       symbol=route_a["handler"], file=route_a["file"],
-                      detail={"method": method, "path": path, "framework": route_a["framework"],
+                      detail={"method": method, "path": route_a["path"], "framework": route_a["framework"],
                               "changes": {a: _route_change(ca, route_a), b: _route_change(cb, route_b)}})
 
 
