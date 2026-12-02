@@ -58,11 +58,29 @@ def call_name(site):
     return site[2][-1] if site[2] else (site[1] or "")
 
 
+def _unpacked(arg):
+    """How many arguments `*arg` passes when it is a literal tuple or list with no unpacking of its
+    own (f(*(1, 2)) passes two), else None."""
+    value = arg.value
+    if value.__class__ in (ast.Tuple, ast.List) and not any(e.__class__ is ast.Starred for e in value.elts):
+        return len(value.elts)
+    return None
+
+
 def arg_shape(call):
     """How one ast.Call passes its arguments: (positional count, uses *x, sorted keyword
-    names, uses **x). The positional count leaves out starred arguments."""
-    positional = sum(1 for a in call.args if a.__class__ is not ast.Starred)
-    star = any(a.__class__ is ast.Starred for a in call.args)
+    names, uses **x). The positional count leaves out starred arguments, except a literal's,
+    whose length is known."""
+    positional, star = 0, False
+    for a in call.args:
+        if a.__class__ is not ast.Starred:
+            positional += 1
+            continue
+        n = _unpacked(a)
+        if n is None:
+            star = True
+        else:
+            positional += n
     keywords = tuple(sorted(k.arg for k in call.keywords if k.arg is not None))
     double_star = any(k.arg is None for k in call.keywords)
     return (positional, star, keywords, double_star)

@@ -18,6 +18,9 @@ from orch_engine.parsing import arg_shape, parse_js, parse_python, site_args
     ("f(1, *xs, 2)", (2, True, (), False)),
     ("f(**kw)", (0, False, (), True)),
     ("f(1, *xs, c=3, **kw)", (1, True, ("c",), True)),
+    ("f(*(1,))", (1, False, (), False)),                    # a literal's length is known
+    ("f(1, *[2, 3])", (3, False, (), False)),
+    ("f(*(1, *xs))", (0, True, (), False)),                 # not when it holds an unpacking itself
 ])
 def test_arg_shape(src, shape):
     assert arg_shape(ast.parse(src).body[0].value) == shape
