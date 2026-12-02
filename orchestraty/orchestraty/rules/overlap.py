@@ -116,6 +116,29 @@ def _uses(graph, target):
     return {u: (sorted(lines), shapes) for u, (lines, shapes) in out.items()}
 
 
+def _gone_from(view, change):
+    """Whether a moved top-level function or class is bound no more in the module it left (no
+    re-export there) in the changing session's copy: an import of it from there fails."""
+    if change.kind != "moved" or not change.moved_from or change.language != "python":
+        return False
+    old_file, _, qual = change.moved_from.partition("::")
+    if "." in qual or old_file not in (view.head or {}):
+        return False                                     # a method (its class is imported), or not read
+    pf = view.head[old_file]
+    if pf is None:
+        return True                                      # the module itself is gone
+    return (qual not in pf.bindings and qual not in getattr(pf, "assigned", ())
+            and not any(s.qualname == qual for s in pf.symbols))
+
+
+def _importers(graph, target):
+    """{file: sorted lines} of the files that import `target` by name (from m import name)."""
+    if graph is None or target not in graph.nodes:
+        return {}
+    return {f: sorted(graph.edge_info(f, target, "binds").get("lines", []))
+            for f in graph.predecessors(target, "binds")}
+
+
 def _breaking_uses(change, graph, target):
     """[(user symbol, sorted lines, the breaking reasons it runs into)] for the uses of `target`
     that `change` can break: every use, with no reasons, when the change does not say which
@@ -281,7 +304,8 @@ def contract_uses(changer, user, views, graphs, ts_uses=None):
     files = set(views[user].files)
     graph, imports = None, None
     for sym, change in sorted(views[changer].symbols.items()):
-        if change.contract != BREAKING:
+        gone = _gone_from(views[changer], change)            # moved, and not importable where it was
+        if change.contract != BREAKING and not gone:
             continue
         target = change.moved_from or sym                    # where the other session's code finds it
         removed = change.kind == "removed"
@@ -298,9 +322,15 @@ def contract_uses(changer, user, views, graphs, ts_uses=None):
                     graph = False
             if graph is False:
                 continue
-            for use, lines, hit in _breaking_uses(change, graph, target):
+            uses = ([(u, lines, []) for u, (lines, _) in sorted(_uses(graph, target).items())] if gone
+                    else _breaking_uses(change, graph, target))
+            for use, lines, hit in uses:
                 by_file.setdefault(_file_of(use), []).append({"symbol": use, "lines": lines})
                 why.setdefault(_file_of(use), set()).update(hit)
+            if removed or gone:                              # from m import name fails as the file loads
+                for path, lines in _importers(graph, target).items():
+                    if path not in by_file:
+                        by_file[path], why[path] = [{"symbol": path, "lines": lines}], set()
         latent_left = MAX_LATENT
         for path, uses in sorted(by_file.items(), key=lambda kv: (kv[0] not in files, kv[0])):
             latent = path not in files
@@ -309,9 +339,11 @@ def contract_uses(changer, user, views, graphs, ts_uses=None):
                     continue
                 latent_left -= 1
             rule = "O4" if removed else "O3"
+            reasons = list(change.reasons) if typescript else _reasons(change, why[path])
+            if gone:
+                reasons.append(f"no longer importable from {_file_of(target)}")
             detail = {"symbol": target, "kind": change.kind, "moved_to": sym if change.moved_from else "",
-                      "uses": uses, "latent": latent,
-                      "reasons": list(change.reasons) if typescript else _reasons(change, why[path])}
+                      "uses": uses, "latent": latent, "reasons": reasons}
             if typescript:
                 detail.update(language="typescript", heuristic=True, evidence="import",
                               source="source" if change.heuristic else "compiler")

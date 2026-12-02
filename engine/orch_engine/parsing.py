@@ -340,7 +340,7 @@ def _module_scope(tree, pkg):
     and classes, other assigned names, and how often each name is bound. A name both
     imported and bound another way (a def, an assignment, or an import of something else)
     is ambiguous."""
-    bindings, stars, defs, assigned, stores = {}, [], set(), set(), {}
+    bindings, stars, defs, assigned, stores, lines = {}, [], set(), set(), {}, {}
 
     def store(names):
         for name in names:
@@ -358,6 +358,7 @@ def _module_scope(tree, pkg):
                             stars.append(b)
                     else:
                         _bind(bindings, name, b)
+                        lines.setdefault(name, stmt.lineno)
                         store([name])
             elif isinstance(stmt, _BLOCK_STMTS):
                 names = []
@@ -380,7 +381,8 @@ def _module_scope(tree, pkg):
     for name in bindings:
         if name in defs or name in assigned:
             bindings[name] = AMBIGUOUS
-    return {"bindings": bindings, "stars": stars, "defs": defs, "assigned": assigned, "stores": stores}
+    return {"bindings": bindings, "stars": stars, "defs": defs, "assigned": assigned, "stores": stores,
+            "binding_lines": lines}
 
 
 class _Scope:
@@ -818,6 +820,7 @@ def parse_python(rel_path, source):
 
     mscope = _module_scope(tree, pkg)
     pf.bindings = mscope["bindings"]
+    pf.binding_lines = mscope["binding_lines"]
     from .routes import file_facts              # here, not at the top: routes reads this module's helpers
     pf.routes = file_facts(tree, mscope, pkg, source)
     pf.star_imports = list(mscope["stars"])

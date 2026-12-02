@@ -46,6 +46,7 @@ class ParsedFile:
     has_main: bool = False                            # real `if __name__ == '__main__':` guard
     module_hash: str = ""                             # hash of the code outside any definition
     bindings: dict = field(default_factory=dict)      # module-level import bindings: name -> binding
+    binding_lines: dict = field(default_factory=dict)  # name -> the line of the import that binds it
     star_imports: list[str] = field(default_factory=list)   # Python: modules imported with *
     assigned: list[str] = field(default_factory=list)  # Python: other names assigned at module level
     reexports: dict = field(default_factory=dict)     # JS/TS: export { a } from ... -> binding

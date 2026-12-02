@@ -260,3 +260,30 @@ def test_the_same_edit_in_both_composes(state, priced):
     edit(state, c, "A", wa, "pricing.py", both)
     edit(state, c, "B", wb, "pricing.py", both)
     assert keys(c) == {"O1|pricing.py|A|B"}
+
+
+def test_an_import_of_a_removed_function_breaks_even_with_no_call(state, two):
+    c, wa, wb = two
+    edit(state, c, "A", wa, "a.py", "def other():\n    return 1\n")                      # charge is removed
+    edit(state, c, "B", wb, "c.py", "from a import charge\n\n\ndef helper():\n    return 1\n")
+    assert "O4|a.py::charge|A|B|c.py" in keys(c)
+    [o4] = [f for f in c.record.findings() if f["key"] == "O4|a.py::charge|A|B|c.py"]
+    assert o4["detail"]["uses"] == [{"symbol": "c.py", "lines": [1]}]
+
+
+def test_a_function_moved_without_a_re_export_breaks_its_old_imports(state, two):
+    c, wa, wb = two
+    (wa / "pay.py").write_text("def charge(amount, currency):\n    return amount\n", encoding="utf-8")
+    edit(state, c, "A", wa, "a.py", "")                                                      # moved to pay.py
+    edit(state, c, "B", wb, "c.py", "from a import charge\n\n\ndef use():\n    return charge(1, 'EUR')\n")
+    assert "O3|a.py::charge|A|B|c.py" in keys(c)
+    [o3] = [f for f in c.record.findings() if f["key"] == "O3|a.py::charge|A|B|c.py"]
+    assert o3["detail"]["moved_to"] == "pay.py::charge" and "no longer importable from a.py" in o3["detail"]["reasons"]
+
+
+def test_a_move_with_a_re_export_breaks_nothing(state, two):
+    c, wa, wb = two
+    (wa / "pay.py").write_text("def charge(amount, currency):\n    return amount\n", encoding="utf-8")
+    edit(state, c, "A", wa, "a.py", "from pay import charge  # noqa: F401\n")              # still importable
+    edit(state, c, "B", wb, "c.py", "from a import charge\n\n\ndef use():\n    return charge(1, 'EUR')\n")
+    assert not [k for k in keys(c) | keys(c, latent=True) if k.startswith(("O3|", "O4|"))]

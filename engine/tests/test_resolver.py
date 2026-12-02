@@ -531,3 +531,14 @@ def test_a_method_called_on_a_constructed_object_reaches_its_class(build_repo):
                                           "invoice.py::Invoice.total": ("instance", [9])}
     assert "invoice.py::Invoice.total" not in calls(idx, "report.py::b")         # a factory's result: not known
     assert calls(idx, "report.py::c") == {}                                       # a builtin's: outside the repo
+
+
+def test_a_file_that_imports_a_name_binds_it(build_repo):
+    idx = build_repo({
+        "billing.py": "def charge(amount):\n    return amount\n\n\ndef refund(amount):\n    return amount\n",
+        "shop.py": "import os\nfrom billing import charge, refund as give_back\n\n\ndef run():\n    return 1\n",
+    })
+    g = idx.graph
+    binds = {(src, dst): g.edge_info(src, dst, "binds")["lines"] for src, dst in
+             ((s, d) for s in g.nodes for d in g.successors(s, "binds"))}
+    assert binds == {("shop.py", "billing.py::charge"): [2], ("shop.py", "billing.py::refund"): [2]}
