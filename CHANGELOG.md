@@ -11,6 +11,7 @@ Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestr
 - A call that unpacks a literal, as `f(*(1,))`, counts as that many arguments, so a parameter made keyword-only is no longer taken to break it.
 - A route is one app's method and pattern: two separately served apps' `GET /health` never meet, and `/refunds/{rid}` and `/refunds/{ref}` (the same URLs) do. Renaming a capture is no change.
 - A method called on a just-constructed object, as `Invoice(...).total(1)`, now reaches its class, so a change that breaks or removes that method is found for this caller.
+- `from shop.billing import charge` counts as a use of `charge` even when the file never calls it: once `charge` is removed, or moved to a module the old one does not re-export, that import fails as the file loads, and the session changing the file hears it.
 
 ## 0.1.5 (23 November 2026)
 
