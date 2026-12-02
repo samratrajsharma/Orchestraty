@@ -221,10 +221,15 @@ def same_folder(a, b, views):
     yield Finding(f"W1|{folder}|{a}|{b}", "W1", MEDIUM, (a, b), symbol="", file="", detail={"worktree": folder})
 
 
-def same_function(a, b, views):
+def same_function(a, b, views, composes=None):
+    """O2. Not when both changed the function's file from the same base on lines git merges without
+    a conflict (`composes(a, b, path)`, None when not known): the changes compose, and O1 says both
+    touched the file."""
     sa, sb = views[a].symbols, views[b].symbols
     for sym in sorted(set(sa) & set(sb)):
         if sa[sym].kind in CHANGED_KINDS and sb[sym].kind in CHANGED_KINDS:
+            if composes is not None and composes(a, b, _file_of(sym)) is True:
+                continue
             yield Finding(f"O2|{sym}|{a}|{b}", "O2", MEDIUM, (a, b), symbol=sym, file=_file_of(sym),
                           detail={"symbol": sym, "kinds": {a: sa[sym].kind, b: sb[sym].kind}})
 
@@ -380,7 +385,7 @@ def declared_work(a, b, planned):
                       detail={"what": what, "kind": "symbol" if item["symbol"] else "path", "how": how})
 
 
-def evaluate(views, graphs, base_graphs, hooked=None, planned=None, routes=None, ts_uses=None):
+def evaluate(views, graphs, base_graphs, hooked=None, planned=None, routes=None, ts_uses=None, composes=None):
     """Every finding among the sessions of one repository.
 
     views: {session id: SessionView}; graphs(sid) and base_graphs(sid) give that session's code
@@ -389,7 +394,8 @@ def evaluate(views, graphs, base_graphs, hooked=None, planned=None, routes=None,
     notes, the only ones W1 is about (None: W1 does not run). planned: {session id: [item]},
     what each declared or claimed, for O7 (None: O7 does not run). routes(sid): that session's
     route changes, or None while they are not known, for O5 (None: O5 does not run).
-    ts_uses(sid): that session's TypeScript imports, for O3 and O4 about TypeScript."""
+    ts_uses(sid): that session's TypeScript imports, for O3 and O4 about TypeScript.
+    composes(a, b, path): whether two sessions' changes to a file merge without a conflict, for O2."""
     out = {}
     ids = sorted(views)
     for i, a in enumerate(ids):
@@ -399,7 +405,8 @@ def evaluate(views, graphs, base_graphs, hooked=None, planned=None, routes=None,
             if not shared:
                 by_route = list(same_route(a, b, routes)) if routes is not None else []
                 handlers = {c["handler"] for f in by_route for c in f.detail["changes"].values()}
-                found += [f for f in same_function(a, b, views) if f.symbol not in handlers]   # O5 says it
+                found += [f for f in same_function(a, b, views, composes)
+                          if f.symbol not in handlers]                                    # O5 says it
                 found += by_route
             elif hooked is not None and a in hooked and b in hooked:
                 found += same_folder(a, b, views)

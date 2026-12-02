@@ -220,3 +220,43 @@ def test_status_lists_the_overlaps_strongest_first(state, two):
     assert "overlaps:" in text
     assert "strong  O3  charge (a.py): breaking change in A, used in c.py by B" in text
     assert "strong  O6  charge (a.py): 1 caller left behind by A" in text
+
+
+PRICE = ("def price(amount):\n    amount = round(amount)\n    fee = 1\n    tax = 0\n    total = amount + fee + tax\n"
+         "    return total\n")
+
+
+@pytest.fixture
+def priced(state, repo, git, tmp_path):
+    """As `two`, with a longer function in the base commit."""
+    (repo / "pricing.py").write_text(PRICE, encoding="utf-8")
+    git(repo, "add", "pricing.py")
+    git(repo, "commit", "-qm", "pricing")
+    config.watch(state, str(repo / ".git"))
+    wa, wb = tmp_path / "wt-a", tmp_path / "wt-b"
+    git(repo, "worktree", "add", "-q", "-b", "feat-a", str(wa))
+    git(repo, "worktree", "add", "-q", "-b", "feat-b", str(wb))
+    spool_event(state.root, "A", "SessionStart", wa)
+    spool_event(state.root, "B", "SessionStart", wb)
+    c = cmain.Coordinator(state)
+    c.step()
+    assert c.livemap.indexes.wait(120)
+    yield c, wa, wb
+    c.close()
+
+
+def test_edits_to_one_function_that_git_merges_cleanly_are_no_o2(state, priced):
+    c, wa, wb = priced
+    edit(state, c, "A", wa, "pricing.py", PRICE.replace("round(amount)", "round(amount, 2)"))
+    edit(state, c, "B", wb, "pricing.py", PRICE.replace("return total", "return total * 2"))
+    assert keys(c) == {"O1|pricing.py|A|B"}                       # both touch the file; the edits compose
+    edit(state, c, "B", wb, "pricing.py", PRICE.replace("round(amount)", "int(amount)"))
+    assert keys(c) == {"O1|pricing.py|A|B", "O2|pricing.py::price|A|B"}   # now the same line
+
+
+def test_the_same_edit_in_both_composes(state, priced):
+    c, wa, wb = priced
+    both = PRICE.replace("fee = 1", "fee = 2")
+    edit(state, c, "A", wa, "pricing.py", both)
+    edit(state, c, "B", wb, "pricing.py", both)
+    assert keys(c) == {"O1|pricing.py|A|B"}
