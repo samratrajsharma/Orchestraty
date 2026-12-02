@@ -566,6 +566,11 @@ def _site(func, line, sc, root, self_name, mscope, local_types, module_types):
     if not isinstance(func, ast.Attribute):
         return None                                      # (lambda: x)(), f()() ...
     base, attrs = _chain(func)
+    if isinstance(base, ast.Call) and isinstance(base.func, ast.Name) and len(attrs) == 1:
+        # Cls(...).m(): the object just made is a Cls, as for obj = Cls(); the graph keeps it
+        # only when Cls is a class of the repository (a factory's or a builtin's result is not)
+        ckind, cref = _name_ref(base.func.id, sc, mscope)
+        return ("typed", base.func.id + "()", attrs, line, (ckind, base.func.id, cref))
     if not isinstance(base, ast.Name):
         return ("unknown", None, attrs, line, None)
     recv = base.id
