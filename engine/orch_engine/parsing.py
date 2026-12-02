@@ -58,11 +58,29 @@ def call_name(site):
     return site[2][-1] if site[2] else (site[1] or "")
 
 
+def _unpacked(arg):
+    """How many arguments `*arg` passes when it is a literal tuple or list with no unpacking of its
+    own (f(*(1, 2)) passes two), else None."""
+    value = arg.value
+    if value.__class__ in (ast.Tuple, ast.List) and not any(e.__class__ is ast.Starred for e in value.elts):
+        return len(value.elts)
+    return None
+
+
 def arg_shape(call):
     """How one ast.Call passes its arguments: (positional count, uses *x, sorted keyword
-    names, uses **x). The positional count leaves out starred arguments."""
-    positional = sum(1 for a in call.args if a.__class__ is not ast.Starred)
-    star = any(a.__class__ is ast.Starred for a in call.args)
+    names, uses **x). The positional count leaves out starred arguments, except a literal's,
+    whose length is known."""
+    positional, star = 0, False
+    for a in call.args:
+        if a.__class__ is not ast.Starred:
+            positional += 1
+            continue
+        n = _unpacked(a)
+        if n is None:
+            star = True
+        else:
+            positional += n
     keywords = tuple(sorted(k.arg for k in call.keywords if k.arg is not None))
     double_star = any(k.arg is None for k in call.keywords)
     return (positional, star, keywords, double_star)
@@ -322,7 +340,7 @@ def _module_scope(tree, pkg):
     and classes, other assigned names, and how often each name is bound. A name both
     imported and bound another way (a def, an assignment, or an import of something else)
     is ambiguous."""
-    bindings, stars, defs, assigned, stores = {}, [], set(), set(), {}
+    bindings, stars, defs, assigned, stores, lines = {}, [], set(), set(), {}, {}
 
     def store(names):
         for name in names:
@@ -340,6 +358,7 @@ def _module_scope(tree, pkg):
                             stars.append(b)
                     else:
                         _bind(bindings, name, b)
+                        lines.setdefault(name, stmt.lineno)
                         store([name])
             elif isinstance(stmt, _BLOCK_STMTS):
                 names = []
@@ -362,7 +381,8 @@ def _module_scope(tree, pkg):
     for name in bindings:
         if name in defs or name in assigned:
             bindings[name] = AMBIGUOUS
-    return {"bindings": bindings, "stars": stars, "defs": defs, "assigned": assigned, "stores": stores}
+    return {"bindings": bindings, "stars": stars, "defs": defs, "assigned": assigned, "stores": stores,
+            "binding_lines": lines}
 
 
 class _Scope:
@@ -548,6 +568,11 @@ def _site(func, line, sc, root, self_name, mscope, local_types, module_types):
     if not isinstance(func, ast.Attribute):
         return None                                      # (lambda: x)(), f()() ...
     base, attrs = _chain(func)
+    if isinstance(base, ast.Call) and isinstance(base.func, ast.Name) and len(attrs) == 1:
+        # Cls(...).m(): the object just made is a Cls, as for obj = Cls(); the graph keeps it
+        # only when Cls is a class of the repository (a factory's or a builtin's result is not)
+        ckind, cref = _name_ref(base.func.id, sc, mscope)
+        return ("typed", base.func.id + "()", attrs, line, (ckind, base.func.id, cref))
     if not isinstance(base, ast.Name):
         return ("unknown", None, attrs, line, None)
     recv = base.id
@@ -795,6 +820,7 @@ def parse_python(rel_path, source):
 
     mscope = _module_scope(tree, pkg)
     pf.bindings = mscope["bindings"]
+    pf.binding_lines = mscope["binding_lines"]
     from .routes import file_facts              # here, not at the top: routes reads this module's helpers
     pf.routes = file_facts(tree, mscope, pkg, source)
     pf.star_imports = list(mscope["stars"])

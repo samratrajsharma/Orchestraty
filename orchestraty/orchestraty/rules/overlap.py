@@ -44,8 +44,9 @@ or O4 about TypeScript is medium, never strong, and says so (``heuristic``); O6 
 it.
 
 O5 compares the routes of each session's copy of the code with its base commit's
-(``livemap.routes``: FastAPI, Flask and Django routes, from the engine). A route whose method or
-path changed counts under both its old and its new one. Only a route the engine is sure of
+(``livemap.routes``: FastAPI, Flask and Django routes, from the engine). A route is one app's
+method and pattern: two apps' routes never meet, and /refunds/{rid} and /refunds/{ref} are one
+route. A route whose method or path changed counts under both its old and its new one. Only a route the engine is sure of
 (``exact``: every part of its path a literal, and its chain up to an app known) counts, on both
 sides: a heuristic route never makes this strong finding. When both sessions changed the function
 that handles a route O5 is about, O2 stays silent on that function: the O5 finding says it.
@@ -123,6 +124,29 @@ def _uses(graph, target):
             lines.update(info.get("lines", []))
             out[user] = (lines, shapes + info["args"] if shapes is not None and info.get("args") else None)
     return {u: (sorted(lines), shapes) for u, (lines, shapes) in out.items()}
+
+
+def _gone_from(view, change):
+    """Whether a moved top-level function or class is bound no more in the module it left (no
+    re-export there) in the changing session's copy: an import of it from there fails."""
+    if change.kind != "moved" or not change.moved_from or change.language != "python":
+        return False
+    old_file, _, qual = change.moved_from.partition("::")
+    if "." in qual or old_file not in (view.head or {}):
+        return False                                     # a method (its class is imported), or not read
+    pf = view.head[old_file]
+    if pf is None:
+        return True                                      # the module itself is gone
+    return (qual not in pf.bindings and qual not in getattr(pf, "assigned", ())
+            and not any(s.qualname == qual for s in pf.symbols))
+
+
+def _importers(graph, target):
+    """{file: sorted lines} of the files that import `target` by name (from m import name)."""
+    if graph is None or target not in graph.nodes:
+        return {}
+    return {f: sorted(graph.edge_info(f, target, "binds").get("lines", []))
+            for f in graph.predecessors(target, "binds")}
 
 
 def _breaking_uses(change, graph, target):
@@ -231,10 +255,15 @@ def same_folder(a, b, views):
     yield Finding(f"W1|{folder}|{a}|{b}", "W1", MEDIUM, (a, b), symbol="", file="", detail={"worktree": folder})
 
 
-def same_function(a, b, views):
+def same_function(a, b, views, composes=None):
+    """O2. Not when both changed the function's file from the same base on lines git merges without
+    a conflict (`composes(a, b, path)`, None when not known): the changes compose, and O1 says both
+    touched the file."""
     sa, sb = views[a].symbols, views[b].symbols
     for sym in sorted(set(sa) & set(sb)):
         if sa[sym].kind in CHANGED_KINDS and sb[sym].kind in CHANGED_KINDS:
+            if composes is not None and composes(a, b, _file_of(sym)) is True:
+                continue
             yield Finding(f"O2|{sym}|{a}|{b}", "O2", MEDIUM, (a, b), symbol=sym, file=_file_of(sym),
                           detail={"symbol": sym, "kinds": {a: sa[sym].kind, b: sb[sym].kind}})
 
@@ -252,7 +281,8 @@ def _route_change(change, route):
 
 
 def same_route(a, b, routes):
-    """O5: both sessions changed the same route, method and path, each as sure of it as can be.
+    """O5: both sessions changed the same route (one app's method and pattern: the same URLs, whatever
+    each named its captures), each as sure of it as can be.
     routes(sid) gives that session's livemap.routes.RouteView, or None while it is not known.
     The key keeps a "|" in a path out of its separators."""
     ra, rb = routes(a), routes(b)
@@ -262,10 +292,10 @@ def same_route(a, b, routes):
         (ca, route_a), (cb, route_b) = ra.touched[key], rb.touched[key]
         if route_a["confidence"] != EXACT or route_b["confidence"] != EXACT:
             continue
-        method, path = key
-        yield Finding(f"O5|{method} {path.replace('|', '%7C')}|{a}|{b}", "O5", STRONG, (a, b),
+        _, method, pattern = key
+        yield Finding(f"O5|{method} {pattern.replace('|', '%7C')}|{a}|{b}", "O5", STRONG, (a, b),
                       symbol=route_a["handler"], file=route_a["file"],
-                      detail={"method": method, "path": path, "framework": route_a["framework"],
+                      detail={"method": method, "path": route_a["path"], "framework": route_a["framework"],
                               "changes": {a: _route_change(ca, route_a), b: _route_change(cb, route_b)}})
 
 
@@ -286,7 +316,8 @@ def contract_uses(changer, user, views, graphs, ts_uses=None, latent=True):
     files = set(views[user].files)
     graph, imports = None, None
     for sym, change in sorted(views[changer].symbols.items()):
-        if change.contract != BREAKING:
+        gone = _gone_from(views[changer], change)            # moved, and not importable where it was
+        if change.contract != BREAKING and not gone:
             continue
         target = change.moved_from or sym                    # where the other session's code finds it
         removed = change.kind == "removed"
@@ -303,9 +334,15 @@ def contract_uses(changer, user, views, graphs, ts_uses=None, latent=True):
                     graph = False
             if graph is False:
                 continue
-            for use, lines, hit in _breaking_uses(change, graph, target):
+            uses = ([(u, lines, []) for u, (lines, _) in sorted(_uses(graph, target).items())] if gone
+                    else _breaking_uses(change, graph, target))
+            for use, lines, hit in uses:
                 by_file.setdefault(_file_of(use), []).append({"symbol": use, "lines": lines})
                 why.setdefault(_file_of(use), set()).update(hit)
+            if removed or gone:                              # from m import name fails as the file loads
+                for path, lines in _importers(graph, target).items():
+                    if path not in by_file:
+                        by_file[path], why[path] = [{"symbol": path, "lines": lines}], set()
         latent_left = MAX_LATENT
         for path, uses in sorted(by_file.items(), key=lambda kv: (kv[0] not in files, kv[0])):
             latent = path not in files
@@ -314,9 +351,11 @@ def contract_uses(changer, user, views, graphs, ts_uses=None, latent=True):
                     continue
                 latent_left -= 1
             rule = "O4" if removed else "O3"
+            reasons = list(change.reasons) if typescript else _reasons(change, why[path])
+            if gone:
+                reasons.append(f"no longer importable from {_file_of(target)}")
             detail = {"symbol": target, "kind": change.kind, "moved_to": sym if change.moved_from else "",
-                      "uses": uses, "latent": latent,
-                      "reasons": list(change.reasons) if typescript else _reasons(change, why[path])}
+                      "uses": uses, "latent": latent, "reasons": reasons}
             if typescript:
                 detail.update(language="typescript", heuristic=True, evidence="import",
                               source="source" if change.heuristic else "compiler")
@@ -398,7 +437,7 @@ def declared_work(a, b, planned):
 
 
 def evaluate(views, graphs, base_graphs, hooked=None, planned=None, routes=None, ts_uses=None,
-             others=frozenset(), apart=None, evidence=None):
+             others=frozenset(), apart=None, evidence=None, composes=None):
     """Every finding among the sessions of one repository.
 
     views: {session id: SessionView}; graphs(sid) and base_graphs(sid) give that session's code
@@ -411,7 +450,8 @@ def evaluate(views, graphs, base_graphs, hooked=None, planned=None, routes=None,
     others: teammates' sessions: never compared with each other, no O6 of their own, never the
     receiver of a latent finding. apart(a, b): a pair not to compare (one's copy holds the
     other's commits). evidence(sid): "commits" or "record"; a record-only changer's O3 and O4
-    are medium."""
+    are medium. composes(a, b, path): whether two sessions' changes to a file merge without a
+    conflict, for O2."""
     out = {}
     ids = sorted(views)
 
@@ -426,7 +466,8 @@ def evaluate(views, graphs, base_graphs, hooked=None, planned=None, routes=None,
             if not shared:
                 by_route = list(same_route(a, b, routes)) if routes is not None else []
                 handlers = {c["handler"] for f in by_route for c in f.detail["changes"].values()}
-                found += [f for f in same_function(a, b, views) if f.symbol not in handlers]   # O5 says it
+                found += [f for f in same_function(a, b, views, composes)
+                          if f.symbol not in handlers]                                    # O5 says it
                 found += by_route
             elif hooked is not None and a in hooked and b in hooked:
                 found += same_folder(a, b, views)

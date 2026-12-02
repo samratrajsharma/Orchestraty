@@ -280,6 +280,7 @@ class LiveMap:
         self.dirty_at_start = {}                       # session id -> {path: (size, mtime)}
         self.pending = set()
         self._base_blobs = {}                          # (commit, path) -> blob id or None
+        self._composes = {}                            # (base, one head, other head) blob ids -> bool
         self._graphs = {}                              # session id -> (view key, CodeGraph)
         self._routes = {}                              # session id -> (view key, RouteView)
         self._ts_uses = {}                             # session id -> (view key, tsimports.Imports)
@@ -470,6 +471,53 @@ class LiveMap:
 
     def _parses(self, top, base, python, at=None):
         return _parses(self.cache, self._base_blobs, top, base, python, at, self.state_root)
+
+    # two sessions' changes to one file
+    def composes(self, a, b, path):
+        """Whether sessions a's and b's changes to `path` merge without a conflict, by git's rule
+        (rules.compose), when both changed it from the same base file; None when that cannot be
+        told (other base files, a side not read). Kept by the three blob ids."""
+        va, vb = self.views.get(a), self.views.get(b)
+        if va is None or vb is None:
+            return None
+        base = self._base_blobs.get((va.base, path))
+        ha, hb = va.head_blobs.get(path), vb.head_blobs.get(path)
+        if not (base and ha and hb) or self._base_blobs.get((vb.base, path)) != base:
+            return None
+        key = (base, ha, hb)
+        if key not in self._composes:
+            texts = [self._base_bytes(va, base), self._head_bytes(va, path, ha), self._head_bytes(vb, path, hb)]
+            if any(t is None for t in texts):
+                return None
+            from orchestraty.rules.compose import compose
+            base_text, mine, theirs = (t.decode("utf-8", "replace") for t in texts)
+            if len(self._composes) > 1000:
+                self._composes.clear()
+            self._composes[key] = compose(base_text, mine, theirs)
+        return self._composes[key]
+
+    def _base_bytes(self, view, blob):
+        try:
+            found = (snapshots.read_blobs(self.state_root, [blob]) if snapshots.is_snapshot(view.base)
+                     else read_blobs(view.source, [blob]))
+        except (gitio.GitError, OSError):
+            return None
+        return found.get(blob)
+
+    def _head_bytes(self, view, path, blob):
+        """The session's copy of a file: from the commit it is read at (a cloud branch) or on disk,
+        as long as it still is the content the view was made from."""
+        if view.git_dir:
+            try:
+                return read_blobs(view.git_dir, [blob]).get(blob)
+            except (gitio.GitError, OSError):
+                return None
+        try:
+            with open(os.path.join(view.worktree, *path.split("/")), "rb") as fh:
+                data = fh.read(MAX_BLOB_BYTES + 1)
+        except OSError:
+            return None
+        return data if blob_id(data) == blob else None
 
     # code graphs
     def graph(self, sid):

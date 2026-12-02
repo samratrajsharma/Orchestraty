@@ -518,3 +518,27 @@ def test_tree_sitter_methods_and_receivers_are_not_plain_calls(tmp_path):
                                          "  User.find(1)\nend\n", encoding="utf-8")
     idx = build_index(str(tmp_path / "r"), Config(data_dir=str(tmp_path / "d"), use_cache=False), register=False)
     assert idx.graph.callees("x.go::run") == [] and idx.graph.callees("u.rb::load") == []
+
+
+def test_a_method_called_on_a_constructed_object_reaches_its_class(build_repo):
+    idx = build_repo({
+        "invoice.py": "class Invoice:\n    def total(self, tax):\n        return tax\n",
+        "report.py": ("from invoice import Invoice\n\n\ndef make():\n    return Invoice\n\n\n"
+                      "def a():\n    return Invoice().total(1)\n\n\n"
+                      "def b():\n    return make()().total(1)\n\n\ndef c():\n    return dict().get(1)\n"),
+    })
+    assert calls(idx, "report.py::a") == {"invoice.py::Invoice": ("constructor", [9]),
+                                          "invoice.py::Invoice.total": ("instance", [9])}
+    assert "invoice.py::Invoice.total" not in calls(idx, "report.py::b")         # a factory's result: not known
+    assert calls(idx, "report.py::c") == {}                                       # a builtin's: outside the repo
+
+
+def test_a_file_that_imports_a_name_binds_it(build_repo):
+    idx = build_repo({
+        "billing.py": "def charge(amount):\n    return amount\n\n\ndef refund(amount):\n    return amount\n",
+        "shop.py": "import os\nfrom billing import charge, refund as give_back\n\n\ndef run():\n    return 1\n",
+    })
+    g = idx.graph
+    binds = {(src, dst): g.edge_info(src, dst, "binds")["lines"] for src, dst in
+             ((s, d) for s in g.nodes for d in g.successors(s, "binds"))}
+    assert binds == {("shop.py", "billing.py::charge"): [2], ("shop.py", "billing.py::refund"): [2]}

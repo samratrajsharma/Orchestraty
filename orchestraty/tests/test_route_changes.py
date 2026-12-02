@@ -26,8 +26,8 @@ def test_a_changed_route_counts_under_its_old_and_its_new_method_and_path():
     head = [route("POST", "/users"), route("GET", "/new", "a.py::new")]
     view = live_routes.compare(base, head)
     assert {k: (c.kind, c.contract) for k, (c, _) in view.touched.items()} == {
-        ("GET", "/users"): ("changed", "breaking"), ("POST", "/users"): ("changed", "breaking"),
-        ("GET", "/gone"): ("removed", "breaking"), ("GET", "/new"): ("added", "compatible")}
+        ("", "GET", "/users"): ("changed", "breaking"), ("", "POST", "/users"): ("changed", "breaking"),
+        ("", "GET", "/gone"): ("removed", "breaking"), ("", "GET", "/new"): ("added", "compatible")}   # (app, method, pattern)
     [change] = [c for c in view.changes if c.kind == "changed"]
     assert change.as_dict()["to"]["method"] == "POST"
 

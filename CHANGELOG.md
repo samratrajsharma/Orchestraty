@@ -7,6 +7,11 @@ Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestr
 ### Fixed
 
 - When the remote could not be reached over ssh (or its path was gone), git's "Could not read from remote repository" was taken for a damaged shadow repository, which was then made afresh: everything fetched (the cloud agents' branches) was thrown away while offline. Only a missing object counts as damage now, and an outage keeps what was fetched.
+- Two sessions that changed the same function on lines apart (or made the same change) no longer get an O2: git merges such changes without a conflict. O1 still says both touched the file.
+- A call that unpacks a literal, as `f(*(1,))`, counts as that many arguments, so a parameter made keyword-only is no longer taken to break it.
+- A route is one app's method and pattern: two separately served apps' `GET /health` never meet, and `/refunds/{rid}` and `/refunds/{ref}` (the same URLs) do. Renaming a capture is no change.
+- A method called on a just-constructed object, as `Invoice(...).total(1)`, now reaches its class, so a change that breaks or removes that method is found for this caller.
+- `from shop.billing import charge` counts as a use of `charge` even when the file never calls it: once `charge` is removed, or moved to a module the old one does not re-export, that import fails as the file loads, and the session changing the file hears it.
 
 ### Added
 

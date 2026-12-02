@@ -18,7 +18,8 @@ def test_stats_match_sample_repo(idx):
     # UNKNOWN receiver (`d = {}; d.get()`) is left unresolved so it can't phantom-link to a
     # lone same-named symbol - the ~half-the-graph phantom bug the QA audit found.
     assert s["edge_types"]["calls"] == 14
-    assert s["edges"] == 42
+    assert s["edge_types"]["binds"] == 9       # from m import name, to a symbol of the repo
+    assert s["edges"] == 51
 
 
 def test_contains_edges(idx):

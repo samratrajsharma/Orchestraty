@@ -1,7 +1,8 @@
 """A session's route changes: the HTTP routes its copy of the code declares (the engine's
 ``routes``: FastAPI, Flask and Django, from the syntax tree) against those of its base commit.
 
-A route is its method and path. Removed, or with its method or path changed (a route removed
+A route is the app serving it, its method and its pattern (its path whatever its captures are
+named: /refunds/{rid} and /refunds/{ref} match the same URLs). Removed, or with its method or path changed (a route removed
 and one added with the same handler), it is a breaking change of the contract; a new route is
 compatible. A changed route counts under both its old and its new method and path, so another
 session that changes either one changes the same route. Each route keeps the engine's
@@ -34,11 +35,11 @@ class RouteChange:
 @dataclass
 class RouteView:
     changes: list = field(default_factory=list)     # [RouteChange]
-    touched: dict = field(default_factory=dict)     # (method, path) -> (RouteChange, the route under that key)
+    touched: dict = field(default_factory=dict)     # (app, method, pattern) -> (RouteChange, the route under it)
 
 
 def key(route):
-    return (route["method"], route["path"])
+    return engine_routes.key(route)
 
 
 def compare(base, head):
