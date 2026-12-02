@@ -21,6 +21,7 @@ import os
 import posixpath
 import queue
 import re
+import subprocess
 import threading
 import time
 from collections import OrderedDict
@@ -94,7 +95,10 @@ def importers(source, sha, wanted, blob_of, limit):
     args = ["grep", "-l", "-z", "-I", "-w", "-F", "--no-color"]
     for word in sorted({name for name, _ in pairs}):
         args += ["-e", word]
-    rc, out, _ = _git_bytes(args + [sha, "--"] + list(CODE_GLOBS), source, timeout=120)
+    try:
+        rc, out, _ = _git_bytes(args + [sha, "--"] + list(CODE_GLOBS), source, timeout=120)
+    except (subprocess.TimeoutExpired, OSError):       # only an order: without it, the rest decides
+        return set()
     if rc not in (0, 1):                                  # 1: no file names them
         return set()
     found = [entry.decode("utf-8", "replace").split(":", 1)[-1] for entry in out.split(b"\0") if entry]

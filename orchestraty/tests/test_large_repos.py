@@ -59,6 +59,18 @@ def test_choose_takes_the_changed_files_their_importers_and_their_folders_first(
     assert [p for p, _ in chosen] == ["aa/f1.py", "aa/f2.py", "aa/f3.py", "aa/f4.py"]
 
 
+def test_a_search_for_importers_that_times_out_only_loses_the_importers(big, git, monkeypatch):
+    import subprocess
+
+    def stalled(*args, **kwargs):
+        raise subprocess.TimeoutExpired("git grep", 120)
+    monkeypatch.setattr(index, "_git_bytes", stalled)
+    sha = git(big, "rev-parse", "HEAD")
+    code, docs, _ = commit_files(str(big), sha, max_files=10 ** 9)
+    chosen, _ = index.choose(str(big), sha, code, docs, {"zz/billing.py"}, 4)
+    assert [p for p, _ in chosen] == ["aa/f1.py", "zz/__init__.py", "zz/billing.py", "zz/tax.py"]
+
+
 def test_a_bare_repository_is_scoped_the_same_way(big, git, tmp_path):
     """Cloud agents' branches are read from a bare shadow repository: the same choice applies."""
     bare = tmp_path / "shadow.git"
