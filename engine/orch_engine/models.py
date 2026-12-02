@@ -5,7 +5,7 @@ from typing import Optional
 # The version of what the engine computes: parsed files, fingerprints and edges. It is part of
 # every cache key and cache file name, so an entry written by another version is never
 # served. Bump it whenever parse output, fingerprints or edges change.
-ENGINE_SCHEMA = 5
+ENGINE_SCHEMA = 6
 
 
 @dataclass
@@ -46,6 +46,7 @@ class ParsedFile:
     has_main: bool = False                            # real `if __name__ == '__main__':` guard
     module_hash: str = ""                             # hash of the code outside any definition
     bindings: dict = field(default_factory=dict)      # module-level import bindings: name -> binding
+    binding_lines: dict = field(default_factory=dict)  # name -> the line of the import that binds it
     star_imports: list[str] = field(default_factory=list)   # Python: modules imported with *
     assigned: list[str] = field(default_factory=list)  # Python: other names assigned at module level
     reexports: dict = field(default_factory=dict)     # JS/TS: export { a } from ... -> binding

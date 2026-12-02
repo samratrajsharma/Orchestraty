@@ -369,7 +369,8 @@ class Coordinator:
             hooked = {sid for sid in ids if self.sessions[sid]["agent"] not in NO_NOTES}
             found = overlap.evaluate(views, self.livemap.graph, self.livemap.base_graph, hooked=hooked,
                                      planned=self._planned(repo_id, ids, self.now_ns()), routes=self.livemap.routes,
-                                     ts_uses=self.livemap.ts_uses, others=team_ids, apart=apart, evidence=evidence)
+                                     ts_uses=self.livemap.ts_uses, others=team_ids, apart=apart, evidence=evidence,
+                                     composes=self.livemap.composes)
             now = self.now_ns()
             with self.record.transaction():
                 # Resolve first: a note withdrawn here must not count as already told when a

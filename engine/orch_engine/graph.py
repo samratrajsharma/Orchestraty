@@ -694,6 +694,19 @@ def build_graph(parsed_files):
                 seen_imp.add(dst)
                 g.add_edge(pf.file, dst, "imports")
 
+    for pf in parsed_files:                      # from m import name: the file binds that symbol
+        if pf.language != "python":
+            continue
+        for name, b in sorted(pf.bindings.items()):
+            if b == AMBIGUOUS or b[0] != "from":
+                continue
+            t = r.py_binding(b, importer=pf.file)
+            if t is None or t[0] != "symbols":
+                continue
+            line = pf.binding_lines.get(name)
+            for sym in t[1]:
+                g.add_edge(pf.file, sym, "binds", evidence="import", lines=(line,) if line else ())
+
     if any(pf.language in JS_LANGS for pf in parsed_files):
         g.not_analysed.append({"path": "", "reason": JS_TEXT_NOTE})
     g.not_analysed.extend(_namespace_notes(r))

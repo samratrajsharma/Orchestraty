@@ -325,3 +325,31 @@ def test_api_map_lists_the_routes_with_their_prefixes(build_repo):
     assert by_path["/api/v1/users/{uid}"]["method"] == "GET"
     assert by_path["/api/v1/users/{uid}"]["file"] == "app/routers/users.py"
     assert {by_path["/api/v1/users/{uid}"][k] for k in ("confidence", "framework")} == {"exact", "fastapi"}
+
+
+def test_each_route_names_the_app_it_is_served_by_and_its_pattern(build_repo):
+    found = {(r["method"], r["path"]): (r["app"], r["pattern"]) for r in routes.for_index(build_repo(FASTAPI))}
+    assert found[("GET", "/health")] == ("app/main.py::app", "/health")
+    assert found[("GET", "/api/v1/users/{uid}")] == ("app/main.py::app", "/api/v1/users/{}")
+    assert found[("WEBSOCKET", "/legacy/feed")] == ("app/main.py::app", "/legacy/feed")       # a mounted app: the outer one
+    flask = {(r["method"], r["path"]): (r["app"], r["pattern"]) for r in routes.for_index(build_repo(FLASK))}
+    assert flask[("GET", "/api/v2/things/<int:tid>")][1] == "/api/v2/things/<int:>"
+
+
+def test_two_apps_serve_their_own_routes(build_repo):
+    idx = build_repo({"ops/__init__.py": "", "ops/a.py": "from fastapi import FastAPI\napp = FastAPI()\n\n"
+                      "@app.get('/health')\ndef a():\n    return 1\n",
+                      "ops/b.py": "from fastapi import FastAPI\nadmin = FastAPI()\n\n"
+                      "@admin.get('/health')\ndef b():\n    return 2\n"})
+    assert sorted(r["app"] for r in routes.for_index(idx)) == ["ops/a.py::app", "ops/b.py::admin"]
+
+
+def test_capture_names_and_apps_in_the_diff():
+    def r(path, handler, app="a.py::app"):
+        return {"method": "GET", "path": path, "pattern": routes.pattern(path), "app": app, "handler": handler,
+                "file": "a.py", "line": 1, "framework": "fastapi", "confidence": "exact", "unresolved": []}
+    assert routes.diff([r("/refunds/{rid}", "a.py::get")], [r("/refunds/{ref}", "a.py::get")]) == \
+        {"added": [], "removed": [], "changed": []}                   # the same URLs: no change
+    d = routes.diff([r("/health", "a.py::up")], [r("/health", "a.py::up", app="b.py::admin")])
+    assert [(c["from"]["app"], c["to"]["app"]) for c in d["changed"]] == [("a.py::app", "b.py::admin")]
+    assert routes.pattern("/x/{a:path}/<int:b>/<c>/(?P<d>[0-9]+)") == "/x/{:path}/<int:>/<>/(?P<>[0-9]+)"

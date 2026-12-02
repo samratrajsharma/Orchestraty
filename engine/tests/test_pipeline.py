@@ -16,7 +16,7 @@ def test_stats(idx):
     assert s["parse_errors"] == 0
     assert s["symbols"] == 15
     assert s["graph_nodes"] == 22
-    assert s["graph_edges"] == 42
+    assert s["graph_edges"] == 51
 
 
 def test_build_index_is_deterministic(sample_repo_path, engine_config):
