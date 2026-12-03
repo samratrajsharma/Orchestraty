@@ -175,8 +175,8 @@ def test_a_repository_over_the_file_cap_says_what_is_not_analysed(repo, monkeypa
                         commit_files(path, sha, max_bytes=max_bytes, max_files=1))
     check = doctor.index_check(str(repo))
     assert check.kind == "note" and ": 1 files in " in check.text
-    assert "reads at most 1 files of a commit, and this one has more: files after a.py in path order are not " \
-           "analysed" in check.text
+    assert "reads at most 1 files of a commit, and this one has more: Orchestraty reads first the files sessions " \
+           "change" in check.text
 
 
 def test_hooks_of_another_state_folder_are_a_problem(state_root, tmp_path):

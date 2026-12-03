@@ -548,12 +548,12 @@ def index_check(cwd, say=None):
         seconds = time.monotonic() - started
     line = f"first index of {info['top']}: {len(idx.parsed_files)} files in {seconds:.1f} s"
     capped = next((e["reason"] for e in idx.not_analysed if e.get("reason", "").startswith("file cap")), "")
-    if capped:                                # the engine stops at a number of files, in path order
+    if capped:                                # the engine stops at a number of files (livemap.index.choose)
         cap = re.search(r"\((\d+)\)", capped)
-        last = max((pf.file for pf in idx.parsed_files), default="")
         return note(f"{line}. The engine reads at most {cap.group(1) if cap else 'so many'} files of a commit, and "
-                    f"this one has more: files after {last} in path order are not analysed, so changes and uses "
-                    "there give no notes")
+                    "this one has more: Orchestraty reads first the files sessions change, the files that import "
+                    "them and their folders, then the rest in path order, so a use far from what sessions change "
+                    "can go without a note")
     return ok(line)
 
 
