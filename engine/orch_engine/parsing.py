@@ -424,6 +424,35 @@ _CHILD_FIELDS = {}               # node class -> the fields that can hold child 
 _BRANCHES = frozenset((ast.If, ast.For, ast.AsyncFor, ast.While, ast.ExceptHandler, ast.IfExp, ast.Assert))
 _SCOPES = frozenset((ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda))
 _IMPORTS = frozenset((ast.Import, ast.ImportFrom))
+_NUMBER_ONLY = (ast.Sub, ast.Div, ast.FloorDiv, ast.Pow)    # with a number, only a number works
+
+
+def _literal_family(node):
+    """"number", "text" or "bytes" for a literal of that kind (-1 too), else "". A bool is no number here."""
+    if node.__class__ is ast.UnaryOp and node.op.__class__ in (ast.USub, ast.UAdd):
+        node = node.operand
+    if node.__class__ is not ast.Constant or isinstance(node.value, bool):
+        return ""
+    v = node.value
+    return "number" if isinstance(v, (int, float, complex)) else "text" if isinstance(v, str) else         "bytes" if isinstance(v, bytes) else ""
+
+
+def _note_operand(node, operands):
+    """For a call whose result meets a literal in arithmetic that works only for the literal's kind
+    (`f() + 1`, `"a" + f()`, `f() - 2`, `-f()`), note that kind: {id(call node): family}. `*` and `%`
+    are left out, since a string takes them too."""
+    if node.__class__ is ast.UnaryOp:
+        if node.op.__class__ in (ast.USub, ast.UAdd) and node.operand.__class__ is ast.Call:
+            operands[id(node.operand)] = "number"
+        return
+    op = node.op.__class__
+    if op is not ast.Add and op not in _NUMBER_ONLY:
+        return
+    for call, other in ((node.left, node.right), (node.right, node.left)):
+        if call.__class__ is ast.Call:
+            family = _literal_family(other)
+            if family and (op is ast.Add or family == "number"):
+                operands[id(call)] = family
 
 
 def _scan_function(node, pkg):
@@ -435,7 +464,7 @@ def _scan_function(node, pkg):
     root = _Scope()
     for p in _params(node.args):
         root.store(p)
-    calls, c = [], 1
+    calls, c, operands = [], 1, {}
     stack = [(n, root) for n in node.body]
     while stack:
         n, sc = stack.pop()
@@ -444,6 +473,8 @@ def _scan_function(node, pkg):
             if n.ctx.__class__ is not ast.Load:
                 sc.store(n.id)
             continue                                  # no child nodes besides its context
+        if cls is ast.BinOp or cls is ast.UnaryOp:
+            _note_operand(n, operands)
         if cls is ast.Call:
             calls.append((n, sc))
         elif cls in _BRANCHES:
@@ -491,7 +522,7 @@ def _scan_function(node, pkg):
             elif isinstance(v, ast.AST):
                 stack.append((v, sc))
     calls.sort(key=lambda pair: (pair[0].lineno, pair[0].col_offset))
-    return calls, c, root
+    return calls, c, root, operands
 
 
 def _lookup(name, sc):
@@ -616,7 +647,7 @@ def _calls_and_complexity(node, pkg=(), mscope=None, module_types=None, self_nam
     if mscope is None:
         mscope = {"bindings": {}, "stars": [], "defs": set(), "assigned": set(), "stores": {}}
     module_types = module_types or {}
-    call_nodes, c, root = _scan_function(node, list(pkg))
+    call_nodes, c, root, operands = _scan_function(node, list(pkg))
     # receiver types: a parameter annotation (x: Cls) when nothing rebinds x, else plain
     # assignments that all hold one class or None
     local_types = {p: t for p, t in _param_types(node).items() if root.stores.get(p) == 1}
@@ -629,7 +660,7 @@ def _calls_and_complexity(node, pkg=(), mscope=None, module_types=None, self_nam
             calls.append(nm)
         cs = _site(n.func, n.lineno, sc, root, self_name, mscope, local_types, module_types)
         if cs:
-            cs = cs + (arg_shape(n),)
+            cs = cs + (arg_shape(n) + (operands.get(id(n), ""),),)     # + what its result meets
         if cs and cs not in seen_sites:
             seen_sites.add(cs)
             sites.append(cs)

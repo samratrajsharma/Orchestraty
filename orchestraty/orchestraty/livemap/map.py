@@ -31,6 +31,7 @@ a shadow repository's objects, base commit to the branch's tip, through the same
 analysis (``branch_view``), and only when the tip or the base moved. The live map keeps these
 branches in ``branches`` (``cloud`` is the older name for it).
 """
+import ast
 import logging
 import os
 from collections import defaultdict
@@ -124,6 +125,41 @@ def _fingerprint(parsed):
     return {"files": files, "modules": modules, "symbols": symbols, "imports": [], "calls": []}
 
 
+def _alias_target(text, name):
+    """The name in a module-level `name = other` of this Python source (the last one), or ""."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return ""
+    target = ""
+    for stmt in tree.body:
+        if (stmt.__class__ is ast.Assign and len(stmt.targets) == 1 and stmt.targets[0].__class__ is ast.Name
+                and stmt.targets[0].id == name):
+            target = stmt.value.id if stmt.value.__class__ is ast.Name else ""
+    return target
+
+
+def _kept_as(sym, old, head, hs):
+    """For a top-level Python function or class gone from its module whose name the module still
+    binds: by `name = other`, other a function or class of the module (a rename that keeps the old
+    name), the change from the old one to other; by anything else (an import, another value), a
+    change to review. None when the name is bound no more: then it is removed."""
+    path, _, name = sym.partition("::")
+    pf = head.get(path)
+    if "." in name or pf is None or pf.language != "python" or (name not in pf.assigned
+                                                                  and name not in pf.bindings):
+        return None
+    target = _alias_target(pf.text, name)
+    new = hs.get(f"{path}::{target}") if target else None
+    if new is None:
+        return SymbolChange(sym, "modified", "", REVIEW, ["bound another way in its module"], old["file"],
+                            old["lines"])
+    verdict, reasons, breaks = classify(new["kind"], old.get("signature"), new.get("signature"), old["kind"])
+    return SymbolChange(sym, "modified", "signature" if reasons else "", verdict,
+                        [f"renamed to {target}, kept under its old name"] + reasons, new["file"], new["lines"],
+                        breaks=breaks)
+
+
 def analyse(base, head):
     """{symbol id: SymbolChange} between the base and head parses of the changed files
     ({path: ParsedFile or None})."""
@@ -135,8 +171,9 @@ def analyse(base, head):
     for k in d["symbols_added"]:
         out[k] = SymbolChange(k, "added", "", COMPATIBLE, [], hs[k]["file"], hs[k]["lines"])
     for k in d["symbols_removed"]:
-        out[k] = SymbolChange(k, "removed", "", BREAKING, ["removed"], bs[k]["file"], bs[k]["lines"],
-                              breaks={"removed": [ANY]})
+        kept = _kept_as(k, bs[k], head, hs)
+        out[k] = kept or SymbolChange(k, "removed", "", BREAKING, ["removed"], bs[k]["file"], bs[k]["lines"],
+                                      breaks={"removed": [ANY]})
     for m in d["symbols_moved"]:
         old, new = bs[m["from"]], hs[m["to"]]
         verdict, reasons, breaks = REVIEW, ["moved from " + old["file"]], {}

@@ -88,3 +88,15 @@ def test_a_method_called_through_its_class_counts_the_arguments_after_the_receiv
         {"positional": 0, "star": True, "keywords": [], "double_star": False, "on_class": True}, one]
     assert g.edge_info("m.py::use", "m.py::C.k")["args"] == [one]
     assert g.edge_info("m.py::use", "m.py::C.s")["args"] == [one]
+
+
+@pytest.mark.parametrize("expression,kind", [
+    ("f(1) + 1", "number"), ("2 - f(1)", "number"), ("-f(1)", "number"), ("f(1) + -1.5", "number"),
+    ("f(1) ** 2", "number"), ("'a' + f(1)", "text"), ("f(1) + b'x'", "bytes"),
+    ("f(1) * 3", ""), ("f(1) % 2", ""),            # a string takes * and % too
+    ("f(1) + x", ""), ("f(1) + True", ""), ("'a' - f(1)", ""), ("f(1)", ""),
+])
+def test_a_call_whose_result_meets_a_literal_says_what_kind(expression, kind):
+    g = graph_of({"a.py": f"def f(a):\n    return a\n\n\ndef g(x):\n    return {expression}\n"})
+    [shape] = g.edge_info("a.py::g", "a.py::f")["args"]
+    assert shape.get("operand", "") == kind

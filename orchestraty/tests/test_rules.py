@@ -309,7 +309,7 @@ def test_a_call_that_unpacks_its_arguments_still_counts():
 def test_a_finding_names_the_reasons_its_uses_run_into():
     base = {"a.py": "def charge(amount, currency, *rest) -> int:\n    return amount\n",
             "b.py": "from a import charge\n\n\ndef pay():\n    return charge(1, currency='EUR')\n"}
-    both = changed(base["a.py"], "def charge(amount, cur) -> str:\n    return amount\n")
+    both = changed(base["a.py"], "def charge(amount, cur) -> list:\n    return amount\n")
     assert both.reasons == ["parameter currency renamed to cur", "*args removed", "return type changed"]
     [o6] = run({"A": view("A", ["a.py"], [both])}, base=graph_of(base))
     assert o6.detail["reasons"] == ["parameter currency renamed to cur", "return type changed"]
@@ -372,3 +372,61 @@ def test_in_one_folder_o1_stays_and_the_function_rules_are_off():
     found = evaluate(views, lambda sid: graphs.get(sid), lambda sid: graph_of(BASE), hooked={"A", "B", "C"})
     assert "O3|a.py::charge|A|C|c.py" in {f.key for f in found}
     assert not [f for f in found if f.rule in ("O2", "O3", "O4") and set(f.sessions) == {"A", "B"}]
+
+
+PRICE = "def subtotal(cents) -> int:\n    return cents\n"
+RECEIPT = ("from a import subtotal\n\n\ndef add_one():\n    return subtotal(9) + 1\n\n\n"
+           "def show():\n    return str(subtotal(9))\n")
+
+
+def test_a_return_made_a_string_breaks_the_calls_that_do_arithmetic_with_it():
+    to_str = changed(PRICE, "def subtotal(cents) -> str:\n    return str(cents)\n")
+    assert (to_str.contract, to_str.reasons) == ("breaking", ["return type changed from int to str"])
+    copy = {"a.py": PRICE, "b.py": RECEIPT}
+    findings = run({"A": view("A", ["a.py"], [to_str]), "B": view("B", ["b.py"])},
+                   graphs={"B": graph_of(copy)}, base=graph_of(copy))
+    [o3] = by_rule(findings, "O3")
+    assert o3.detail["uses"] == [{"symbol": "b.py::add_one", "lines": [5]}]       # not show(): str() takes any
+    assert o3.detail["reasons"] == ["return type changed from int to str"]
+    # a widened or dropped annotation is only for review: no call is said to break
+    for after in ("def subtotal(cents) -> int | float:\n    return cents\n", "def subtotal(cents):\n    return cents\n"):
+        c = changed(PRICE, after)
+        assert c.contract == "review"
+        assert by_rule(run({"A": view("A", ["a.py"], [c]), "B": view("B", ["b.py"])},
+                           graphs={"B": graph_of(copy)}, base=graph_of(copy)), "O3") == []
+
+
+CHARGE = "def charge(amount, currency):\n    return amount\n"
+CALLER = "from a import charge\n\n\ndef pay():\n    return charge(1, 'EUR')\n"
+
+
+def charge_of(before, after):
+    """What an edit of a.py did to charge (the edit also adds the function it was renamed to)."""
+    return analyse({"a.py": parse_python("a.py", before)}, {"a.py": parse_python("a.py", after)})["a.py::charge"]
+
+
+def test_a_rename_that_keeps_the_old_name_breaks_nothing_the_new_function_still_takes():
+    kept = charge_of(CHARGE, "def collect(amount, currency):\n    return amount\n\n\ncharge = collect\n")
+    assert (kept.symbol, kept.kind, kept.contract) == ("a.py::charge", "modified", "none")
+    assert kept.reasons == ["renamed to collect, kept under its old name"]
+    copy = {"a.py": CHARGE, "b.py": CALLER}
+    findings = run({"A": view("A", ["a.py"], [kept]), "B": view("B", ["b.py"])},
+                   graphs={"B": graph_of(copy)}, base=graph_of(copy))
+    assert [f for f in findings if f.rule in ("O3", "O4", "O6")] == []
+    # kept under the old name, with a parameter gone: the calls that pass it break
+    narrowed = charge_of(CHARGE, "def collect(amount):\n    return amount\n\n\ncharge = collect\n")
+    assert narrowed.contract == "breaking" and "parameter currency removed" in narrowed.reasons
+    findings = run({"A": view("A", ["a.py"], [narrowed]), "B": view("B", ["b.py"])},
+                   graphs={"B": graph_of(copy)}, base=graph_of(copy))
+    assert [(f.rule, f.file) for f in findings if f.rule in ("O3", "O4")] == [("O3", "b.py")]
+    # bound another way (an import of something else): only for review
+    other = charge_of(CHARGE, "from b import charge\n")
+    assert (other.kind, other.contract) == ("modified", "review")
+
+
+def test_one_session_moving_a_function_and_the_other_editing_it_where_it_was_is_o2():
+    moved = change("b.py::charge", kind="moved", contract="review", reasons=("moved from a.py",),
+                   moved_from="a.py::charge")
+    edited = change("a.py::charge", contract="none", reasons=())
+    [o2] = by_rule(run({"A": view("A", ["a.py", "b.py"], [moved]), "B": view("B", ["a.py"], [edited])}), "O2")
+    assert (o2.symbol, o2.file, o2.detail["kinds"]) == ("a.py::charge", "a.py", {"A": "moved", "B": "modified"})
