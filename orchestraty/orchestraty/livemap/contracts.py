@@ -68,9 +68,9 @@ REASON_TEMPLATES = (
     "positional parameters reordered", "parameter {id} placed before existing ones",
     "new required parameter {id}", "new optional parameter {id}",
     "*args removed", "*args added", "**kwargs removed", "**kwargs added",
-    "return type changed", "decorators changed", "type parameters changed",
+    "return type changed", "return type changed from {id} to {id}", "decorators changed", "type parameters changed",
     "base class removed", "base classes changed",
-    "removed", "moved from {path}",
+    "removed", "moved from {path}", "renamed to {id}, kept under its old name", "bound another way in its module",
 )
 _PLACES = {"{id}": "[A-Za-z_][A-Za-z0-9_]{0,63}", "{path}": "(?P<path>.+)"}
 

@@ -58,7 +58,9 @@ def _every_classify_reason():
 
 
 def test_every_reason_classify_emits_matches_a_form():
-    reasons = _every_classify_reason() + ["removed", "moved from pkg/old.py"]       # the live map's own two
+    reasons = _every_classify_reason() + ["removed", "moved from pkg/old.py", "renamed to collect, kept under "
+                                          "its old name", "bound another way in its module"]    # the live map's own
+    assert "return type changed from int to str" in reasons
     assert len(set(reasons)) > 20
     for reason in reasons:
         assert grammar.reason(reason), reason
@@ -75,8 +77,10 @@ def test_forged_reasons_fail():
 
 
 def test_valid_breaks_shapes():
-    reasons = ["parameter a removed", "now a staticmethod", "parameter b is now required", "**kwargs removed"]
+    reasons = ["parameter a removed", "now a staticmethod", "parameter b is now required", "**kwargs removed",
+               "return type changed from int to str"]
     good = {"parameter a removed": [["name", "a"], ["positional", 2]], "now a staticmethod": [["on_class"]],
+            "return type changed from int to str": [["operand", "number"]],
             "parameter b is now required": [["missing", "b", None], ["missing", "b", 1]],
             "**kwargs removed": [["keywords", ["a", "b"]], ["any"]]}
     assert grammar.breaks(good, reasons)
@@ -94,6 +98,8 @@ def test_valid_breaks_shapes():
                 {"parameter a removed": [["regex", ".*"]]},
                 {"parameter a removed": ["any"]},
                 {"parameter a removed": [["on_class", "x"]]},
+                {"parameter a removed": [["operand", "list"]]},
+                {"parameter a removed": [["operand"]]},
                 [["any"]], None, {"parameter a removed": [["any"]] * 33}):
         assert not grammar.breaks(bad, reasons), bad
 

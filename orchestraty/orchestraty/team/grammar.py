@@ -173,9 +173,11 @@ def _reason_match(value):
 
 def _condition(c):
     if not isinstance(c, list) or not c or c[0] not in ("any", "name", "positional", "missing", "keywords",
-                                                         "on_class"):
+                                                         "on_class", "operand"):
         return False
     what, rest = c[0], c[1:]
+    if what == "operand":
+        return len(rest) == 1 and rest[0] in ("number", "text", "bytes")
     if what in ("any", "on_class"):
         return not rest
     if what == "name":
