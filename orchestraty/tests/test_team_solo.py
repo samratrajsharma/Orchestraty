@@ -17,6 +17,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from orch_engine.models import ENGINE_SCHEMA
 
 from helpers import spool_event, tree
 from orchestraty import config, remote, status
@@ -109,7 +110,7 @@ def test_solo_state_folder_files_unchanged(solo):
     files = sorted(SLOT.sub(r"<slot>\1", f) for f in play(state, tmp_path, steps=50))
     assert files == [
         "config.json", "engine", "engine/cache", "engine/cache/.hmac_key",
-        "engine/cache/commit-7542b35e74b03b7a5e6e789123ba90648497affb-2000000-v5.pkl",
+        f"engine/cache/commit-7542b35e74b03b7a5e6e789123ba90648497affb-2000000-v{ENGINE_SCHEMA}.pkl",
         "notes", "notes/A", "notes/A/next.json", "notes/A/stop.json", "notes/B", "notes/B/edit",
         "notes/B/edit/<slot>.json", "notes/B/edit/<slot>.json", "notes/B/next.json",
         "push", "push/<slot>.txt",
