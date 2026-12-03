@@ -255,11 +255,17 @@ def same_folder(a, b, views):
     yield Finding(f"W1|{folder}|{a}|{b}", "W1", MEDIUM, (a, b), symbol="", file="", detail={"worktree": folder})
 
 
+def _by_origin(symbols):
+    """{the symbol as the base commit has it: its change}: a moved function under the name it had,
+    so that one session's edit of it where it was meets the other's move."""
+    return {c.moved_from or k: c for k, c in symbols.items()}
+
+
 def same_function(a, b, views, composes=None):
-    """O2. Not when both changed the function's file from the same base on lines git merges without
-    a conflict (`composes(a, b, path)`, None when not known): the changes compose, and O1 says both
-    touched the file."""
-    sa, sb = views[a].symbols, views[b].symbols
+    """O2, about the function as the base commit has it (one session may have moved it). Not when both
+    changed the function's file from the same base on lines git merges without a conflict
+    (`composes(a, b, path)`, None when not known): the changes compose, and O1 says both touched the file."""
+    sa, sb = _by_origin(views[a].symbols), _by_origin(views[b].symbols)
     for sym in sorted(set(sa) & set(sb)):
         if sa[sym].kind in CHANGED_KINDS and sb[sym].kind in CHANGED_KINDS:
             if composes is not None and composes(a, b, _file_of(sym)) is True:

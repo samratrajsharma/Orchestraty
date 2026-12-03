@@ -85,8 +85,7 @@ class CodeGraph:
             return {}
         out = {"evidence": info[0], "lines": list(info[1])}
         if len(info) > 2 and info[2]:
-            out["args"] = [{"positional": p, "star": s, "keywords": list(k), "double_star": d, "on_class": c}
-                           for p, s, k, d, c in info[2]]
+            out["args"] = [_shape_dict(t) for t in info[2]]
         return out
 
     def successors(self, nid, etype=None):
@@ -622,10 +621,19 @@ def _passes_receiver(target, on_class):
             and not {"classmethod", "staticmethod"} & set(target.decorators))
 
 
+def _shape_dict(t):
+    """One call's (positional, star, keywords, double_star[, operand], on_class) as edge_info gives it;
+    "operand" ("number", "text" or "bytes": the kind of literal its result meets) only when known."""
+    out = {"positional": t[0], "star": t[1], "keywords": list(t[2]), "double_star": t[3], "on_class": t[-1]}
+    if len(t) > 5 and t[4]:
+        out["operand"] = t[4]
+    return out
+
+
 def _after_receiver(shape):
     """The argument shape of Cls.m(obj, ...) without obj, as obj.m(...) counts it."""
-    positional, star, keywords, double_star = shape
-    return (positional - 1, star, keywords, double_star) if positional else shape
+    positional, *rest = shape
+    return (positional - 1, *rest) if positional else shape
 
 
 def build_graph(parsed_files):
