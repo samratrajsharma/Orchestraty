@@ -8,8 +8,10 @@ whether callers can break:
   callers must pass, a default removed, a parameter that can no longer be passed by position
   or by name, ``*args`` or ``**kwargs`` removed, a function made async or no longer async, a
   plain method made a staticmethod or a classmethod or back (it breaks only the calls made on
-  the class), a method made a function or back; for a class, a base class removed;
-* review: a return or parameter annotation changed, a default value changed, decorators
+  the class), a method made a function or back, a return annotation changed from one kind of
+  builtin value to another (``int`` to ``str``: it breaks only the calls whose result meets a
+  number in arithmetic); for a class, a base class removed;
+* review: any other change of a return or parameter annotation, a default value changed, decorators
   changed; for a class, its decorators, its other bases or a metaclass changed;
 * compatible: an optional parameter added, ``*args`` or ``**kwargs`` added, a parameter
   opened up (positional-only to positional-or-keyword, keyword-only to positional at the end),
@@ -26,7 +28,9 @@ its arguments (the engine records that for every Python call):
   (``i`` is None for a keyword-only parameter);
 * ``["keywords", names]``: a call that passes a keyword not in ``names``;
 * ``["on_class"]``: a call made on the class (``Cls.m(...)``, or ``cls.m(...)`` in a
-  classmethod), not on an instance.
+  classmethod), not on an instance;
+* ``["operand", kind]``: a call whose result meets a literal of that kind ("number", "text" or
+  "bytes") in arithmetic only that kind takes (``f() + 1``, ``"a" + f()``).
 
 Positions count the arguments a call writes, so for a method they start after ``self`` or
 ``cls``. So a parameter renamed in place breaks only the calls that pass it by name, and a
@@ -87,6 +91,11 @@ def _after_receiver(params, binding):
     if binding in ("instance", "class") and params and params[0]["kind"] in POSITIONAL:
         return params[1:]
     return params
+
+
+# A return annotation naming one builtin type, by the kind of literal its value can meet in
+# arithmetic: a change from one kind to another breaks a call whose result meets the old kind.
+_FAMILY = {"int": "number", "float": "number", "complex": "number", "str": "text", "bytes": "bytes"}
 
 
 def classify_function(old, new, kind="function", old_kind=None):
@@ -193,7 +202,11 @@ def classify_function(old, new, kind="function", old_kind=None):
     if bool(old.get("is_async")) != bool(new.get("is_async")):
         say(BREAKING, "now async" if new.get("is_async") else "no longer async", ANY)
     if old.get("returns") != new.get("returns"):
-        say(REVIEW, "return type changed")
+        was, now = _FAMILY.get(old.get("returns") or ""), _FAMILY.get(new.get("returns") or "")
+        if was and now and was != now:      # int to str: a caller doing arithmetic with its result breaks
+            say(BREAKING, f"return type changed from {old['returns']} to {new['returns']}", ["operand", was])
+        else:
+            say(REVIEW, "return type changed")
     if old.get("decorators", []) != new.get("decorators", []):
         say(REVIEW, "decorators changed")
     if old.get("type_params") != new.get("type_params"):
@@ -265,6 +278,8 @@ def call_breaks(shape, condition):
         return double_star or bool(keywords - set(condition[1]))
     if what == "on_class":
         return bool(shape.get("on_class", True))  # a shape that does not say counts as on the class
+    if what == "operand":
+        return shape.get("operand") == condition[1]   # its result meets a literal of that kind
     return True                                   # "any", or a condition this version does not know
 
 

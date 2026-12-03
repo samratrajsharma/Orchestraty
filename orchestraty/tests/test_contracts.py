@@ -52,7 +52,11 @@ CASES = [
     ("def f(a): pass", "def f(a, *args, **kw): pass", COMPATIBLE, "*args added"),
     ("def f(a, /): pass", "def f(b, /): pass", COMPATIBLE, "parameter a renamed to b"),        # positional only
     ("def f(a, b, /): pass", "def f(a, b): pass", NONE, None),                            # opened up
-    ("def f(a) -> int: pass", "def f(a) -> str: pass", REVIEW, "return type changed"),
+    ("def f(a) -> int: pass", "def f(a) -> list: pass", REVIEW, "return type changed"),
+    ("def f(a) -> int: pass", "def f(a) -> int | float: pass", REVIEW, "return type changed"),
+    ("def f(a) -> int: pass", "def f(a) -> float: pass", REVIEW, "return type changed"),       # still a number
+    ("def f(a) -> int: pass", "def f(a): pass", REVIEW, "return type changed"),
+    ("def f(a) -> int: pass", "def f(a) -> str: pass", BREAKING, "return type changed from int to str"),
     ("def f(a: int): pass", "def f(a: str): pass", REVIEW, "type of a changed"),
     ("def f(a=1): pass", "def f(a=2): pass", REVIEW, "default of a changed"),
     ("def f(a): pass", "@cache\ndef f(a): pass", REVIEW, "decorators changed"),
@@ -79,7 +83,7 @@ def test_classify(before, after, expected, reason):
 
 
 def test_a_breaking_change_outranks_the_rest():
-    got, reasons, _ = verdict("def f(a: int, b=1) -> int: pass", "def f(a: str, c=2) -> str: pass")
+    got, reasons, _ = verdict("def f(a: int, b=1) -> int: pass", "def f(a: str, c=2) -> list: pass")
     assert got == BREAKING
     assert {"parameter b renamed to c", "default of c changed", "type of a changed", "return type changed"} <= set(reasons)
 
