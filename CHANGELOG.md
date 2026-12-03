@@ -12,6 +12,7 @@ Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestr
 - A route is one app's method and pattern: two separately served apps' `GET /health` never meet, and `/refunds/{rid}` and `/refunds/{ref}` (the same URLs) do. Renaming a capture is no change.
 - A method called on a just-constructed object, as `Invoice(...).total(1)`, now reaches its class, so a change that breaks or removes that method is found for this caller.
 - `from shop.billing import charge` counts as a use of `charge` even when the file never calls it: once `charge` is removed, or moved to a module the old one does not re-export, that import fails as the file loads, and the session changing the file hears it.
+- In a repository with more than 20,000 code files, the engine read the first 20,000 in path order, so sessions working past them got no notes about callers there. It now reads first the files sessions change and the `__init__.py` of their packages, then the files that import a changed module (found with one `git grep` for the modules' names), then the changed files' folders and areas, then the rest in path order. When sessions move to other files, the index is built again in the background, at most once a minute, keeping the files it already parsed. On a 200,000-file repository this takes about 25 seconds cold and 11 seconds after a move; `orch doctor` says when a repository is over the limit.
 
 ### Added
 
