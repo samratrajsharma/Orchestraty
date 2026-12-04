@@ -112,7 +112,11 @@ def _sync(state, shadow, common_dir, name, force, problem, note, ok):
         yield problem(f"team: another machine writes records as this device ({device.id}), so this one sends none",
                       "orch team device --new on one of them")
     pushed = kept.get("push") or {}
-    if pushed and not pushed.get("ok"):
+    branch_problem = store.branch_push_problem(pushed)
+    if branch_problem:
+        message, fix = branch_problem
+        yield problem(f"team: {message}", fix)
+    elif pushed and not pushed.get("ok"):
         yield problem(f"team: the last record push failed ({pushed.get('error') or 'no reason given'})",
                       "orch team push tries again; a credential that asks for a password or a touch cannot be used "
                       "by it")

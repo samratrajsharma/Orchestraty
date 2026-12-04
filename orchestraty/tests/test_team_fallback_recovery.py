@@ -138,6 +138,8 @@ def test_off_forget_takes_this_devices_record_out_of_the_records_branch(team):  
     args = SimpleNamespace(repo=str(alice.clone), forget=True, yes=True)
     assert commands.off(alice.state, args, lambda question, yes: True) == 0
     assert path not in run_git(team.remote, "ls-tree", "-r", "--name-only", store.BRANCH).split()
+    assert run_git(team.remote, "log", "-1", "--format=%s", store.BRANCH) == (
+        f"orchestraty records: alice/{alice.device()['id']} removed [skip ci]")
     assert not commands.team.settings(config.load(alice.state), str(alice.clone / ".git"))["on"]
     bob.clock.advance(150)
     bob.settle()

@@ -31,7 +31,7 @@ from orchestraty.team import admit, commands, identity, people, probe, pushwatch
 NS = 1_000_000_000
 PUSH_SETTLE_SECONDS = 3             # after a push, before the record goes: git push --all may go on
 ARM_SECONDS = 120                   # after the pre-push hook's line, the reflog is read every step this long
-BUSY_RETRY_SECONDS = 30             # the shadow's lock was held: the record goes this much later
+PUSH_RETRY_SECONDS = 30
 JITTER = 0.2                        # each fetch interval is a fifth longer or shorter, at random
 MAX_BACKOFF_SECONDS = 3600
 
@@ -85,23 +85,30 @@ def send(state, common_dir, now, now_ns, retry_ref=False):
             sealed = sealed._replace(data=data, record=record)
         try:
             url = remote.push_url(common_dir, chosen["remote"])
+            read_url = remote.remote_url(common_dir, chosen["remote"])
         except remote.RemoteError as exc:
             return outcome(f"failed: {exc}", sealed, tip)
         ssh = remote._ssh_configured(common_dir)
-        sent = outbox.push(url, now, ssh)                 # the host may now accept custom refs
+        sent = outbox.push(url, now, ssh, read_url=read_url)
+        updates = {"last_ref_pushed": sent.accepted} if sent.accepted else {}
         if sent.kind == "refused":
             if already_sent:
+                if updates:
+                    teamfile.update(shadow, **updates)
                 return None                              # the fallback already holds this record
-            last_ref = outbox.remote_tip() or kept.get("last_ref_pushed")
-            teamfile.update(shadow, store="branch", last_ref_pushed=last_ref)
+            last_ref = sent.accepted or outbox.remote_tip() or kept.get("last_ref_pushed")
+            updates.update(store="branch", last_ref_pushed=last_ref)
             branch = store.BranchStore(shadow, chosen["remote"], sealed.record.person, sealed.record.device, email)
             sent = branch.push(url, sealed.data, sealed.record, now, cfg["team_stale_days"], ssh)
             if sent.kind in ("pushed", "unchanged"):
-                teamfile.update(shadow, last_pushed=tip)
+                updates["last_pushed"] = tip
         kept = teamfile.read(shadow).get("push") or {}
         ok = sent.kind in ("pushed", "unchanged")
-        teamfile.update(shadow, push={"at": int(now), "ok": ok, "error": "" if ok else sent.detail[:300],
-                                      "failures": 0 if ok else int(kept.get("failures") or 0) + 1})
+        pushed = {"at": int(now), "ok": ok, "error": "" if ok else sent.detail[:300],
+                  "failures": 0 if ok else int(kept.get("failures") or 0) + 1}
+        if updates.get("store") == "branch" and sent.kind == "refused":
+            pushed["branch_refused"] = True
+        teamfile.update(shadow, push=pushed, **updates)
         result = sent.kind if ok or not sent.detail else f"{sent.kind}: {sent.detail}"
         return outcome(result, sealed, tip)
 
@@ -203,7 +210,7 @@ class TeamSync:
         try:
             outcome = send(self.state, common_dir, now / NS, now)
         except store.Busy:
-            self._due[common_dir] = self.now_ns() + BUSY_RETRY_SECONDS * NS
+            self._due.setdefault(common_dir, self.now_ns() + PUSH_RETRY_SECONDS * NS)
             return
         except Exception:                                    # never let a push take the coordinator down
             self.log.exception("sending the team record of %s failed", common_dir)
@@ -213,6 +220,8 @@ class TeamSync:
             self._outcomes.put(outcome)
             if outcome.result == "pushed":
                 self._fetch_now.add(common_dir)              # read again at once: the lease rests on it
+            elif outcome.result.partition(":")[0] == "failed":
+                self._due.setdefault(common_dir, self.now_ns() + PUSH_RETRY_SECONDS * NS)
 
     # the team fetch
     def fetch_if_due(self, common_dir, remote_name, interval_seconds, now):

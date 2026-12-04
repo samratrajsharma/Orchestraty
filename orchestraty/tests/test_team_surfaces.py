@@ -13,10 +13,10 @@ from pathlib import Path
 import pytest
 
 from helpers import spool_event
-from orchestraty import config, remote, status
+from orchestraty import config, doctor, remote, status
 from orchestraty.mcp import tools
-from orchestraty.team import checks, commands, teamfile
-from team_harness import BILLING, NS, publish_raw, run_git, team  # noqa: F401  (fixtures)
+from orchestraty.team import checks, commands, store, teamfile
+from team_harness import BILLING, HOST_BRANCH_REFUSALS, NS, publish_raw, refusal_hook, run_git, team  # noqa: F401
 
 pytestmark = pytest.mark.heavy        # git-heavy: the quick Windows run in CI leaves it to the full run
 
@@ -162,6 +162,36 @@ def test_doctor_reports_reflog_off_and_branch_store(team):  # noqa: F811
     text = json.dumps(found)
     assert any(k == "note" and "reflog" in m and "remote-tracking" in m for k, m, *_ in found), text
     assert any(k == "note" and "orchestraty/records" in m and "branches-ignore" in m for k, m, *_ in found), text
+
+
+@pytest.mark.parametrize("message", [pytest.param(message, id=host) for host, message in HOST_BRANCH_REFUSALS.items()])
+def test_log_and_doctor_give_the_fix_for_a_refused_records_branch(team, message, capsys):  # noqa: F811
+    alice = team.alice
+    run_git(team.remote, "config", "receive.hideRefs", "refs/orchestraty")
+    hook = team.remote / "hooks" / "pre-receive"
+    hook.write_bytes(refusal_hook(store.BRANCH, message).encode("utf-8"))
+    hook.chmod(0o755)
+    alice.team_on()
+
+    assert run("push", alice) == 1
+    capsys.readouterr()
+    assert run("log", alice) == 0
+    log = capsys.readouterr().out
+    doctor.run(alice.state, str(alice.clone), index=False)
+    diagnosis = capsys.readouterr().out
+    for output in (log, diagnosis):
+        assert "the remote refused the push to orchestraty/records (pre-receive hook declined)" in output
+        assert "allow pushes to orchestraty/records on the team remote, then run orch team push" in output
+        assert "Allow force pushes on that branch if compaction is blocked" in output
+    assert run_git(team.remote, "for-each-ref", store.BRANCH) == ""
+
+    hook.unlink()
+    assert run("push", alice) == 0
+    capsys.readouterr()
+    assert run("log", alice) == 0
+    assert "allow pushes to orchestraty/records" not in capsys.readouterr().out
+    doctor.run(alice.state, str(alice.clone), index=False)
+    assert "allow pushes to orchestraty/records" not in capsys.readouterr().out
 
 
 def test_off_forget_asks_and_deletes_own_ref_with_lease(team, capsys):  # noqa: F811

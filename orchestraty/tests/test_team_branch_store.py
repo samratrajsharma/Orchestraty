@@ -11,7 +11,8 @@ from orchestraty import __version__, remote, status
 from orchestraty.coordinator.record import Record
 from orchestraty.coordinator.team import session_id
 from orchestraty.team import recordfile, store, sync, teamfile
-from team_harness import BILLING, NS, REFUSE_HOOK, Machine, publish_raw, run_git, team, refusing_remote  # noqa: F401
+from team_harness import (BILLING, HOST_BRANCH_REFUSALS, NS, REFUSE_HOOK, Machine, publish_raw, refusal_hook,
+                          refusing_remote, run_git, team)  # noqa: F401
 
 pytestmark = pytest.mark.heavy        # git-heavy: the quick Windows run in CI leaves it to the full run
 
@@ -83,6 +84,67 @@ def test_a_host_hiding_custom_refs_falls_back_to_the_branch(team, refusing_remot
 
 def test_a_pre_receive_refusal_falls_back_too(team, refusing_remote, tmp_path):  # noqa: F811
     falls_back(refusing_remote.hook, tmp_path, team)
+
+
+@pytest.mark.parametrize("message", [
+    pytest.param("deny updating a hidden ref", id="gitlab-hidden"),
+    pytest.param("GitLab: The default branch of a project cannot be deleted.", id="gitlab-default-branch"),
+    *(pytest.param(message, id=host) for host, message in HOST_BRANCH_REFUSALS.items()),
+])
+def test_host_rejection_falls_back_on_the_first_push(team, message, monkeypatch):  # noqa: F811
+    hook = team.remote / "hooks" / "pre-receive"
+    script = refusal_hook("refs/orchestraty/*", message)
+    hook.write_bytes(script.encode("utf-8"))
+    hook.chmod(0o755)
+    alice = team.alice
+    alice.team_on()
+    pushes, parse_push = [], remote.parse_push
+
+    def observed(code, stdout, stderr, dst):
+        result = parse_push(code, stdout, stderr, dst)
+        pushes.append((dst, result.kind, stderr))
+        return result
+
+    monkeypatch.setattr(remote, "parse_push", observed)
+    outcome = sync.send(alice.state, common(alice), team.clock() / NS, team.clock())
+    device = alice.device()["id"]
+    ref = f"refs/orchestraty/alice/{device}"
+    assert [(dst, kind) for dst, kind, _ in pushes] == [(ref, "refused"), (BRANCH, "new")]
+    assert any(line.rstrip() == "remote: " + message for line in pushes[0][2].splitlines())
+    assert (outcome.result, outcome.store, outcome.seq) == ("pushed", "branch", 1)
+    assert run_git(team.remote, "for-each-ref", ref) == ""
+    assert run_git(team.remote, "ls-tree", "-r", "--name-only", BRANCH) == f"records/alice/{device}.json"
+
+
+@pytest.mark.parametrize("setting", ["receive.hideRefs", "uploadpack.hideRefs"])
+def test_hidden_repo_ref_falls_back_on_the_first_push(team, setting, monkeypatch):  # noqa: F811
+    run_git(team.remote, "config", setting, "refs/orchestraty")
+    alice = team.alice
+    alice.team_on()
+    pushes, push = [], store.Outbox.push
+
+    def observed(outbox, *args, **kwargs):
+        result = push(outbox, *args, **kwargs)
+        pushes.append(result.kind)
+        return result
+
+    monkeypatch.setattr(store.Outbox, "push", observed)
+    outcome = sync.send(alice.state, common(alice), team.clock() / NS, team.clock())
+    device = alice.device()["id"]
+    ref = f"refs/orchestraty/alice/{device}"
+    assert pushes == ["refused"]
+    assert (outcome.result, outcome.store, outcome.seq) == ("pushed", "branch", 1)
+    assert run_git(team.remote, "ls-tree", "-r", "--name-only", BRANCH) == f"records/alice/{device}.json"
+    stored = run_git(team.remote, "for-each-ref", "--format=%(objectname)", ref)
+    advertised = run_git(alice.clone, "ls-remote", team.url, ref)
+    if setting == "receive.hideRefs":
+        assert stored == advertised == ""
+    else:
+        assert stored == outcome.commit and advertised == ""
+        assert teamfile.read(shadow_of(alice))["last_ref_pushed"] == stored
+        run_git(team.remote, "config", "--unset", setting)
+        retried = sync.send(alice.state, common(alice), team.clock() / NS, team.clock(), retry_ref=True)
+        assert (retried.result, retried.store, retried.seq) == ("unchanged", "ref", 1)
 
 
 @pytest.mark.parametrize("fallback", [False, True])
