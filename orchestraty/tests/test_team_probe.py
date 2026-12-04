@@ -103,20 +103,27 @@ def test_unreachable_is_unknown(git, shadow):
         assert probe.anonymous_read(url) is None, url                         # not asked at all
 
 
-def test_userinfo_never_sent_or_kept(dumb, shadow, monkeypatch):
+def test_userinfo_never_sent_or_kept(dumb, shadow, tmp_path, monkeypatch):
     url, _ = dumb
     seen, real = [], subprocess.Popen
+    config = tmp_path / "gitconfig-with-header"
+    config.write_text("[http]\n\textraHeader = Authorization: Basic sample\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "http.extraHeader")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "Authorization: Basic sample")
 
     class Spy(real):
         def __init__(self, args, *a, **k):
             seen.append(" ".join(map(str, args)))
             super().__init__(args, *a, **k)
     monkeypatch.setattr(subprocess, "Popen", Spy)
-    secret_url = url.replace("http://", "http://alice:s3cret-word@")
+    secret_url = url.replace("http://", "http://alice:s3cret-word@") + "?access_token=s3cret-query#s3cret-fragment"
     assert probe.check(shadow, secret_url, now=60) is True
     assert seen and not any("s3cret" in argv or "alice" in argv for argv in seen)
-    assert Seen.requests and all(auth is None for _, auth in Seen.requests)
-    assert "s3cret" not in Path(shadow.team_path).read_text(encoding="utf-8")
+    assert Seen.requests and all(auth is None and "s3cret" not in path for path, auth in Seen.requests)
+    kept = Path(shadow.team_path).read_text(encoding="utf-8")
+    assert "s3cret" not in kept and "alice" not in kept
 
 
 def test_ssh_url_mapping():
@@ -132,6 +139,45 @@ def test_ssh_url_mapping():
     for url in ("file:///srv/r.git", "/srv/r.git", "./r.git", "~/r.git", "C:\\r.git", "C:/r.git", "git://h/r.git",
                 "https://exa mple.com/r.git", ""):
         assert probe.https_form(url) is None, url
+
+
+@pytest.mark.parametrize("url, target", [
+    ("https://gitlab.com/group/subgroup/nested/repo.git", "https://gitlab.com/group/subgroup/nested/repo.git"),
+    ("git@gitlab.com:group/subgroup/nested/repo.git", "https://gitlab.com/group/subgroup/nested/repo.git"),
+    ("ssh://git@altssh.gitlab.com:443/group/subgroup/repo.git", "https://gitlab.com/group/subgroup/repo.git"),
+    ("git@altssh.gitlab.com:group/subgroup/repo", "https://gitlab.com/group/subgroup/repo.git"),
+    ("https://bitbucket.org/workspace/repo.git", "https://bitbucket.org/workspace/repo.git"),
+    ("https://name@bitbucket.org/workspace/repo.git", "https://bitbucket.org/workspace/repo.git"),
+    ("git@bitbucket.org:workspace/repo.git", "https://bitbucket.org/workspace/repo.git"),
+    ("ssh://git@bitbucket.org/workspace/repo.git", "https://bitbucket.org/workspace/repo.git"),
+    ("https://dev.azure.com/org/project/_git/repo", "https://dev.azure.com/org/project/_git/repo"),
+    ("https://name:sample%40value@dev.azure.com/org/project/_git/repo?access_token=sample#sample",
+     "https://dev.azure.com/org/project/_git/repo"),
+    ("https://org.visualstudio.com/project/_git/repo", "https://org.visualstudio.com/project/_git/repo"),
+    ("git@ssh.dev.azure.com:v3/org/project/repo", "https://dev.azure.com/org/project/_git/repo"),
+    ("ssh.dev.azure.com:v3/org/project/repo", "https://dev.azure.com/org/project/_git/repo"),
+    ("ssh://name@ssh.dev.azure.com:22/v3/org/My%20Project/My%20Repo", "https://dev.azure.com/org/My%20Project/_git/My%20Repo"),
+    ("org@vs-ssh.visualstudio.com:v3/org/project/repo", "https://dev.azure.com/org/project/_git/repo"),
+    ("ssh://org@vs-ssh.visualstudio.com/v3/org/project/repo?access_token=sample",
+     "https://dev.azure.com/org/project/_git/repo"),
+    ("https://forge.example/owner/repo.git", "https://forge.example/owner/repo.git"),
+    ("git@forge.example:owner/repo.git", "https://forge.example/owner/repo.git"),
+    ("ssh://git@forge.example/owner/repo.git", "https://forge.example/owner/repo.git"),
+    ("ssh://git@forge.example:2222/owner/repo.git", "https://forge.example/owner/repo.git"),
+])
+def test_host_url_forms(url, target):
+    assert probe.https_form(url) == target
+
+
+@pytest.mark.parametrize("url", [
+    "git@ssh.dev.azure.com:org/project/repo",
+    "git@ssh.dev.azure.com:v3/org/project",
+    "git@ssh.dev.azure.com:v3/org//repo",
+    "ssh://org@vs-ssh.visualstudio.com/v3/org/project/repo/extra",
+    "ssh://git@ssh.dev.azure.com/v3/org/../repo",
+])
+def test_azure_ssh_url_needs_a_full_repo_path(url):
+    assert probe.https_form(url) is None
 
 
 def test_probe_contradiction_turns_sync_off(dumb, shadow):

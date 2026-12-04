@@ -56,7 +56,10 @@ PROTOCOLS = "file:git:http:https:ssh"
 # shadow then would throw away everything fetched, while offline.
 _BROKEN = re.compile(r"could not read(?! from remote repository)|bad object|missing (?:blob|tree|commit)|"
                      r"unable to read|not a valid object|invalid object|corrupt", re.I)
-_USERINFO = re.compile(r"(?<=://)[^/@\s]+@")
+_USERINFO = re.compile(r"(?<=://)[^/?#\s]+@")
+_SCP_USERINFO = re.compile(r"(?<![\w@:/\\.%+-])[\w.%+-]+@(?=[A-Za-z0-9][A-Za-z0-9.-]*:)")
+_HTTP_SCHEME = re.compile(r"https?://", re.I)
+_HTTP_TAIL = re.compile(r"(https?://[^?#\s'\"<>]+)[?#][^\s'\"<>]*", re.I)
 _SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 _DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -85,9 +88,9 @@ def parse_push(returncode, stdout, stderr, dst):
             continue
         reason = summary[summary.rfind("(") + 1:-1] if summary.endswith(")") else ""
         if flag in _PUSH_FLAGS:
-            return PushResult(_PUSH_FLAGS[flag], "" if flag != "-" else reason)
+            return PushResult(_PUSH_FLAGS[flag], "" if flag != "-" else safe_url(reason))
         if flag == "!":
-            return PushResult("stale" if reason == "stale info" else "refused", reason or summary.strip("[]"))
+            return PushResult("stale" if reason == "stale info" else "refused", safe_url(reason or summary.strip("[]")))
     if returncode == 0:
         return PushResult("failed", "git said nothing about " + dst)
     return PushResult("failed", _clean_error(stderr) if stderr.strip() else f"git exited with {returncode}")
@@ -164,8 +167,18 @@ def broken_error(text):
 
 
 def safe_url(url):
-    """A URL fit to show: without a user name or token."""
-    return _USERINFO.sub("", url)
+    """Remove URL user information and HTTP query strings and fragments from text."""
+    return _SCP_USERINFO.sub("", _HTTP_TAIL.sub(r"\1", _USERINFO.sub("", url)))
+
+
+def _http_without_credentials(url):
+    """Remove user information, queries and fragments from an HTTP or HTTPS URL."""
+    scheme = _HTTP_SCHEME.match(url)
+    if scheme is None:
+        return url
+    rest = re.split(r"[?#]", url[scheme.end():], maxsplit=1)[0]
+    authority, slash, path = rest.partition("/")
+    return scheme[0] + authority.rsplit("@", 1)[-1] + slash + path
 
 
 def _clean_error(text):
@@ -208,7 +221,7 @@ def push_url(common_dir, name):
 
 
 def _absolute(url, common_dir, name):
-    """A remote's URL, a relative local path made absolute from the main worktree."""
+    """A remote's URL with a full local path or with HTTP credentials removed."""
     if url.startswith("-"):
         raise RemoteError(f"the URL of {name} starts with '-'")
     first = url.replace("\\", "/").split("/", 1)[0]
@@ -216,7 +229,7 @@ def _absolute(url, common_dir, name):
     if local and not os.path.isabs(url):
         top = os.path.dirname(common_dir) if os.path.basename(common_dir) == ".git" else common_dir
         url = os.path.normpath(os.path.join(top, url))
-    return url
+    return _http_without_credentials(url)
 
 
 def fetch_env(environ=None, ssh_configured=False):
@@ -308,7 +321,7 @@ class Shadow:
         self.ensure()
         refspecs = [f"+HEAD:{REF_ROOT}/{remote}/HEAD"] + [f"+refs/heads/{p}:{REF_ROOT}/{remote}/{p}" for p in patterns]
         argv = ["git"] + self._options() + ["fetch", "--no-tags", "--prune", "--no-recurse-submodules", "--quiet",
-                                            url] + refspecs
+                                            _http_without_credentials(url)] + refspecs
         self._run_fetch(argv, None, ssh_configured, timeout, remote)
 
     def _run_fetch(self, argv, stdin_text, ssh_configured, timeout, remote):
@@ -335,7 +348,7 @@ class Shadow:
         RemoteError with git's reason, or ShadowBroken."""
         self.ensure()
         argv = ["git"] + self._options() + ["fetch", "--stdin", "--no-tags", "--prune", "--no-recurse-submodules",
-                                            "--quiet", url]
+                                            "--quiet", _http_without_credentials(url)]
         self._run_fetch(argv, "".join(r + "\n" for r in refspecs), ssh_configured, timeout, safe_url(url))
 
     def push(self, url, src, dst, expected, timeout=PUSH_TIMEOUT, ssh_configured=False):
@@ -345,7 +358,8 @@ class Shadow:
         the user's git config says. Returns a PushResult."""
         argv = ["git"] + self._options() + ["-c", "push.gpgSign=false", "-c", "push.useForceIfIncludes=false",
                                             "push", "--porcelain", "--no-verify", "--no-follow-tags",
-                                            "--no-recurse-submodules", f"--force-with-lease={dst}:{expected}", url,
+                                            "--no-recurse-submodules", f"--force-with-lease={dst}:{expected}",
+                                            _http_without_credentials(url),
                                             f"{src}:{dst}"]
         try:
             proc = subprocess.run(argv, cwd=self.path, env=fetch_env(ssh_configured=ssh_configured),
@@ -461,7 +475,7 @@ class Shadow:
         old = self.status()
         failures = 0 if ok else int(old.get("failures") or 0) + 1
         wait = interval_seconds if ok else min(interval_seconds * 2 ** failures, MAX_BACKOFF_SECONDS)
-        data = {"remote": remote, "url": safe_url(url), "at": now, "ok": ok, "error": "" if ok else error,
+        data = {"remote": remote, "url": safe_url(url), "at": now, "ok": ok, "error": "" if ok else safe_url(error),
                 "failures": failures, "next": now + wait, "last_ok": now if ok else old.get("last_ok"),
                 "branches": branches if ok else old.get("branches", 0)}
         self._write_status(data)

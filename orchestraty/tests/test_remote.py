@@ -5,6 +5,7 @@ import http.server
 import json
 import os
 import stat
+import subprocess
 import threading
 import time
 
@@ -91,7 +92,7 @@ def test_no_credential_prompt_and_an_unreachable_remote_is_a_recorded_failure(st
     assert (second["ok"], second["failures"], second["next"] - second["at"]) == (False, 2, 1200)
     shadow = remote.Shadow(state, str(repo / ".git"))
     assert not shadow.due(time.time())                                   # no retry before then
-    git(repo, "remote", "set-url", "origin", "https://user:secret-token@example.invalid/repo.git")
+    git(repo, "remote", "set-url", "origin", f"http://user:secret-token@127.0.0.1:{server.server_port}/repo.git")
     assert "secret-token" not in json.dumps(fetch(state, repo))
 
 
@@ -154,6 +155,57 @@ def test_patterns_and_urls():
     assert remote.safe_url("https://me:token@example.com/r.git") == "https://example.com/r.git"
     assert remote.settings({}, "/r/.git") == {"on": False, "remote": "origin", "patterns": ["claude/*", "codex/*",
                                                                                             "copilot/*"]}
+
+
+@pytest.mark.parametrize("configured, transport", [
+    ("https://name:sample%40value@dev.azure.com/org/project/_git/repo?access_token=sample#sample",
+     "https://dev.azure.com/org/project/_git/repo"),
+    ("https://name@bitbucket.org/workspace/repo.git", "https://bitbucket.org/workspace/repo.git"),
+    ("https://org.visualstudio.com/project/_git/repo", "https://org.visualstudio.com/project/_git/repo"),
+    ("git@ssh.dev.azure.com:v3/org/project/repo", "git@ssh.dev.azure.com:v3/org/project/repo"),
+    ("org@vs-ssh.visualstudio.com:v3/org/project/repo", "org@vs-ssh.visualstudio.com:v3/org/project/repo"),
+    ("ssh://git@altssh.gitlab.com:443/group/subgroup/repo.git",
+     "ssh://git@altssh.gitlab.com:443/group/subgroup/repo.git"),
+])
+def test_fetch_and_push_urls_use_the_configured_transport(configured, transport, monkeypatch):
+    monkeypatch.setattr(remote.gitio, "run", lambda args, cwd: configured + "\n")
+    assert remote.remote_url("/project/.git", "origin") == transport
+    assert remote.push_url("/project/.git", "origin") == transport
+
+
+def test_shadow_uses_clean_http_urls_for_fetch_and_push(state, monkeypatch):
+    url = "https://name:sample@dev.azure.com/org/project/_git/repo?access_token=sample#sample"
+    clean = "https://dev.azure.com/org/project/_git/repo"
+    dst = "refs/orchestraty/alice/device"
+    shadow = remote.Shadow(state, "/project/.git")
+    monkeypatch.setattr(shadow, "ensure", lambda: None)
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, f"=\tHEAD:{dst}\t[up to date]\n".encode(), b"")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    shadow.fetch(url, "origin", [])
+    shadow.fetch_refspecs(url, ["HEAD:refs/orch/origin/HEAD"])
+    assert shadow.push(url, "HEAD", dst, "").kind == "up to date"
+    assert len(calls) == 3 and all(clean in argv and url not in argv for argv in calls)
+
+
+@pytest.mark.parametrize("url, shown", [
+    ("https://name:sample@bitbucket.org/workspace/repo.git?access_token=sample#sample",
+     "https://bitbucket.org/workspace/repo.git"),
+    ("org@vs-ssh.visualstudio.com:v3/org/project/repo", "vs-ssh.visualstudio.com:v3/org/project/repo"),
+    ("ssh://name@ssh.dev.azure.com:22/v3/org/project/repo", "ssh://ssh.dev.azure.com:22/v3/org/project/repo"),
+])
+def test_remote_status_and_push_reasons_hide_url_credentials(state, url, shown):
+    shadow = remote.Shadow(state, "/project/.git")
+    status = shadow.record(False, f"could not reach '{url}'", 60, 300, "origin", url)
+    assert shadow.status() == status
+    assert status["url"] == shown and status["error"] == f"could not reach '{shown}'"
+    dst = "refs/orchestraty/alice/device"
+    result = remote.parse_push(1, f"!\tHEAD:{dst}\t[remote rejected] (refused at {url})\n", "", dst)
+    assert result == remote.PushResult("refused", f"refused at {shown}")
 
 
 def test_an_unreachable_remote_is_no_broken_shadow_and_keeps_what_was_fetched(state, repo, origin, agent, git):
