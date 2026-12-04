@@ -31,7 +31,7 @@ from orchestraty.team import admit, commands, identity, people, probe, pushwatch
 NS = 1_000_000_000
 PUSH_SETTLE_SECONDS = 3             # after a push, before the record goes: git push --all may go on
 ARM_SECONDS = 120                   # after the pre-push hook's line, the reflog is read every step this long
-PUSH_RETRY_SECONDS = 30
+PUSH_RETRY_SECONDS = 30            # a failed send goes again after this long, doubled each failure in a row
 JITTER = 0.2                        # each fetch interval is a fifth longer or shorter, at random
 MAX_BACKOFF_SECONDS = 3600
 
@@ -140,6 +140,13 @@ def _previous_seq(shadow, person, device, tip, transport, previous):
     return seq
 
 
+def retry_seconds(failures):
+    """How long a failed send waits before it goes again: 30 seconds, doubled for each failure in a
+    row before it, at most an hour, so a device offline for a day tries some thirty times."""
+    failures = failures if isinstance(failures, int) and failures > 0 else 1
+    return min(PUSH_RETRY_SECONDS * 2 ** min(failures - 1, 20), MAX_BACKOFF_SECONDS)
+
+
 class TeamSync:
     """Team sync's work for the coordinator: each repository's push watch, and this device's
     record push on a thread once the user pushed. Made only once a repository has team sync on,
@@ -221,7 +228,8 @@ class TeamSync:
             if outcome.result == "pushed":
                 self._fetch_now.add(common_dir)              # read again at once: the lease rests on it
             elif outcome.result.partition(":")[0] == "failed":
-                self._due.setdefault(common_dir, self.now_ns() + PUSH_RETRY_SECONDS * NS)
+                failures = (teamfile.read(remote.Shadow(self.state, common_dir)).get("push") or {}).get("failures")
+                self._due.setdefault(common_dir, self.now_ns() + retry_seconds(failures) * NS)
 
     # the team fetch
     def fetch_if_due(self, common_dir, remote_name, interval_seconds, now):
