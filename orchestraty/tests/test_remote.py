@@ -157,25 +157,24 @@ def test_patterns_and_urls():
                                                                                             "copilot/*"]}
 
 
-@pytest.mark.parametrize("configured, transport", [
-    ("https://name:sample%40value@dev.azure.com/org/project/_git/repo?access_token=sample#sample",
-     "https://dev.azure.com/org/project/_git/repo"),
-    ("https://name@bitbucket.org/workspace/repo.git", "https://bitbucket.org/workspace/repo.git"),
-    ("https://org.visualstudio.com/project/_git/repo", "https://org.visualstudio.com/project/_git/repo"),
-    ("git@ssh.dev.azure.com:v3/org/project/repo", "git@ssh.dev.azure.com:v3/org/project/repo"),
-    ("org@vs-ssh.visualstudio.com:v3/org/project/repo", "org@vs-ssh.visualstudio.com:v3/org/project/repo"),
-    ("ssh://git@altssh.gitlab.com:443/group/subgroup/repo.git",
-     "ssh://git@altssh.gitlab.com:443/group/subgroup/repo.git"),
+@pytest.mark.parametrize("configured", [
+    "https://name:sample%40value@dev.azure.com/org/project/_git/repo",
+    "https://org@dev.azure.com/org/project/_git/repo",                  # Azure's own clone URL names the account
+    "https://name@bitbucket.org/workspace/repo.git",
+    "https://org.visualstudio.com/project/_git/repo",
+    "git@ssh.dev.azure.com:v3/org/project/repo",
+    "org@vs-ssh.visualstudio.com:v3/org/project/repo",
+    "ssh://git@altssh.gitlab.com:443/group/subgroup/repo.git",
 ])
-def test_fetch_and_push_urls_use_the_configured_transport(configured, transport, monkeypatch):
+def test_fetch_and_push_urls_are_the_configured_ones(configured, monkeypatch):
+    # git needs a URL's user name or token to reach the remote as the user does: they stay
     monkeypatch.setattr(remote.gitio, "run", lambda args, cwd: configured + "\n")
-    assert remote.remote_url("/project/.git", "origin") == transport
-    assert remote.push_url("/project/.git", "origin") == transport
+    assert remote.remote_url("/project/.git", "origin") == configured
+    assert remote.push_url("/project/.git", "origin") == configured
 
 
-def test_shadow_uses_clean_http_urls_for_fetch_and_push(state, monkeypatch):
-    url = "https://name:sample@dev.azure.com/org/project/_git/repo?access_token=sample#sample"
-    clean = "https://dev.azure.com/org/project/_git/repo"
+def test_the_shadow_reaches_the_remote_with_its_credentials_and_shows_none(state, monkeypatch):
+    url = "https://name:sample-token@dev.azure.com/org/project/_git/repo"
     dst = "refs/orchestraty/alice/device"
     shadow = remote.Shadow(state, "/project/.git")
     monkeypatch.setattr(shadow, "ensure", lambda: None)
@@ -189,7 +188,8 @@ def test_shadow_uses_clean_http_urls_for_fetch_and_push(state, monkeypatch):
     shadow.fetch(url, "origin", [])
     shadow.fetch_refspecs(url, ["HEAD:refs/orch/origin/HEAD"])
     assert shadow.push(url, "HEAD", dst, "").kind == "up to date"
-    assert len(calls) == 3 and all(clean in argv and url not in argv for argv in calls)
+    assert len(calls) == 3 and all(url in argv for argv in calls)
+    assert "sample-token" not in json.dumps(shadow.record(False, f"could not reach '{url}'", 60, 300, "origin", url))
 
 
 @pytest.mark.parametrize("url, shown", [
