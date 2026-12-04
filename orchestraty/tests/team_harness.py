@@ -13,6 +13,7 @@ transport that writes records exists.
 """
 import json
 import os
+import shlex
 import subprocess
 import types
 from pathlib import Path
@@ -228,11 +229,24 @@ def team(tmp_path, git):
     bob.close()
 
 
-REFUSE_HOOK = ("#!/bin/sh\n"
-               "while read old new ref; do\n"
-               "  case \"$ref\" in refs/orchestraty/*) echo \"no custom refs here\" >&2; exit 1;; esac\n"
-               "done\n"
-               "exit 0\n")
+HOST_BRANCH_REFUSALS = {
+    "gitlab-protected": "GitLab: You are not allowed to push code to protected branches on this project.",
+    "bitbucket-cloud": "Permission denied to update branch master.",
+    "azure-devops": "TF402455: Pushes to this branch are not permitted; you must use a pull request to update this branch.",
+    "gitea": "Gitea: Not allowed to push to protected branch main",
+    "forgejo": "Forgejo: Not allowed to push to protected branch main",
+}
+
+
+def refusal_hook(pattern, message):
+    return ("#!/bin/sh\n"
+            "while read old new ref; do\n"
+            f"  case \"$ref\" in {pattern}) printf '%s\\n' {shlex.quote(message)} >&2; exit 1;; esac\n"
+            "done\n"
+            "exit 0\n")
+
+
+REFUSE_HOOK = refusal_hook("refs/orchestraty/*", "no custom refs here")
 
 
 @pytest.fixture

@@ -15,7 +15,7 @@ import pytest
 from orchestraty import remote
 from orchestraty.capture import hook
 from orchestraty.coordinator.record import Record
-from orchestraty.team import identity, store
+from orchestraty.team import identity, store, sync, teamfile
 from team_harness import BILLING, NS, run_git, team  # noqa: F401  (fixtures)
 
 pytestmark = pytest.mark.heavy        # git-heavy: the quick Windows run in CI leaves it to the full run
@@ -96,6 +96,44 @@ def test_a_successful_push_sends_the_record_within_seconds(team):  # noqa: F811
     assert record["sessions"][0]["pushed"]["ref"] == "refs/heads/feat/refunds"
     (row,) = sent_rows(alice)
     assert (row["result"], row["seq"], row["commit_id"], row["store"]) == ("pushed", 1, tip, "ref")
+
+
+@pytest.mark.parametrize("failure", ["push", "readback"])
+def test_a_failed_record_push_retries_without_switching_store(team, failure, monkeypatch):  # noqa: F811
+    alice = team.alice
+    working(alice)
+    alice.push("A1", "-u")
+    alice.settle()
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    with socket.socket() as offline:
+        offline.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{offline.getsockname()[1]}/repo.git"
+        run_git(alice.clone, "config", "remote.origin.pushurl", url if failure == "push" else team.url)
+        if failure == "readback":
+            run_git(alice.clone, "config", "remote.origin.url", url)
+        team.clock.advance(sync.PUSH_SETTLE_SECONDS)
+        alice.settle()
+
+    (failed,) = sent_rows(alice)
+    assert failed["result"].startswith("failed:") and failed["store"] == "ref"
+    assert run_git(team.remote, "for-each-ref", store.BRANCH) == ""
+    assert on_remote(team, alice) == (failed["commit_id"] if failure == "readback" else "")
+    pushed = teamfile.read(remote.Shadow(alice.state, common(alice)))["push"]
+    assert pushed["failures"] == 1 and store.branch_push_problem(pushed) is None
+    run_git(alice.clone, "config", "--unset", "remote.origin.pushurl")
+    if failure == "readback":
+        run_git(alice.clone, "config", "remote.origin.url", team.url)
+    team.clock.advance(sync.PUSH_RETRY_SECONDS - 1)
+    alice.settle()
+    assert len(sent_rows(alice)) == 1
+    team.clock.advance(1)
+    alice.settle()
+    expected = "pushed" if failure == "push" else "unchanged"
+    assert any((row["result"], row["store"], row["seq"], row["commit_id"]) ==
+               (expected, "ref", failed["seq"], failed["commit_id"]) for row in sent_rows(alice))
+    assert on_remote(team, alice) == failed["commit_id"]
+    assert run_git(team.remote, "for-each-ref", store.BRANCH) == ""
 
 
 def test_a_rejected_user_push_sends_nothing(team):  # noqa: F811
