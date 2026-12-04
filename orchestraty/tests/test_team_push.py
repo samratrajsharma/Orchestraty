@@ -264,3 +264,8 @@ def test_pre_push_hook_runs_no_git_and_no_network(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     hook.record(str(root), b"git", b"pre-push", ["git", "pre-push", "origin", "git@example.invalid:team.git"])
     assert git_lines(root)[-1]["remote"] == "origin" and started == [str(root)]
+
+
+def test_failed_sends_back_off_to_an_hour():
+    # 30 s after the first failure, doubling for each one after it, never more than an hour
+    assert [sync.retry_seconds(n) for n in (None, 0, 1, 2, 3, 7, 8, 50)] == [30, 30, 30, 60, 120, 1920, 3600, 3600]
