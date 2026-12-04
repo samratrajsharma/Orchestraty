@@ -172,7 +172,8 @@ def safe_url(url):
 
 
 def _http_without_credentials(url):
-    """Remove user information, queries and fragments from an HTTP or HTTPS URL."""
+    """An HTTP or HTTPS URL without user information, query or fragment: what the anonymous-read
+    probe asks. Fetches and pushes use the URL as configured."""
     scheme = _HTTP_SCHEME.match(url)
     if scheme is None:
         return url
@@ -221,7 +222,9 @@ def push_url(common_dir, name):
 
 
 def _absolute(url, common_dir, name):
-    """A remote's URL with a full local path or with HTTP credentials removed."""
+    """A remote's URL as git uses it, a relative local path made absolute from the main worktree.
+    Credentials in an http(s) URL stay: git needs them to reach the remote. What is shown or kept
+    goes through safe_url."""
     if url.startswith("-"):
         raise RemoteError(f"the URL of {name} starts with '-'")
     first = url.replace("\\", "/").split("/", 1)[0]
@@ -229,7 +232,7 @@ def _absolute(url, common_dir, name):
     if local and not os.path.isabs(url):
         top = os.path.dirname(common_dir) if os.path.basename(common_dir) == ".git" else common_dir
         url = os.path.normpath(os.path.join(top, url))
-    return _http_without_credentials(url)
+    return url
 
 
 def fetch_env(environ=None, ssh_configured=False):
@@ -321,7 +324,7 @@ class Shadow:
         self.ensure()
         refspecs = [f"+HEAD:{REF_ROOT}/{remote}/HEAD"] + [f"+refs/heads/{p}:{REF_ROOT}/{remote}/{p}" for p in patterns]
         argv = ["git"] + self._options() + ["fetch", "--no-tags", "--prune", "--no-recurse-submodules", "--quiet",
-                                            _http_without_credentials(url)] + refspecs
+                                            url] + refspecs
         self._run_fetch(argv, None, ssh_configured, timeout, remote)
 
     def _run_fetch(self, argv, stdin_text, ssh_configured, timeout, remote):
@@ -348,7 +351,7 @@ class Shadow:
         RemoteError with git's reason, or ShadowBroken."""
         self.ensure()
         argv = ["git"] + self._options() + ["fetch", "--stdin", "--no-tags", "--prune", "--no-recurse-submodules",
-                                            "--quiet", _http_without_credentials(url)]
+                                            "--quiet", url]
         self._run_fetch(argv, "".join(r + "\n" for r in refspecs), ssh_configured, timeout, safe_url(url))
 
     def push(self, url, src, dst, expected, timeout=PUSH_TIMEOUT, ssh_configured=False):
@@ -358,8 +361,7 @@ class Shadow:
         the user's git config says. Returns a PushResult."""
         argv = ["git"] + self._options() + ["-c", "push.gpgSign=false", "-c", "push.useForceIfIncludes=false",
                                             "push", "--porcelain", "--no-verify", "--no-follow-tags",
-                                            "--no-recurse-submodules", f"--force-with-lease={dst}:{expected}",
-                                            _http_without_credentials(url),
+                                            "--no-recurse-submodules", f"--force-with-lease={dst}:{expected}", url,
                                             f"{src}:{dst}"]
         try:
             proc = subprocess.run(argv, cwd=self.path, env=fetch_env(ssh_configured=ssh_configured),
