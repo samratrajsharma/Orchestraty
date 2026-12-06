@@ -380,7 +380,7 @@ class Deliverer:
                                            states=("pending", "written")):
                 if other["state"] == "written" and slots.withdraw(_abs(self.state, other["slot"]), self._withdrawals):
                     self.record.unwrite_slot(other["slot"])
-                self.record.set_note_state(other["id"], "delivered", ts)
+                self.record.set_note_state(other["id"], "delivered")
 
     def forget_session(self, session_id):
         """A session ended: take back its waiting notes and remove its folder."""

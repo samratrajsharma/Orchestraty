@@ -37,12 +37,12 @@ What each kind adds. The session, finding or note is described as the record has
 | `finding_opened` | When the coordinator opened it, or opened it again | `finding` (its key), `rule`, `strength`, `symbol`, `file`, `sessions`, `changer`, `receiver`, as in [an overlap](status-json.md#overlap); `latent` (boolean) |
 | `finding_resolved` | When it stopped holding | as `finding_opened` |
 | `note_written` | When the note was put in its slot for the agent's hook | `finding` (the key it is about), `note` (its id), `note_kind` (`edit`: before an edit of a file, or of any file in a claimed folder; `next`: with the next tool result; `stop`: at the end of a turn; `wake`: wakes a waiting session), `rule`; for a note about a claim, `claim` (its number) instead of `rule`, and `finding` is `claim|<number>` |
-| `note_delivered` | When the hook handed it to the agent, or another note on the same finding was | as `note_written` |
+| `note_delivered` | When the hook handed this copy to the recipient | as `note_written` |
 | `note_withdrawn` | When it was taken back, before the agent saw it | as `note_written` |
 | `declared` | When the agent declared | `paths`, `symbols`, `until`, as in [declared](status-json.md#declared) |
 | `claimed` | When the claim was made | `claim` (its number); `claim_kind`, `target`, `file`, `hard`, `until`, as `kind`, `target`, `file`, `hard` and `until` in [claims](status-json.md#claims) |
 | `claim_ended` | When it was released, expired or its session ended | as `claimed`; `ended`: why, `released`, `expired` or `session ended` |
 
-The same note ID can have more than one `note_written` event. If several notes share a slot and one is taken back, any remaining notes are written again. Count distinct note IDs to count messages.
+The same note ID can have more than one `note_written` event. If several messages share a slot and one is taken back, the remaining messages are written again. Count distinct IDs to count messages. When one copy reaches the recipient, other copies of the same message can be cleared. The delivery event names the copy the hook took.
 
 A note's text is never part of an event, and neither is a declaration's task line.

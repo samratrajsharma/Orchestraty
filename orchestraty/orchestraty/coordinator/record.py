@@ -454,11 +454,11 @@ class Record:
             list(states))]
 
     def set_note_state(self, note_id, state, ts=None):
-        """Delivered or withdrawn at `ts` (now if not given), as the change log records it."""
+        """Withdraw a note or mark it heard through another copy."""
         row = self.db.execute("SELECT state FROM notes WHERE id = ?", (note_id,)).fetchone()
         self.db.execute("UPDATE notes SET state = ? WHERE id = ?", (state, note_id))
-        if row is not None and row["state"] != state and state in ("delivered", "withdrawn"):
-            self._log_note(time.time_ns() if ts is None else ts, "note_" + state, note_id)
+        if state == "withdrawn" and row is not None and row["state"] != state:
+            self._log_note(time.time_ns() if ts is None else ts, "note_withdrawn", note_id)
 
     def mark_written(self, note_ids, now):
         for note_id in note_ids:
@@ -622,7 +622,11 @@ class Record:
         changes happened. None before schema 3."""
         if not self.has_table("changes"):
             return []
-        sql, args = "SELECT * FROM changes WHERE id > ?", [after_id]
+        # Earlier writers also logged delivery for copies cleared after another copy was heard.
+        # Only the copy taken from its slot has a recorded delivery time.
+        sql = ("SELECT * FROM changes WHERE id > ? AND (kind != 'note_delivered' OR EXISTS ("
+               "SELECT 1 FROM notes WHERE notes.id = changes.ref AND notes.delivered IS NOT NULL))")
+        args = [after_id]
         if since is not None:
             sql, args = sql + " AND ts >= ?", args + [since]
         sql += " ORDER BY id"
