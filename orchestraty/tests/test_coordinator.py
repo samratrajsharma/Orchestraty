@@ -67,6 +67,23 @@ def test_a_session_in_a_watched_repository_is_recorded(state, watched, git, coor
     assert c.step() == 0                                   # nothing read twice
 
 
+def test_an_unrecordable_timestamp_does_not_move_a_session(state, watched, git, tmp_path, coordinator):
+    other = tmp_path / "other"
+    git(watched, "worktree", "add", "-q", "-b", "other", str(other))
+    spool_event(state.root, "s1", "SessionStart", watched)
+    c = coordinator()
+    c.step()
+
+    spool_event(state.root, "s1", "PostToolUse", other, ts=2**64, tool_name="Edit",
+                file_path=str(other / "a.py"))
+    assert c.step() == 1
+
+    assert c.bad_lines == 1
+    assert same(c.record.session("s1")["worktree"], watched)
+    assert same(c.sessions["s1"]["worktree"], watched)
+    assert "s1" in c.livemap.sessions
+
+
 def test_two_worktrees_of_one_repository_are_one_repository(state, watched, git, tmp_path, coordinator):
     git(watched, "worktree", "add", "-q", "-b", "feat-b", str(tmp_path / "wt-b"))
     spool_event(state.root, "a", "SessionStart", watched)

@@ -696,6 +696,10 @@ class Coordinator:
         ts = line.get("ts")
         if not isinstance(ts, int) or isinstance(ts, bool):
             ts = self.now_ns()
+        elif not -(2**63) <= ts < 2**63:
+            self.bad_lines += 1
+            self.log.warning("A spool line has a timestamp outside the record's range")
+            return
         if agent == feedback.SPOOL_AGENT:
             if line.get("event") == "declare":
                 self.handle_declaration(line, ts)
