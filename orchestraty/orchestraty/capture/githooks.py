@@ -75,12 +75,24 @@ def dispatcher(hook, original, python=None, script=None):
     """The sh script for one hook. Without python and script it only passes through."""
     lines = ["#!/bin/sh",
              "# Orchestraty: runs the hook that was here before; for pre-push it first prints a one-line",
-             "# reminder of changes another session depends on. It never blocks: the earlier hook decides.",
+             "# reminder of changes another session depends on. The reminder never blocks a push.",
              "original=" + _sh_quote(_posix(original))]
     if python is not None:
         lines.append(" ".join([_sh_quote(_posix(python)), "-S", "-I", _sh_quote(_posix(script)), "git", hook,
                                '"$@"', "</dev/null"]))
-    lines += ['if [ -x "$original" ]; then exec "$original" "$@"; fi', "exit 0"]
+    lines.append('if [ -x "$original" ]; then exec "$original" "$@"; fi')
+    if hook == "push-to-checkout":
+        # Even a pass-through replaces the receive hook's built-in worktree update.
+        lines += [
+            "git update-index -q --ignore-submodules --refresh || exit 1",
+            "git diff-files --quiet --ignore-submodules -- || { echo 'Working directory has unstaged changes' >&2; exit 1; }",
+            "base=$(git rev-parse --verify --quiet HEAD) || base=$(git hash-object -t tree --stdin </dev/null) || exit 1",
+            'git diff-index --quiet --cached --ignore-submodules "$base" -- || '
+            "{ echo 'Working directory has staged changes' >&2; exit 1; }",
+            'exec git read-tree -u -m "$base" "$1"',
+        ]
+    else:
+        lines.append("exit 0")
     return "\n".join(lines) + "\n"
 
 
