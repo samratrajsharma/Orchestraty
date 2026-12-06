@@ -278,6 +278,7 @@ def test_the_coordinator_runs_the_check_and_both_sessions_hear(state, project, c
     config.watch(state, str(repo / ".git"))
     assert cli.main(["together", "on"]) == 2                               # no command yet
     command = f'"{sys.executable}" check.py ' + "x" * 130
+    label = command[:119] + "~"
     assert cli.main(["together", "set", command, "--timeout", "60"]) == 0
     assert cli.main(["together", "on"]) == 0
     assert together.settings(config.load(state), str(repo / ".git")) == {
@@ -292,7 +293,7 @@ def test_the_coordinator_runs_the_check_and_both_sessions_hear(state, project, c
             text = note["text"]
             assert text.startswith("Orchestraty: each passes alone, your working copy and that of another Claude "
                                    f"Code session (worktree {other}"), text
-            assert "fails with TypeError." in text
+            assert f"together `{label}` fails with TypeError." in text
             assert "takes 1 positional" not in text                         # the merged code's words stay out
             # the hook hands it over with a next step: the slot's earlier notes first, then this one
             for _ in range(3):
