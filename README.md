@@ -98,6 +98,8 @@ Mostly nothing. Notes go to the agents, not to you, and only when one session's 
 | At `git push` | One line when callers of a changed function are still on the old form. It never blocks the push |
 | Claude Code 2.1.287 or later | A status line, a highlighted band when an overlap is strong, and `/orch` to open a pane of every session |
 
+`orch status` shows times in the system's local time zone, and `orch ui` uses the browser's local time zone. JSON timestamps use UTC.
+
 ## Try it in five minutes
 
 1. Make two worktrees of a Python repository:

@@ -166,6 +166,8 @@ Tested with the fixtures in `tests/` and TypeScript 5.9.3, which `tests/fixtures
 
 ## The stable JSON interface
 
+`orch status` shows times in the system's local time zone, and `orch ui` uses the browser's local time zone. JSON timestamps use UTC.
+
 For other tools, `orch status --json` ([docs/status-json.md](docs/status-json.md)) and `orch events --json` ([docs/events-json.md](docs/events-json.md)) each carry a `schema` number. Within one schema number, fields are only added: none is removed, renamed or changes its type or meaning.
 
 ## Cloud agents' branches (level 0)

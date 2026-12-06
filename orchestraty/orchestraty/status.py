@@ -313,7 +313,7 @@ def _declared_line(d, limit=4):
     """One line for one declaration: what it names, until when, and the agent's task line."""
     paths = ", ".join(d["paths"][:limit]) + (f" (+{len(d['paths']) - limit} more)" if len(d["paths"]) > limit else "")
     names = f" ({', '.join(x.split('::')[-1] for x in d['symbols'][:limit])})" if d["symbols"] else ""
-    until = time.strftime("%H:%M", time.localtime(calendar.timegm(time.strptime(d["until"], "%Y-%m-%dT%H:%M:%SZ"))))
+    until = _local(d["until"])
     return f"declared: {paths}{names} until {until}" + (f': "{d["task"]}"' if d.get("task") else "")
 
 
@@ -385,7 +385,8 @@ def _unwatched_lines(unwatched):
     return lines
 
 
-def _local(iso, form="%H:%M"):
+def _local(iso, form="%Y-%m-%d %H:%M"):
+    """Format a UTC timestamp for the terminal in the system's local time."""
     return time.strftime(form, time.localtime(calendar.timegm(time.strptime(iso, "%Y-%m-%dT%H:%M:%SZ"))))
 
 
@@ -397,7 +398,7 @@ def _cloud_lines(cloud):
     if not f:
         lines.append("    not fetched yet" + ("" if cloud.get("on") else " (off)"))
     else:
-        when = _local(f["at"], "%Y-%m-%d %H:%M")
+        when = _local(f["at"])
         nxt = f" next at {_local(f['next'])}" if f.get("next") and cloud.get("on") else ""
         if f["ok"]:
             lines.append(f"    last fetch {when}: ok, {f['branches']} branch(es) match;{nxt}".rstrip(";"))

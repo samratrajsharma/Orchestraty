@@ -143,18 +143,25 @@ function ago (ms) {
   if (hr < 48) return hr + ' h ago'
   return Math.round(hr / 24) + ' days ago'
 }
-function clock (iso) {
-  if (!iso) return '—'
-  const d = new Date(iso)
-  return isNaN(d) ? '—' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+function localTime (value, options) {
+  if (!value) return '—'
+  const d = new Date(value)
+  return isNaN(d) ? '—' : d.toLocaleString([], options)
 }
-function stamp (iso) {
-  if (!iso) return '—'
-  const d = new Date(iso)
-  return isNaN(d) ? '—' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+function clock (value) {
+  return localTime(value, { hour: '2-digit', minute: '2-digit' })
+}
+function stamp (value) {
+  return localTime(value, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+}
+function localDateTime (value, seconds = false) {
+  const options = { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
+  if (seconds) options.second = '2-digit'
+  return localTime(value, options)
 }
 function since (iso) {
-  return iso ? h('time', { datetime: iso, 'data-since': iso, title: new Date(iso).toLocaleString() }, ago(Date.now() - Date.parse(iso))) : '—'
+  const at = Date.parse(iso)
+  return isNaN(at) ? '—' : h('time', { datetime: iso, 'data-since': iso, title: localDateTime(iso, true) }, ago(Date.now() - at))
 }
 function msText (ms) {
   if (ms === null || ms === undefined) return '—'
@@ -798,7 +805,7 @@ function feedItems () {
 }
 function feedRow (it, withNote) {
   return h('div', { class: 'item', 'data-anim': 'feed:' + it.key },
-    h('time', { datetime: it.at, title: new Date(it.at).toLocaleString() }, clock(it.at)),
+    h('time', { datetime: it.at, title: localDateTime(it.at, true) }, clock(it.at)),
     h('span', { class: 'kind ' + (it.cls || it.kind) }, icon(it.icon, 'sm')),
     h('div', { class: 'min0' }, it.href ? h('a', { href: it.href }, it.text) : h('span', {}, it.text),
       withNote && it.note ? h('div', { class: 'bubble' }, it.note) : null))
@@ -918,7 +925,7 @@ function sessionView () {
     h('dl', { class: 'facts card', style: null },
       h('dt', {}, 'Session id'), h('dd', {}, code(s.id)), h('dt', {}, 'Worktree'), h('dd', {}, code(s.worktree || '—')),
       h('dt', {}, 'Base commit'), h('dd', {}, code(s.base_commit || '—'), s.base_guessed ? ' (guessed)' : ''),
-      h('dt', {}, 'Started'), h('dd', {}, new Date(s.started).toLocaleString()), h('dt', {}, 'Last event'), h('dd', {}, since(s.last_event)),
+      h('dt', {}, 'Started'), h('dd', {}, localDateTime(s.started, true)), h('dt', {}, 'Last event'), h('dd', {}, since(s.last_event)),
       h('dt', {}, 'Last events'), h('dd', {}, d.events.slice(0, 12).map((e) => h('div', { class: 'mono' },
         stamp(e.ts) + '  ' + e.event + (e.tool_name ? ' ' + e.tool_name : '') + (e.file_path ? ' ' + relPath(s.worktree, e.file_path) : '')))))))
   return out
@@ -1046,7 +1053,7 @@ function claimRow (c, s) {
   return h('div', { class: 'row', 'data-anim': 'claim:' + c.id },
     h('div', { class: 'row-flex min0' }, s ? avatar(s, null, 'sm') : null,
       h('div', { class: 'min0' }, h('div', { class: 'title mono' }, describeClaim(c)),
-        h('div', { class: 'meta' }, (s ? 'for ' + sname(s) + ' · ' : '') + 'until ' + clock(c.until) + ' · ' + (c.hard ? 'hard: an edit there waits for its user' : 'soft: others hear before they edit')))),
+        h('div', { class: 'meta' }, (s ? 'for ' + sname(s) + ' · ' : '') + 'until ' + localDateTime(c.until) + ' · ' + (c.hard ? 'hard: an edit there waits for its user' : 'soft: others hear before they edit')))),
     h('button', { type: 'button', class: 'btn sm', 'data-key': 'release:' + c.id, onclick: () => releaseClaim(c) }, 'Release'))
 }
 function claimsView () {
@@ -1384,8 +1391,8 @@ function drawPop () {
     h('p', { class: 'meta' }, c && c.running ? 'Since ' + clock(c.since) + '. It watches ' + plural(liveSessions().length, 'live session', 'live sessions') + '. Nothing leaves this computer.'
       : 'It starts by itself with the next agent event, and stops when idle.'),
     h('div', { class: 'line' }, h('span', { class: 'dot' + (needs ? ' strong' : '') }), h('span', {}, needs ? plural(needs, 'strong overlap needs', 'strong overlaps need') + ' a look' : 'Nothing needs you')),
-    ui.lost ? h('div', { class: 'line' }, h('span', { class: 'dot off' }), h('span', {}, 'This page can’t reach orch ui' + (ui.lastOk ? ' since ' + clock(ui.lastOk.toISOString()) : ''))) : null,
-    h('p', { class: 'faint' }, ui.lastOk ? 'Updated ' + stamp(ui.lastOk.toISOString()) : ''),
+    ui.lost ? h('div', { class: 'line' }, h('span', { class: 'dot off' }), h('span', {}, 'This page can’t reach orch ui' + (ui.lastOk ? ' since ' + clock(ui.lastOk) : ''))) : null,
+    h('p', { class: 'faint' }, ui.lastOk ? 'Updated ' + stamp(ui.lastOk) : ''),
     needs ? h('button', { type: 'button', class: 'btn sm', onclick: () => { closeLayers(); go('#/') } }, 'Show them') : null].filter(Boolean))
 }
 function togglePop () {

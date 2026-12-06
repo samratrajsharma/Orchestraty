@@ -52,6 +52,22 @@ def test_a_prepared_push_line_is_listed_as_ready():
     assert line["note"] == "Check the caller"
 
 
+def test_a_claim_deadline_shows_the_browsers_local_date(monkeypatch):
+    monkeypatch.setenv("TZ", "Asia/Kolkata")
+    claim = {"id": 1, "target": "shop", "kind": "area", "until": "2026-11-13T22:42:57Z"}
+    rendered, date, local_day = dashboard_value({"claim": claim}, """
+(() => {
+  h = (tag, attrs, ...children) => children.join(' ')
+  const date = new Date(state.claim.until)
+  const text = date.toLocaleString([], {year: 'numeric', month: 'short', day: 'numeric',
+                                       hour: '2-digit', minute: '2-digit'})
+  return [claimRow(state.claim, null), text, date.getDate()]
+})()
+""")
+    assert local_day == 14
+    assert f"until {date}" in rendered
+
+
 def test_a_claim_note_names_the_target_in_activity(state_root, tmp_path):
     state = State(str(state_root))
     record = Record(state.record)

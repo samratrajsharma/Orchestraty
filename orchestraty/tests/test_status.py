@@ -93,6 +93,23 @@ def test_coordinator_start_is_shown_in_local_time(monkeypatch):
     assert data["coordinator"]["since"] == since
 
 
+def test_status_uses_the_local_calendar_date_for_deadlines(monkeypatch):
+    monkeypatch.setattr(time, "localtime", lambda seconds: time.gmtime(seconds + 5 * 3600 + 30 * 60))
+    before_midnight = "2026-11-13T18:15:00Z"
+    after_midnight = "2026-11-13T22:42:57Z"
+    declaration = {"paths": ["a.py"], "symbols": [], "task": "", "until": after_midnight}
+    claim = {"id": 1, "target": "b.py", "kind": "file", "hard": False, "until": after_midnight}
+    cloud = {"remote": "origin", "on": True, "patterns": [], "fetch": {
+        "at": before_midnight, "next": after_midnight, "ok": True, "branches": 1,
+    }}
+    assert "until 2026-11-14 04:12" in status._declared_line(declaration)
+    assert "until 2026-11-14 04:12" in status._claim_line(claim)
+    [_, fetch] = status._cloud_lines(cloud)
+    assert "last fetch 2026-11-13 23:45" in fetch
+    assert "next at 2026-11-14 04:12" in fetch
+    assert declaration["until"] == claim["until"] == cloud["fetch"]["next"] == after_midnight
+
+
 def test_status_reads_without_creating_a_record(state, repo):
     config.watch(state, str(repo / ".git"))
     data = status.collect(state)
