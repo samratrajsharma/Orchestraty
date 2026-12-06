@@ -256,14 +256,16 @@ def unchained(worktree):
     return [h for h in _hook_names(earlier) if not os.path.isfile(os.path.join(chain, h))]
 
 
-def missing_script(worktree):
-    """The hook script the chain's pre-push runs, when that script is not there (its state folder
-    was moved or deleted since, and each push prints an error); else None."""
+def hook_script(worktree):
+    """The state folder's hook script named by an installed push line, if there is one."""
     found = _installed_chain(worktree)
     if found is None:
         return None
+    path = os.path.join(found[2], "pre-push")
+    if not _ours(path):
+        return None
     try:
-        with open(os.path.join(found[2], "pre-push"), "r", encoding="utf-8") as fh:
+        with open(path, "r", encoding="utf-8") as fh:
             lines = fh.read().splitlines()
     except (OSError, UnicodeDecodeError):
         return None
@@ -273,8 +275,14 @@ def missing_script(worktree):
         except ValueError:
             continue
         if len(words) > 5 and words[1:3] == ["-S", "-I"] and words[4:6] == ["git", "pre-push"]:
-            return None if os.path.isfile(words[3]) else words[3]
+            return words[3]
     return None
+
+
+def missing_script(worktree):
+    """The script named by the installed push line when its state folder has moved or gone."""
+    script = hook_script(worktree)
+    return script if script and not os.path.isfile(script) else None
 
 
 def _set_hooks_path(top, value):

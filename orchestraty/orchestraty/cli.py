@@ -74,9 +74,11 @@ def cmd_init(args):
     print("orch init will:")
     print(f"  - copy the hook script to {state.hook_script}")
     print(f"  - add hooks for {len(hooks.EVENTS)} Claude Code events to {path}")
-    for root in hooks.other_states(current, state.hook_script):
+    previous_states = hooks.other_states(current, state.hook_script)
+    for root in previous_states:
         print(f"  - take out of it the hooks and the mod of the state folder {root}, which an orch init with another")
         print("    ORCH_HOME added, so no event is recorded twice (that folder itself stays)")
+    _show_push_hook_move(args, previous_states)
     if mod:
         print(f"  - load Orchestraty's Claude Code mod from {state.mod}: a status line, a band for strong")
         print("    overlaps, a pane and /orch (Claude Code 2.1.287 or later; --no-mod leaves it out)")
@@ -98,7 +100,7 @@ def cmd_init(args):
         print("Sessions started from now on are seen; restart running sessions to include them.")
     if args.project:
         _offer_exclude(state, path, args.yes)
-    return _init_rest(args, state, python)
+    return _init_rest(args, state, python, previous_states)
 
 
 def _remember_settings(state, path, changed):
@@ -114,6 +116,7 @@ def _init_for_plugin(args, state, path, python, wake, current, plugin_id):
     """orch init with Claude Code's Orchestraty plugin installed: the plugin holds the hooks and
     the mod, so none go into the settings file; orch init installs the hook script and turns
     the plugin's hooks on."""
+    previous_states = hooks.other_states(current, state.hook_script)
     earlier = hooks.without_orchestraty(current, state.hook_script, state.mod) != current
     print(f"Claude Code's Orchestraty plugin is installed ({plugin_id}). It holds the hooks for "
           f"{len(hooks.EVENTS)} Claude Code events and the mod, so orch init adds no hooks to {path}.")
@@ -123,6 +126,7 @@ def _init_for_plugin(args, state, path, python, wake, current, plugin_id):
     if earlier:
         print(f"  - take out of {path} the hooks and the mod an earlier orch init added, so nothing runs twice")
         print(f"    (the current file is copied to {state.backups} first)")
+    _show_push_hook_move(args, previous_states)
     if args.no_mod:
         print("    (--no-mod changes nothing here: the mod comes with the plugin)")
     if os.name == "nt":
@@ -146,10 +150,17 @@ def _init_for_plugin(args, state, path, python, wake, current, plugin_id):
         print("The plugin's hooks are on."
               + (f" Took the earlier hooks out of {path}. Backup: {saved}" if saved else ""))
         print("Sessions started from now on are seen; restart running sessions to include them.")
-    return _init_rest(args, state, python)
+    return _init_rest(args, state, python, previous_states)
 
 
-def _init_rest(args, state, python):
+def _show_push_hook_move(args, previous_states):
+    if previous_states and not args.no_git_hooks:
+        print("  - move the push line in watched repositories that still use the previous state folder")
+
+
+def _init_rest(args, state, python, previous_states=()):
+    if not args.no_git_hooks:
+        _move_push_hooks(state, python, previous_states)
     if getattr(args, "nested", False):
         return 0
     _restart_older_coordinator(state)
@@ -178,6 +189,8 @@ def _init_all(args):
     print("Set up Orchestraty in the user config for Claude Code, Codex, and Antigravity:")
     print(f"  Claude Code: {_settings_target(args)}\n  Codex: {codex.config_path()}\n"
           f"  Antigravity: {antigravity.config_path()}")
+    if not args.no_git_hooks:
+        print("Existing push lines that use a replaced state folder move with its hooks.")
     if not confirm("Install all three integrations?", args.yes):
         print("Nothing changed.")
         return 1
@@ -303,9 +316,11 @@ def _init_agent(args):
     if os.name == "nt" and not os.path.exists(state.hook_script) and not shell._plain(state.hook_script):
         print("    (the hook script's path is written in its short 8.3 form, which needs no quotes, where the volume")
         print("    keeps one: a path has it only once the script is there)")
-    for root in adapter.other_states(current, state.hook_script):
+    previous_states = adapter.other_states(current, state.hook_script)
+    for root in previous_states:
         print(f"  - take out of it the hooks of the state folder {root}, which an orch init with another ORCH_HOME")
         print("    added, so no event is recorded twice (that folder itself stays)")
+    _show_push_hook_move(args, previous_states)
     if os.path.exists(path):
         print(f"    (other hooks there are kept; the current file is copied to {state.backups} first)")
     print(_agent_scope(args, adapter) + " " + PRIVACY)
@@ -332,7 +347,7 @@ def _init_agent(args):
         print("Conversations started from now on are seen.")
     if args.project:
         _offer_exclude(state, path, args.yes)
-    return _init_rest(args, state, python)
+    return _init_rest(args, state, python, previous_states)
 
 
 def _offer_exclude(state, path, assume_yes):
@@ -383,6 +398,38 @@ def _append_exclude(state, exclude, rel):
         before = fh.read()
     with open(exclude, "ab") as fh:
         fh.write((b"" if not before or before.endswith(b"\n") else b"\n") + ("/" + rel + "\n").encode("utf-8"))
+
+
+def _move_push_hooks(state, python, previous_states):
+    """Move push lines that still belong to one of the state folders init replaced."""
+    if not previous_states:
+        return
+    from orchestraty import config, gitio
+    from orchestraty.capture import githooks
+    from orchestraty.uninstall import worktrees
+
+    for root in previous_states:
+        if not os.path.isabs(root):
+            continue
+        previous = State(root)
+        for common in config.load(previous)["repos"]:
+            if not os.path.isdir(common):
+                continue
+            for top in worktrees(common):
+                try:
+                    if not _same_folder(githooks.hook_script(top), previous.hook_script):
+                        continue
+                    if config.is_excluded(config.load(state), common):
+                        print(f"Run orch unwatch in {top} to remove its push line before deleting {root}.")
+                        break
+                    config.watch(state, common)
+                    githooks.install(top, python, state.hook_script)
+                except (gitio.GitError, gitio.UntrustedRepositoryError, githooks.Refused, OSError) as exc:
+                    print(f"Could not move the push line in {top}: {exc}. Run orch init there before "
+                          f"deleting {root}.", file=sys.stderr)
+                else:
+                    print(f"Moved the push line in {top} to {state.root}.")
+                break
 
 
 def _git_chain_here(state, python, assume_yes):

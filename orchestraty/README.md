@@ -234,7 +234,7 @@ Checked with `claude plugin validate --strict` (Claude Code 2.1.309). Installed 
 
 ## Where state lives
 
-One folder per user and environment, never inside a repository: `%USERPROFILE%\.orchestraty` on Windows, `$XDG_STATE_HOME/orchestraty` (by default `~/.local/state/orchestraty`) elsewhere. `ORCH_HOME` overrides it; after changing it, run `orch init` again (for each agent): it moves the hooks to the new folder. Before you delete the old folder, also run `orch init` in each repository it watched, which moves the push line to the new folder (or `orch unwatch` there; `orch doctor` in such a repository says so); otherwise each `git push` there prints Python's "can't open file" for the old folder's hook script. Windows and each WSL distribution have their own folder.
+One folder per user and environment, never inside a repository: `%USERPROFILE%\.orchestraty` on Windows, `$XDG_STATE_HOME/orchestraty` (by default `~/.local/state/orchestraty`) elsewhere. `ORCH_HOME` overrides it; after changing it, run `orch init` again (for each agent): it moves the hooks to the new folder. When `orch init` finds the previous state folder in the installed hooks, it updates the push lines that still use that folder and carries those watched repositories into the new state. `--no-git-hooks` skips the push-line move. Keep the previous folder until the move finishes. If a repository still points to it, run `orch init` there to move its push line or `orch unwatch` there to remove it. `orch doctor` in that repository can check the path. Windows and each WSL distribution have their own folder.
 
 ## Rules
 
