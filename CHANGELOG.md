@@ -6,6 +6,9 @@ Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestr
 
 ### Fixed
 
+- A host that accepts a record's custom ref but hides it from readers no longer leaves teammates blind: after each custom-ref push the writer fetches the ref back through the fetch URL, and a ref readers cannot see sends the record to `orchestraty/records`. A failed connection keeps the record where it was and sends it again after 30 seconds, doubling after each failure in a row, at most once an hour.
+- When the remote refuses `orchestraty/records` too, `orch team log` and `orch doctor` name the branch and say how to allow pushes to it (and force pushes, for compaction).
+- The visibility check follows Azure Repos SSH URLs (`ssh.dev.azure.com:v3/...`) to their `https://dev.azure.com/.../_git/...` form and GitLab's `altssh` host to `gitlab.com`, and asks with none of your git settings. URLs shown in status, doctor and push results carry no user name, token, query or fragment; git still uses the remote's URL as configured.
 - When the remote could not be reached over ssh (or its path was gone), git's "Could not read from remote repository" was taken for a damaged shadow repository, which was then made afresh: everything fetched (the cloud agents' branches) was thrown away while offline. Only a missing object counts as damage now, and an outage keeps what was fetched.
 - Two sessions that changed the same function on lines apart (or made the same change) no longer get an O2: git merges such changes without a conflict. O1 still says both touched the file.
 - A call that unpacks a literal, as `f(*(1,))`, counts as that many arguments, so a parameter made keyword-only is no longer taken to break it.
@@ -39,7 +42,8 @@ Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestr
 - `orch team on --remote` switches to the remote it names.
 - `orch ui` shows teammates' committed, unmerged branches in Projects and Sessions, team notes in Activity, and on each repository's Settings card what is shared and who can read it; all of it hidden while team sync is off.
 - The README's Teams section (setting up and stopping team sync, what is shared and what never is, annotated `policy.yml` and `people.yml`), help for every `orch team` action, and doctor and status lines that say what is shared and with whom.
-- `scripts/two_machines.py`: two machines on one computer through their installed hooks (discovery, the team note in all three agents, an outage, a merge); `--remote URL` runs it against a throwaway repository on a real host.
+- `scripts/two_machines.py`: two machines on one computer through their installed hooks (discovery, the team note in all three agents, an outage, a squash merge); `--remote URL` runs it against an empty private repository on a real host, refusing one that holds anything, and follows its default branch.
+- [docs/git-hosts.md](orchestraty/docs/git-hosts.md): GitLab.com, Bitbucket Cloud, Azure DevOps, Gitea and Forgejo: URL forms, the permissions `orchestraty/records` needs, `[skip ci]`, and how to check a host with a throwaway repository.
 
 ### Changed
 

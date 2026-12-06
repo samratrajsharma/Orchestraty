@@ -276,7 +276,8 @@ denies `.env`, `.env.*`, `*.env`, `.envrc`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, 
 identifies writers. Access to the records follows the repository's Git permissions. A
 public repository needs `visibility: public` and `public_sync: true`. For supported HTTPS
 or SSH remotes, the anonymous-read check can keep sync off when the policy says private
-and the remote is readable without credentials. Records are unsigned. Someone with push
+and the remote is readable without credentials. It asks over HTTPS with no credentials and
+none of your git settings, and knows the Azure Repos and GitLab SSH forms. Records are unsigned. Someone with push
 access can try to write a record under another person's name. See [SECURITY.md](../SECURITY.md#between-teammates).
 
 ### What a teammate sees
@@ -337,20 +338,36 @@ coordinator starts. It reads teammates' records at startup and about every two m
 the coordinator runs. `orch team push` sends the record by hand and retries the custom ref.
 
 A device normally writes to `refs/orchestraty/<handle>/<device>`. A plain clone or fetch
-does not bring those custom refs. If the host hides or refuses them, the writer can use the
-`orchestraty/records` branch. This is an ordinary Git branch that contains record files
-only. The next changed record tries the custom ref again. Readers check both places and
-use the newest sequence. The fallback branch is compacted after it grows past 100 commits
-by default. Old records can age out. See the team data under `team.sessions` and `team.fetch`
-in the [status JSON reference](docs/status-json.md).
+does not bring those custom refs. After a custom-ref push, the writer fetches the ref back
+through the remote's fetch URL. If the host refuses the ref, or accepts it but hides it from
+readers, the record goes to the `orchestraty/records` branch. This is an ordinary Git branch
+that contains record files only. The next changed record tries the custom ref again. Readers
+check both places and use the newest sequence. The fallback branch is compacted after it grows
+past 100 commits by default, which needs force pushes on that branch. Old records can age out.
+See the team data under `team.sessions` and `team.fetch` in the [status JSON reference](docs/status-json.md).
 
-The record push uses the credentials available to the background Git process. If those
-credentials need a password prompt or a touch, the push can fail. A credential helper or
-`core.sshCommand` set only in the working repository's config is unavailable to that
-process. Status and doctor show the result of the last push and read. Team sync has been
-tested with local bare repositories.
+If the remote refuses the records branch too, `orch team log` and `orch doctor` say so and how
+to allow pushes to `orchestraty/records`. A failed connection keeps the record where it was:
+it goes again after 30 seconds, then after a minute, two, and so on, at most once an hour.
+
+The record push uses the credentials available to the background Git process, including
+any user name or token in the remote's URL. If those credentials need a password prompt or
+a touch, the push can fail. A credential helper or `core.sshCommand` set only in the working
+repository's config is unavailable to that process. Status, doctor, `orch team log` and
+Orchestraty's own files never show a URL's user name, token or query string. Team sync has
+been tested with local bare repositories and with GitHub.
+
+### Other git hosts
+
+Team sync needs nothing on the host besides the repository's remote. For GitLab.com,
+Bitbucket Cloud, Azure DevOps, Gitea and Forgejo, [docs/git-hosts.md](docs/git-hosts.md)
+lists their URL forms, the branch permissions `orchestraty/records` needs, their `[skip ci]`
+support, and how to check a host with a throwaway repository.
 
 ### Keep record pushes out of CI
+
+Record commits carry `[skip ci]`, which GitLab CI/CD, Bitbucket Pipelines, Azure Pipelines,
+Gitea Actions and Forgejo Actions honour for ordinary push workflows.
 
 For a GitHub Actions workflow that runs on branch pushes, add this rule to its `push` trigger.
 The exclusion applies to ordinary record pushes and to compaction pushes.
