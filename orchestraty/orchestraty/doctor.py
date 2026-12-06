@@ -128,7 +128,7 @@ def state_check(state, environ=None):
         return problem(f"state folder: {state.root} cannot be written to ({type(failed[1]).__name__})",
                        "give your user write access to it, or set ORCH_HOME to a folder it can write")
     if failed:
-        return problem(f"state folder: {state.root} can be written to, but files cannot be deleted in it "
+        return problem(f"state folder: files in {state.root} cannot be deleted "
                        f"({type(failed[1]).__name__})",
                        "give your user the right to delete files in it (the coordinator replaces and removes files "
                        "there), or set ORCH_HOME to a folder where it can")
@@ -140,8 +140,11 @@ def cannot_write(folder):
     error), or None when both work. One try, with a name of its own: tempfile tries again on
     Windows after a PermissionError for as long as os.access says the folder is writable, which
     it says whatever the folder's access list denies, so it would try 2**31 names. The probe
-    files of earlier runs that could not delete them are deleted first, where that works now."""
-    _remove_old_probes(folder)
+    files of earlier runs are deleted first. If one still cannot be deleted, it already shows
+    the problem and another probe would just leave another file behind."""
+    blocked = _remove_old_probes(folder)
+    if blocked is not None:
+        return "delete", blocked
     probe = os.path.join(folder, f".orch-doctor-{os.getpid()}-{os.urandom(4).hex()}")
     try:
         os.close(os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
@@ -161,12 +164,17 @@ def _remove_old_probes(folder):
         names = os.listdir(folder)
     except OSError:
         return
+    blocked = None
     for name in names:
-        if _PROBE.fullmatch(name):
+        path = os.path.join(folder, name)
+        if _PROBE.fullmatch(name) and os.path.isfile(path):
             try:
-                os.remove(os.path.join(folder, name))
-            except OSError:
+                os.remove(path)
+            except FileNotFoundError:
                 pass
+            except OSError as exc:
+                blocked = blocked or exc
+    return blocked
 
 
 def record_check(state):
