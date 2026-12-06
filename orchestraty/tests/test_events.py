@@ -10,6 +10,7 @@ from helpers import spool_event
 from orchestraty import cli, config, declarations, events
 from orchestraty.capture.hook import take_slot
 from orchestraty.coordinator import main as cmain
+from orchestraty.coordinator.record import Record
 from orchestraty.delivery import slots
 from orchestraty.paths import State
 
@@ -149,6 +150,15 @@ def test_following_a_record_that_does_not_exist_yet_waits_for_it(state):
     assert events.run(state, out, follow=True, keep_going=lambda: False, sleep=lambda s: None) == 0
     assert out.getvalue() == ""
     assert cli.main(["events", "--once"]) == 0
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf", "1e30", "9999999999999d", "9999-01-01T00:00:00Z"])
+def test_events_rejects_a_since_time_the_record_cannot_use(state, capsys, value):
+    Record(state.record).close()
+    assert cli.main(["events", f"--since={value}"]) == 2
+    result = capsys.readouterr()
+    assert "outside the supported time range" in result.err
+    assert result.out == ""
 
 
 def test_parse_since():
