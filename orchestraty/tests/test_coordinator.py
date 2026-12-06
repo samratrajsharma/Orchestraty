@@ -84,6 +84,48 @@ def test_an_unrecordable_timestamp_does_not_move_a_session(state, watched, git, 
     assert "s1" in c.livemap.sessions
 
 
+def test_a_rejected_line_leaves_the_session_at_its_original_worktree(state, watched, git, tmp_path,
+                                                                    coordinator, monkeypatch):
+    other = tmp_path / "other"
+    git(watched, "worktree", "add", "-q", "-b", "other", str(other))
+    spool_event(state.root, "s1", "SessionStart", watched)
+    c = coordinator()
+    c.step()
+
+    with (watched / "a.py").open("a", encoding="utf-8") as source:
+        source.write("\nadded = True\n")
+    spool_event(state.root, "s1", "PostToolUse", watched, tool_name="Edit", tool_use_id="keep",
+                file_path=str(watched / "a.py"))
+    spool_event(state.root, "s1", "PostToolUse", other, tool_name="Edit", tool_use_id="move",
+                file_path=str(other / "b.py"))
+    add_event = c.record.add_event
+    reached_worktrees = []
+
+    def reject_move(line, detail=None):
+        if line["tool_use_id"] == "move":
+            reached_worktrees.append(c.sessions["s1"]["worktree"])
+            raise ValueError("this line could not be recorded")
+        return add_event(line, detail)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(c.record, "add_event", reject_move)
+        assert c.step() == 2
+    [moved_to] = reached_worktrees
+    assert same(moved_to, other)
+    assert c.bad_lines == 1
+    assert same(c.record.session("s1")["worktree"], watched)
+    assert same(c.sessions["s1"]["worktree"], watched)
+    assert same(c.livemap.views["s1"].worktree, watched)
+    assert "a.py" in c.record.changes("s1")[0]
+    assert [e["tool_use_id"] for e in c.record.events("s1") if e["tool_use_id"]] == ["keep"]
+
+    spool_event(state.root, "s1", "PostToolUse", other, tool_name="Edit", tool_use_id="accepted",
+                file_path=str(other / "b.py"))
+    assert c.step() == 1
+    assert same(c.livemap.views["s1"].worktree, other)
+    assert "a.py" not in c.record.changes("s1")[0]
+
+
 def test_two_worktrees_of_one_repository_are_one_repository(state, watched, git, tmp_path, coordinator):
     git(watched, "worktree", "add", "-q", "-b", "feat-b", str(tmp_path / "wt-b"))
     spool_event(state.root, "a", "SessionStart", watched)

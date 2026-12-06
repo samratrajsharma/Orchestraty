@@ -670,28 +670,43 @@ class Coordinator:
     def handle_line(self, agent, raw):
         """handle() one spool line in a savepoint of its own. A line that cannot be recorded is
         set aside (a bad line, logged) and only what it wrote is undone, so the other lines read
-        with it are kept; a session it made is forgotten too. The record failing itself (disk
-        full, a damaged file), or memory running out, fails the whole step instead, whose lines
-        are then read again."""
+        with it are kept and the session keeps its earlier state. If the record itself fails
+        (disk full, a damaged file) or memory runs out, the whole step is read again."""
         known = set(self.sessions)
+        sid, before = None, None
         try:
             with self.deliverer.keep_slots_on_failure(), self.record.savepoint():
-                self.handle(agent, raw)
+                try:
+                    line = json.loads(raw)
+                except ValueError:
+                    self.bad_lines += 1
+                    return
+                if isinstance(line, dict) and isinstance(line.get("session_id"), str):
+                    sid = line["session_id"]
+                    before = self.livemap.views.get(sid)
+                self.handle(agent, line)
         except Exception as exc:
             if _record_failed(exc):
                 raise
             self.bad_lines += 1
             self.log.exception("a spool line of %s was set aside: it could not be recorded", agent)
-            for sid in set(self.sessions) - known:
-                del self.sessions[sid]
-                self.livemap.forget(sid)
+            for new_sid in set(self.sessions) - known:
+                del self.sessions[new_sid]
+                self.livemap.forget(new_sid)
+            if sid in known:
+                saved = self.record.session(sid)
+                if saved is None:
+                    self.sessions.pop(sid, None)
+                    self.livemap.forget(sid)
+                else:
+                    session = self.sessions[sid]
+                    session.update(saved)
+                    if self.livemap.views.get(sid) is not before:
+                        self.livemap.forget(sid)
+                        if before is not None:
+                            self._track(session)
 
-    def handle(self, agent, raw):
-        try:
-            line = json.loads(raw)
-        except ValueError:
-            self.bad_lines += 1
-            return
+    def handle(self, agent, line):
         if not isinstance(line, dict) or not _storable(line):
             self.bad_lines += 1
             return
@@ -728,8 +743,9 @@ class Coordinator:
         if session is None:
             connections.record_event(self.record, agent, ts, issue)
             return
+        moved = False
         if event != "SessionEnd":
-            issue = self._follow(session, line, event, ts)
+            issue, moved = self._follow(session, line, event, ts)
         connections.record_event(self.record, agent, ts, issue)
         row = {c: line.get(c) if isinstance(line.get(c), str) else None
                for c in ("session_id", "tool_name", "tool_use_id", "cwd", "file_path")}
@@ -739,6 +755,9 @@ class Coordinator:
             self._took(session, line, ts)
         self.apply(session, event, line, ts)
         self.record.put_session(session)
+        if moved:
+            # Keep earlier edits in the old view if any of the writes above rejects this line.
+            self.livemap.forget(sid)
         if session["state"] != "live":
             self.livemap.forget(sid)
             self.deliverer.forget_session(sid)
@@ -825,9 +844,9 @@ class Coordinator:
         self._status_dirty = True
 
     def _follow(self, session, line, event, ts):
-        """Move to a watched worktree named by an edit, tool directory or changed session directory."""
+        """Follow an edit or directory change into a watched worktree. Return (issue, moved)."""
         if session["agent"] == LEVEL0_AGENT:
-            return None
+            return None, False
         cwd = _absolute(line.get("cwd"))
         worktree = session["worktree"]
         is_folder = snapshots.is_snapshot(session["base_commit"])
@@ -838,20 +857,19 @@ class Coordinator:
         for folder in targets:
             if (_inside(folder, worktree) and not _nested(folder, worktree)
                     and not (is_folder and os.path.lexists(os.path.join(worktree, ".git")) and not gitio.missing())):
-                return None
+                return None, False
             why, _, info = self._judge(folder)
             if info is not None:
                 self._move(session, info, cwd, ts)
-                return None
+                return None, True
             if why in ("git_error", "untrusted", "excluded", "not watched"):
                 issue = issue or why
-        return issue
+        return issue, False
 
     def _move(self, session, info, cwd, ts):
-        """Retire the old view and notes before the current event is attributed to its target worktree."""
+        """Record the change of worktree and withdraw the notes for the previous one."""
         self.log.info("session %s moved from %s to %s", session["id"][:8], session["worktree"], info["top"])
         self._ended_hooked(session)
-        self.livemap.forget(session["id"])
         self.deliverer.forget_session(session["id"])
         old_repo = session["repo_id"]
         rid = self.record.repo_id(info["common_dir"])
