@@ -112,13 +112,14 @@ class Deliverer:
         self.log = log
         self.now_ns = now_ns
         self._withdrawals = None
+        self._forgotten_folders = None
 
     @contextmanager
     def keep_slots_on_failure(self):
-        """Keep sibling slots until the record has committed the delivery that withdrew them."""
-        outer = self._withdrawals
-        withdrawn = []
-        self._withdrawals = withdrawn
+        """Keep withdrawn slots and their folders recoverable until the record commits."""
+        outer, outer_folders = self._withdrawals, self._forgotten_folders
+        withdrawn, folders = [], set()
+        self._withdrawals, self._forgotten_folders = withdrawn, folders
         try:
             yield
         except BaseException:
@@ -128,14 +129,17 @@ class Deliverer:
         else:
             if outer is not None:
                 outer.extend(withdrawn)
+                outer_folders.update(folders)
             else:
                 for _, parked in withdrawn:
                     try:
                         os.remove(parked)
                     except OSError:
                         self.log.warning("Could not remove a withdrawn note slot at %s", parked)
+                for folder in folders:
+                    shutil.rmtree(folder, ignore_errors=True)
         finally:
-            self._withdrawals = outer
+            self._withdrawals, self._forgotten_folders = outer, outer_folders
 
     # 1. findings -> notes
     def plan(self, finding, sessions, wake=False):
@@ -386,9 +390,13 @@ class Deliverer:
         """A session ended: take back its waiting notes and remove its folder."""
         for note in self.record.notes(session_id=session_id, states=("pending", "written")):
             if note["state"] == "written":
-                slots.withdraw(_abs(self.state, note["slot"]))
+                slots.withdraw(_abs(self.state, note["slot"]), self._withdrawals)
             self.record.set_note_state(note["id"], "withdrawn", self.now_ns())
-        shutil.rmtree(slots.folder(self.state, session_id), ignore_errors=True)
+        folder = slots.folder(self.state, session_id)
+        if self._forgotten_folders is None:
+            shutil.rmtree(folder, ignore_errors=True)
+        else:
+            self._forgotten_folders.add(folder)
 
     def fill(self, steer=False):
         """Write every free slot that has notes waiting, in the form its session's agent

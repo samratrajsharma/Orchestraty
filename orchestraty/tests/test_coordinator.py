@@ -490,6 +490,36 @@ def test_replaying_a_failed_delivery_keeps_other_notes_in_the_slot(state, watche
     assert b"Unrelated note" in hook.take_slot(stop_slot)
 
 
+def test_a_failed_session_end_leaves_its_waiting_slot_available_for_replay(state, watched, coordinator, monkeypatch):
+    import sqlite3
+
+    spool_event(state.root, "s1", "SessionStart", watched)
+    c = coordinator()
+    c.step()
+    stop = Path(slots.stop_slot(state, "s1"))
+    stop_rel = stop.relative_to(state.root).as_posix()
+    c.record.add_note("finding|waiting", "s1", "stop", stop_rel, "Waiting note", time.time_ns())
+    c.deliver()
+    payload = stop.read_bytes()
+    spool_event(state.root, "s1", "SessionEnd", watched)
+
+    def fail_save(changes):
+        assert not stop.exists()
+        raise sqlite3.OperationalError("database or disk is full")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(c.record, "save_positions", fail_save)
+        with pytest.raises(sqlite3.OperationalError):
+            c.step()
+
+    assert stop.is_file()
+    assert stop.read_bytes() == payload
+    assert c.record.notes(slot=stop_rel)[0]["state"] == "written"
+    assert c.step() == 1
+    assert c.record.notes(slot=stop_rel)[0]["state"] == "withdrawn"
+    assert not stop.parent.exists()
+
+
 def test_a_record_that_cannot_be_read_is_said_once_and_the_hooks_hold_off(state, watched):
     fast_config(state, repos=[str(watched / ".git")])
     Path(state.record).write_bytes(b"GARBAGE!" * 512)
