@@ -771,7 +771,8 @@ function feedItems () {
     if (f.resolved) out.push({ at: f.resolved, kind: 'overlap', icon: 'check', text: 'Resolved: ' + overlapTitle(f), href: '#/overlap/' + encodeURIComponent(f.key), key: 'r:' + f.key })
   }
   for (const p of (ui.push && ui.push.push) || []) {
-    out.push({ at: p.modified, kind: 'push', icon: 'push', text: 'git push' + (p.session ? ' from ' + N(p.session) : '') + ' went through with one line',
+    const label = p.session ? N(p.session) : baseName(p.worktree)
+    out.push({ at: p.modified, kind: 'push', icon: 'push', text: 'Push line ready' + (label ? ' for ' + label : ''),
       note: p.line, key: 'p:' + p.name })
   }
   for (const r of repos()) {
