@@ -110,11 +110,10 @@ def write(path, data):
     return True
 
 
-def withdraw(path):
-    """Take a waiting slot back. True when withdrawn; False when the hook took it first. On
-    Windows a file another process holds open cannot be renamed: the hook taking it, which
-    deletes it a moment later, or a scanner reading a new file; so a held file is tried again,
-    WITHDRAW_TRIES times in all, and only a file gone counts as taken."""
+def withdraw(path, pending=None):
+    """Take a waiting slot back. True when withdrawn, False when it was already taken or held.
+    Retry a rename of a file another process holds open on Windows. With a pending list, leave
+    the renamed file available while the record commits and append both paths to the list."""
     gone = "%s.%d.withdrawn" % (path, os.getpid())
     for attempt in range(WITHDRAW_TRIES):
         try:
@@ -126,7 +125,10 @@ def withdraw(path):
             if attempt == WITHDRAW_TRIES - 1:
                 return False
             time.sleep(0.02 * (attempt + 1))
-    os.remove(gone)
+    if pending is None:
+        os.remove(gone)
+    else:
+        pending.append((path, gone))
     return True
 
 

@@ -184,7 +184,7 @@ class Coordinator:
         lines = self.reader.poll()
         if lines or self.reader.changed:
             try:
-                with self.record.transaction():
+                with self.deliverer.keep_slots_on_failure(), self.record.transaction():
                     for agent, _path, raw in lines:
                         self.handle_line(agent, raw)
                     self.record.save_positions(self.reader.take_changes())
@@ -673,7 +673,7 @@ class Coordinator:
         are then read again."""
         known = set(self.sessions)
         try:
-            with self.record.savepoint():
+            with self.deliverer.keep_slots_on_failure(), self.record.savepoint():
                 self.handle(agent, raw)
         except Exception as exc:
             if _record_failed(exc):

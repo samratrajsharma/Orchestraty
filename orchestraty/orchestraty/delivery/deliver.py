@@ -61,6 +61,7 @@ import json
 import os
 import shutil
 import time
+from contextlib import contextmanager
 
 from orchestraty import adapters, claims
 from orchestraty.delivery import notes as templates
@@ -110,6 +111,31 @@ class Deliverer:
         self.record = record
         self.log = log
         self.now_ns = now_ns
+        self._withdrawals = None
+
+    @contextmanager
+    def keep_slots_on_failure(self):
+        """Keep sibling slots until the record has committed the delivery that withdrew them."""
+        outer = self._withdrawals
+        withdrawn = []
+        self._withdrawals = withdrawn
+        try:
+            yield
+        except BaseException:
+            for path, parked in reversed(withdrawn):
+                os.rename(parked, path)
+            raise
+        else:
+            if outer is not None:
+                outer.extend(withdrawn)
+            else:
+                for _, parked in withdrawn:
+                    try:
+                        os.remove(parked)
+                    except OSError:
+                        self.log.warning("Could not remove a withdrawn note slot at %s", parked)
+        finally:
+            self._withdrawals = outer
 
     # 1. findings -> notes
     def plan(self, finding, sessions, wake=False):
@@ -352,7 +378,7 @@ class Deliverer:
         for note in taken:
             for other in self.record.notes(finding_key=note["finding_key"], session_id=note["session_id"],
                                            states=("pending", "written")):
-                if other["state"] == "written" and slots.withdraw(_abs(self.state, other["slot"])):
+                if other["state"] == "written" and slots.withdraw(_abs(self.state, other["slot"]), self._withdrawals):
                     self.record.unwrite_slot(other["slot"])
                 self.record.set_note_state(other["id"], "delivered", ts)
 

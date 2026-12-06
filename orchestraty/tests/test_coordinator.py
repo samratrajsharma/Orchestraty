@@ -14,6 +14,7 @@ from orchestraty import cli, config
 from orchestraty.capture import hook, install
 from orchestraty.coordinator import main as cmain
 from orchestraty.coordinator.lock import Lock, touch
+from orchestraty.delivery import slots
 from orchestraty.paths import State
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
@@ -438,6 +439,38 @@ def test_lines_of_a_step_the_record_failed_are_read_again(state, watched, coordi
     monkeypatch.setattr(c.record, "save_positions", save)
     assert c.step() == 1                                   # read again, not lost
     assert [e["event"] for e in c.record.events("s1")] == ["SessionStart"]
+
+
+def test_replaying_a_failed_delivery_keeps_other_notes_in_the_slot(state, watched, coordinator, monkeypatch):
+    import sqlite3
+
+    spool_event(state.root, "s1", "SessionStart", watched)
+    c = coordinator()
+    c.step()
+    next_slot = slots.next_slot(state, "s1")
+    stop_slot = slots.stop_slot(state, "s1")
+    next_rel = Path(next_slot).relative_to(state.root).as_posix()
+    stop_rel = Path(stop_slot).relative_to(state.root).as_posix()
+    now = time.time_ns()
+    c.record.add_note("finding|first", "s1", "next", next_rel, "First note", now)
+    c.record.add_note("finding|first", "s1", "stop", stop_rel, "First note at stop", now)
+    c.record.add_note("finding|second", "s1", "stop", stop_rel, "Unrelated note", now)
+    c.deliver()
+    assert hook.take_slot(next_slot)
+    spool_event(state.root, "s1", "PostToolUse", watched, took="next")
+
+    def fail_save(changes):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(c.record, "save_positions", fail_save)
+        with pytest.raises(sqlite3.OperationalError):
+            c.step()
+
+    assert c.step() == 1
+    [other] = c.record.notes(finding_key="finding|second")
+    assert other["state"] == "written"
+    assert b"Unrelated note" in hook.take_slot(stop_slot)
 
 
 def test_a_record_that_cannot_be_read_is_said_once_and_the_hooks_hold_off(state, watched):
