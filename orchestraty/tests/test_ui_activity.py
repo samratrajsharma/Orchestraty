@@ -14,7 +14,7 @@ from test_ui_data import session_row
 APP = Path(__file__).resolve().parents[1] / "orchestraty" / "ui" / "static" / "app.js"
 
 
-def feed_items(state):
+def dashboard_value(state, expression):
     node = shutil.which("node")
     if node is None:
         pytest.skip("Node.js is needed to run the dashboard script")
@@ -24,12 +24,25 @@ const vm = require('node:vm')
 const state = JSON.parse(fs.readFileSync(0, 'utf8'))
 const app = fs.readFileSync(process.argv[1], 'utf8')
 const sandbox = { document: { documentElement: { dataset: {} }, addEventListener () {} }, state }
-const items = vm.runInNewContext(app + '\nObject.assign(ui, state); feedItems()', sandbox)
-console.log(JSON.stringify(items))
+const value = vm.runInNewContext(app + '\nObject.assign(ui, state); ' + process.argv[2], sandbox)
+console.log(JSON.stringify(value))
 """
-    result = subprocess.run([node, "-e", script, str(APP)], input=json.dumps(state), text=True,
+    result = subprocess.run([node, "-e", script, str(APP), expression], input=json.dumps(state), text=True,
                             capture_output=True, check=True, timeout=10)
     return json.loads(result.stdout)
+
+
+def feed_items(state):
+    return dashboard_value(state, "feedItems()")
+
+
+def test_the_demo_tour_is_loaded_only_on_its_own_page():
+    dashboard = dashboard_value({}, "urlsFor({name: 'home'}, true)")
+    tour = dashboard_value({}, "urlsFor({name: 'demo'}, true)")
+
+    assert "demo" not in dashboard
+    assert tour["demo"] == "/api/demo"
+    assert tour["findings"] == dashboard["findings"]
 
 
 def test_a_prepared_push_line_is_listed_as_ready():

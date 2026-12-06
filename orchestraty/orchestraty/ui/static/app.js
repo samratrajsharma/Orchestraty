@@ -240,14 +240,14 @@ function parseRoute () {
   if (name === 'session' && rest) return { name: 'session', id: rest, params }
   if (name === 'overlap' && rest) return { name: 'overlap', key: rest, params }
   if (name === 'notes') return { name: 'activity', params }
-  if (['projects', 'sessions', 'overlaps', 'activity', 'claims', 'merge', 'settings'].includes(name)) return { name, params }
+  if (['projects', 'sessions', 'overlaps', 'activity', 'claims', 'merge', 'settings', 'demo'].includes(name)) return { name, params }
   return { name: 'home', params }
 }
 
 function urlsFor (route, demo) {
   const want = {}
-  if (demo) want.demo = '/api/demo'
-  const n = route.name
+  if (demo && route.name === 'demo') want.demo = '/api/demo'
+  const n = route.name === 'demo' ? 'home' : route.name
   if (n === 'home' || n === 'overlaps' || n === 'activity') want.findings = '/api/findings?state=all'
   if (n === 'home' || n === 'activity') { want.notes = '/api/notes?'; want.push = '/api/push' }
   if (n === 'session') want.detail = '/api/sessions/' + encodeURIComponent(route.id)
@@ -267,7 +267,13 @@ async function poll () {
   const route = parseRoute()
   try {
     const status = await load('/api/status?ended=' + (ui.showAll ? 1 : 0))
-    const want = urlsFor(route, status.data && status.data.ui && status.data.ui.demo)
+    if (gen !== generation) return
+    const demo = status.data && status.data.ui && status.data.ui.demo
+    if (demo && !location.hash) {
+      location.replace('#/demo')
+      return
+    }
+    const want = urlsFor(route, demo)
     const got = await Promise.all(Object.entries(want).map(async ([k, url]) => [k, await load(url)]))
     if (gen !== generation) return                     // a newer poll took over (the route changed)
     const changed = ui.dirty || status.changed || got.some(([, r]) => r.changed)
@@ -297,6 +303,7 @@ async function navigate () {
   const route = parseRoute()
   const main = $('main')
   closeLayers()
+  if (route.name !== 'demo' && ui.demo) drawTour(route)
   if (route.name !== 'claims') { ui.claimOpen = false; ui.claimOpenSeen = false; ui.claimResult = null }
   clearTimeout(timer)
   const gen = ++generation                             // a poll on its way belongs to the old view
@@ -1326,6 +1333,7 @@ function drawSide (route) {
   const link = (id, text, ic, count, hot) => h('a', { class: 'nav', href: id === 'home' ? '#/' : '#/' + id, 'aria-current': current === id ? 'page' : null, title: text },
     icon(ic), h('span', { class: 'nav-label' }, text), count ? h('span', { class: 'count' + (hot ? ' hot' : '') }, String(count)) : null)
   side.replaceChildren(...PAGES.map(([id, text, ic]) => link(id, text, ic, counts[id], id === 'overlaps')),
+    ...(demoOn() ? [link('demo', 'Demo tour', 'play')] : []),
     h('div', { class: 'side-fill' }), link('settings', 'Settings', 'gear'),
     h('p', { class: 'side-foot' }, 'Local only. Nothing leaves this computer.'))
 }
@@ -1490,9 +1498,9 @@ function openHelp () {
 }
 
 // ------------------------------------------------------------------------------- the demo tour
-function drawTour () {
+function drawTour (route = ui.route) {
   const tour = $('tour')
-  const d = ui.demo
+  const d = route && route.name === 'demo' ? ui.demo : null
   const root = document.documentElement
   if (!d) {
     tour.hidden = true
