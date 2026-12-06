@@ -556,7 +556,13 @@ function noteWhen (n) {
   return n.kind
 }
 function noteHeadline (n) {
-  const about = symName(n.symbol) ? symName(n.symbol) + '()' : baseName(n.file)
+  let about = symName(n.symbol) ? symName(n.symbol) + '()' : baseName(n.file)
+  if (n.claim) {
+    const target = n.claim.target + (n.claim.kind === 'area' ? '/' : '')
+    about = 'the claim on ' + target + ' (#' + n.claim.id + ')'
+  } else if (n.rule === 'claim') {
+    about = 'claim #' + n.finding_key.split('|')[1]
+  }
   if (n.state === 'delivered') return N(n.session_id) + ' was told about ' + about + ' ' + noteWhen(n)
   if (n.state === 'withdrawn') return 'A note to ' + N(n.session_id) + ' about ' + about + ' was taken back'
   return 'A note waits for ' + N(n.session_id) + ' about ' + about + ', ' + noteWhen(n)
@@ -762,7 +768,7 @@ function feedItems () {
   for (const n of (ui.notes && ui.notes.notes) || []) {
     learn(ui.notes.sessions)
     out.push({ at: n.delivered || n.written || n.created, kind: 'note', icon: 'note', text: noteHeadline(n), note: n.text,
-      href: '#/overlap/' + encodeURIComponent(n.finding_key), key: 'n:' + n.id })
+      href: n.rule === 'claim' ? '#/claims' : '#/overlap/' + encodeURIComponent(n.finding_key), key: 'n:' + n.id })
   }
   for (const f of (ui.findings && ui.findings.findings) || []) {
     if (!inChosen(f.repository.common_dir) || (f.latent && !ui.showAll)) continue

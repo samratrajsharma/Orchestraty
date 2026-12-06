@@ -6,6 +6,11 @@ from pathlib import Path
 
 import pytest
 
+from orchestraty.coordinator.record import Record
+from orchestraty.paths import State
+from orchestraty.ui import data
+from test_ui_data import session_row
+
 APP = Path(__file__).resolve().parents[1] / "orchestraty" / "ui" / "static" / "app.js"
 
 
@@ -32,3 +37,22 @@ def test_a_prepared_push_line_is_listed_as_ready():
                                           "modified": "2026-12-06T12:00:00Z"}]}})
     assert line["text"] == "Push line ready for wt-a"
     assert line["note"] == "Check the caller"
+
+
+def test_a_claim_note_names_the_target_in_activity(state_root, tmp_path):
+    state = State(str(state_root))
+    record = Record(state.record)
+    try:
+        with record.transaction():
+            repo = record.repo_id(str(tmp_path / "repo" / ".git"))
+            record.put_session(session_row("A", repo, str(tmp_path / "wt-a")))
+            record.put_session(session_row("B", repo, str(tmp_path / "wt-b")))
+            claim = record.add_claim(repo, "A", "area", "shop", "", False, 100, 200)
+            record.add_note(f"claim|{claim}", "B", "edit", "notes/B/area/shop.json", "The claim note.", 110)
+            record.end_claim(claim, 200, "released")
+    finally:
+        record.close()
+
+    [line] = feed_items({"notes": data.notes_payload(state)})
+    assert f"about the claim on shop/ (#{claim})" in line["text"]
+    assert line["href"] == "#/claims"
