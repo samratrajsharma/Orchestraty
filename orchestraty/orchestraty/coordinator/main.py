@@ -512,6 +512,8 @@ class Coordinator:
         looks the same as last time (the same files, of the same size and time) is looked at
         less often, up to every LEVEL0_MAX_SECONDS; one that changed, every level0_seconds."""
         start, done = time.monotonic(), 0
+        busy = {os.path.normcase(s["worktree"]) for s in self.sessions.values()
+                if s["state"] == "live" and s["worktree"] and s["agent"] not in NO_NOTES}
         while self._tree_queue:
             in_turn, key, repo_id, tree, is_main, main_head = self._tree_queue[0]   # in_turn 0: due now
             if in_turn and budget is not None and done >= LEVEL0_MIN_PER_PASS \
@@ -520,16 +522,20 @@ class Coordinator:
             self._tree_queue.pop(0)
             done += 1
             seen = self._trees.get(key)
-            print_ = self._scan_tree(repo_id, tree, is_main, main_head, ())
+            print_ = self._scan_tree(repo_id, tree, is_main, main_head, busy)
             step = self.cfg["level0_seconds"]
             if seen is not None and print_ is not None and print_ == seen["print"]:
                 step = min(LEVEL0_MAX_SECONDS, max(step, seen["every"] * 2))
             self._trees[key] = {"repo": repo_id, "print": print_, "every": step, "next": time.monotonic() + step}
 
+    @staticmethod
+    def _plain_git_id(key):
+        return "git-" + hashlib.sha1(key.encode("utf-8", "surrogateescape")).hexdigest()[:12]
+
     def _scan_tree(self, repo_id, tree, is_main, main_head, busy):
         """Look at one worktree; returns what it looked like (None when git could not say)."""
         path = tree["path"]
-        sid = "git-" + hashlib.sha1(os.path.normcase(path).encode("utf-8", "surrogateescape")).hexdigest()[:12]
+        sid = self._plain_git_id(os.path.normcase(path))
         existing = self.sessions.get(sid)
         if os.path.normcase(path) in busy:
             if existing:
@@ -735,6 +741,11 @@ class Coordinator:
             self._ended_hooked(session)
             return
         if sid not in self.livemap.sessions:
+            if session["agent"] not in NO_NOTES and session["worktree"]:
+                key = os.path.normcase(session["worktree"])
+                plain = self.sessions.get(self._plain_git_id(key))
+                if plain:
+                    self._end(plain, "a hooked session works here")
             self._track(session)
         self.livemap.note_event(session, event, line)
 

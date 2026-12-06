@@ -640,6 +640,24 @@ def test_the_coordinator_leaves_once_another_orchestraty_is_installed(state, wat
     assert "Orchestraty 99.0.0 is installed now" in log
 
 
+def test_a_hooked_session_replaces_plain_git_before_the_next_worktree_scan(state, watched, git, tmp_path, coordinator):
+    tree = tmp_path / "tree"
+    git(watched, "worktree", "add", "-q", "-b", "tree", str(tree))
+    (tree / "new.py").write_text("x = 1\n", encoding="utf-8")
+    spool_event(state.root, "other", "SessionStart", watched)
+    c = coordinator()
+    c.step()
+    [plain] = [s for s in c.record.sessions() if s["agent"] == "git"]
+
+    spool_event(state.root, "hooked", "SessionStart", tree)
+    c._last_scan = time.monotonic()
+    c.step()
+
+    assert c.record.session("hooked")["state"] == "live"
+    assert c.record.session(plain["id"])["state"] == "ended"
+    assert plain["id"] not in c.livemap.sessions
+
+
 def test_a_plain_git_session_ends_when_its_worktree_folder_is_gone(state, watched, git, tmp_path, coordinator):
     import shutil
     gone = tmp_path / "gone"
