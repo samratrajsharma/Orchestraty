@@ -360,9 +360,11 @@ class Coordinator:
                     waiting = ((old["rule"] in ("O3", "O4") and graph_ready.get(old["receiver"]) is False)
                                or (old["rule"] == "O6" and base_ready.get(old["changer"]) is False)
                                or (old["rule"] == "O5" and any(routes_ready.get(s) is False for s in old["sessions"])))
-                    if not waiting:
-                        self.record.resolve_finding(old["key"], now)
-                        self.deliverer.withdraw(old["key"])
+                    # An index rebuild can only preserve a finding between live participants.
+                    if waiting and all(sid in views for sid in old["sessions"]):
+                        continue
+                    self.record.resolve_finding(old["key"], now)
+                    self.deliverer.withdraw(old["key"])
                 for f in found:
                     if self.record.put_finding(repo_id, f, now):
                         self.new_findings.append(f)
