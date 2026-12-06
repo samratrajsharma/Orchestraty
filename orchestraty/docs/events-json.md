@@ -43,4 +43,6 @@ What each kind adds. The session, finding or note is described as the record has
 | `claimed` | When the claim was made | `claim` (its number); `claim_kind`, `target`, `file`, `hard`, `until`, as `kind`, `target`, `file`, `hard` and `until` in [claims](status-json.md#claims) |
 | `claim_ended` | When it was released, expired or its session ended | as `claimed`; `ended`: why, `released`, `expired` or `session ended` |
 
+The same note ID can have more than one `note_written` event. If several notes share a slot and one is taken back, any remaining notes are written again. Count distinct note IDs to count messages.
+
 A note's text is never part of an event, and neither is a declaration's task line.
