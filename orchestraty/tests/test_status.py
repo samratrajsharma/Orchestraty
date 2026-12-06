@@ -83,6 +83,16 @@ def test_a_running_coordinator_is_reported(state):
     assert status.collect(state)["coordinator"] == {"running": False}
 
 
+def test_coordinator_start_is_shown_in_local_time(monkeypatch):
+    since = "2026-11-13T11:42:57Z"
+    local = time.struct_time((2026, 11, 13, 17, 12, 57, 4, 317, 0))
+    monkeypatch.setattr(time, "localtime", lambda seconds: local)
+    data = {"coordinator": {"running": True, "pid": 4242, "since": since}, "repositories": []}
+
+    assert "since 2026-11-13 17:12:57" in status.render(data)
+    assert data["coordinator"]["since"] == since
+
+
 def test_status_reads_without_creating_a_record(state, repo):
     config.watch(state, str(repo / ".git"))
     data = status.collect(state)

@@ -334,7 +334,8 @@ def render(data, wake=False):
     """The text of orch status; `wake`: whether wake is on (it says then who cannot be woken)."""
     c = data["coordinator"]
     if c["running"]:
-        lines = [f"Coordinator: running (pid {c.get('pid', '?')}, since {c.get('since', '?')})"]
+        since = _local(c["since"], "%Y-%m-%d %H:%M:%S") if c.get("since") else "?"
+        lines = [f"Coordinator: running (pid {c.get('pid', '?')}, since {since})"]
     else:
         lines = ["Coordinator: not running (a hook starts it with the next event)"]
     if not data["repositories"]:
