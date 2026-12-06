@@ -19,6 +19,7 @@ import pytest
 from helpers import run_hook, spool_lines
 from orchestraty import __version__, cli, doctor, paths, plugin
 from orchestraty.adapters import claude
+from orchestraty.capture.install import hook_python
 from orchestraty.mcp import register, tools
 from orchestraty.paths import State
 
@@ -366,7 +367,7 @@ def test_orch_init_with_the_plugin_adds_no_settings_hooks_and_says_so(tmp_path, 
     data = json.loads(settings.read_text(encoding="utf-8"))
     assert "hooks" not in data and claude.PLUGIN_DIRS not in data.get("env", {})
     state = State()
-    assert plugin.read_switch(state) == (sys.executable, False)
+    assert plugin.read_switch(state) == (hook_python(), False)
     assert os.path.isfile(state.hook_script)          # the script the command points at exists after install
     assert os.path.join("$s", "hooks", "hook.py").replace(os.sep, "/") in plugin.command("Stop")
     play()
@@ -494,10 +495,10 @@ def test_orch_config_wake_with_the_plugin_changes_its_switch_only(tmp_path, caps
     assert cli.main(["init", "--yes", "--no-git-hooks"]) == 0
     before = settings.read_bytes()
     assert cli.main(["config", "wake", "on"]) == 0
-    assert plugin.read_switch(State()) == (sys.executable, True)
+    assert plugin.read_switch(State()) == (hook_python(), True)
     assert settings.read_bytes() == before
     assert "Updated the plugin's hooks" in capsys.readouterr().out
     assert cli.main(["init", "--yes", "--no-git-hooks"]) == 0          # orch init keeps it
-    assert plugin.read_switch(State()) == (sys.executable, True)
+    assert plugin.read_switch(State()) == (hook_python(), True)
     assert cli.main(["config", "wake", "off"]) == 0
-    assert plugin.read_switch(State()) == (sys.executable, False)
+    assert plugin.read_switch(State()) == (hook_python(), False)
