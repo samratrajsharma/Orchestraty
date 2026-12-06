@@ -373,8 +373,14 @@ class Coordinator:
                     cause = max((self.sessions[s]["last_seen"] for s in f.sessions if s in self.sessions), default=now)
                     self.deliverer.add(f.as_dict(), self.sessions, cause, wake=self.cfg["wake"])
                 changed = {sid: list(views[sid].files) for sid in ids}
-                for c in self.record.claims(active_at=now, repo_id=repo_id):
+                active = self.record.claims(active_at=now, repo_id=repo_id)
+                for c in active:
                     self.deliverer.add_claim(c, self.sessions, changed)
+            try:
+                self.deliverer.write_claim_prompts(repo_id, active, self.sessions)
+            except OSError:
+                self._dirty_repos.add(repo_id)
+                raise
             self._together_jobs(repo_id, found)
             self._push_dirty = True
         return self.new_findings

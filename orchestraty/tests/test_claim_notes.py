@@ -190,9 +190,46 @@ def test_an_edit_in_a_hard_claimed_folder_asks_before_any_other_note_there(state
         first = json.loads(pre_edit(hook_script, "B", tops["B"], tops["B"] / "pkg" / "x.py"))["hookSpecificOutput"]
         assert first["permissionDecision"] == "ask" and f"hard claim #{area['id']}" in first["permissionDecisionReason"]
         second = json.loads(pre_edit(hook_script, "B", tops["B"], tops["B"] / "pkg" / "x.py"))["hookSpecificOutput"]
-        assert "permissionDecision" not in second and f"(claim #{mine['id']})" in second["additionalContext"]
+        assert second["permissionDecision"] == "ask"
+        assert f"(claim #{mine['id']})" in second["additionalContext"]
         settle(c)
         assert [n["state"] for n in claim_notes(c, "B")] == ["delivered", "delivered"]
+    finally:
+        c.close()
+
+
+@pytest.mark.parametrize("target,path,retry", [
+    ("a.py", "a.py", "a.py"),
+    ("pkg", "pkg/x.py", "pkg/deep/new.py"),
+])
+def test_every_edit_covered_by_a_hard_claim_asks_until_release(state, repo, git, tmp_path, hook_script,
+                                                             target, path, retry):
+    c, tops = start(state, repo, git, tmp_path)
+    try:
+        (tops["A"] / "pkg").mkdir()
+        cl = claim(state, c, target, "--hard", cwd=tops["A"])
+        for name in (path, path, retry):
+            raw = pre_edit(hook_script, "B", tops["B"], tops["B"] / name)
+            assert raw, "Each covered edit must get a prompt, even between coordinator passes"
+            assert json.loads(raw)["hookSpecificOutput"]["permissionDecision"] == "ask"
+        settle(c)
+        assert [n["state"] for n in claim_notes(c, "B")] == ["delivered"]
+        assert pre_edit(hook_script, "B", tops["B"], tops["B"] / "b.py") == b""
+        claims.append_release(state, str(repo / ".git"), claim_id=cl["id"])
+        settle(c)
+        assert pre_edit(hook_script, "B", tops["B"], tops["B"] / path) == b""
+    finally:
+        c.close()
+
+
+def test_a_hard_file_claim_asks_when_a_soft_note_is_already_waiting(state, repo, git, tmp_path, hook_script):
+    c, tops = start(state, repo, git, tmp_path)
+    try:
+        claim(state, c, "a.py", cwd=tops["A"])
+        hard = claim(state, c, "a.py::charge", "--hard", cwd=tops["A"])
+        out = json.loads(pre_edit(hook_script, "B", tops["B"], tops["B"] / "a.py"))["hookSpecificOutput"]
+        assert out["permissionDecision"] == "ask"
+        assert f"hard claim #{hard['id']}" in out["permissionDecisionReason"]
     finally:
         c.close()
 

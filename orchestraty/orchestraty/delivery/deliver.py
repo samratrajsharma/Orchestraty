@@ -57,6 +57,7 @@ hook took it, and those notes are delivered; then the next notes waiting for it 
 The push line: for each live session with an open O6 finding, hooked or plain git (a worktree
 an agent has left), ``push/<worktree key>.txt`` holds one line the git pre-push hook prints.
 """
+import json
 import os
 import shutil
 import time
@@ -200,6 +201,37 @@ class Deliverer:
                 out.append((sid, "next", slots.next_slot(self.state, sid),
                             templates.claimed(claim, claimer, before_edit=False)))
         return out
+
+    def write_claim_prompts(self, repo_id, active, sessions):
+        """Keep the permission prompts readable after the one-time notes have been taken."""
+        prompts = {}
+        for claim in active:
+            if not claim["hard"]:
+                continue
+            scope = "area" if claim["kind"] == "area" else "edit"
+            for sid, kind, _, text in self.plan_claim(claim, sessions):
+                if kind == "edit" and adapters.asks(sessions[sid]["agent"]):
+                    path = os.path.join(sessions[sid]["worktree"], *claims.path_of(claim).split("/"))
+                    key = scope + "/" + slots.file_key(path)
+                    prompts.setdefault(sid, []).append(f'{key}\t{claim["expires"]}\t{json.dumps(text)}\n')
+        for sid, session in sessions.items():
+            if session["repo_id"] != repo_id or session["state"] != "live" or not adapters.asks(session["agent"]):
+                continue
+            path = os.path.join(slots.folder(self.state, sid), "hard-claims")
+            try:
+                with open(path, "rb") as fh:
+                    previous = fh.read()
+            except FileNotFoundError:
+                previous = None
+            if sid not in prompts and previous is None:
+                continue
+            data = "".join(prompts.get(sid, ())).encode("ascii")
+            if data != previous:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                tmp = path + ".tmp"
+                with open(tmp, "wb") as fh:
+                    fh.write(data)
+                os.replace(tmp, path)
 
     def add_claim(self, claim, sessions, changed=None):
         """Make the notes a claim that holds calls for (not again for one already made, nor for a

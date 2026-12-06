@@ -503,6 +503,61 @@ def area_note(folder, areas, path, suffix):
     return None
 
 
+def claim_prompt(root, session, raw, agent, note):
+    """Add the active claim's question while keeping any one-time note's context."""
+    try:
+        path = os.path.join(root, "notes", session.decode("ascii"), "hard-claims")
+        with open(path, "rb") as fh:
+            prompts = fh.read().splitlines()
+    except OSError:
+        return note
+    paths = edit_files(raw, agent)
+    if not paths:
+        return note
+    now = time.time_ns()
+    active = {}
+    for line in prompts:
+        fields = line.split(b"\t", 2)
+        if len(fields) == 3 and fields[1].isdigit() and int(fields[1]) > now:
+            key, _, reason = fields
+            active.setdefault(key, reason)
+
+    reason = None
+    for path in paths:
+        reason = active.get(("edit/" + file_key(path)).encode("ascii"))
+        above, parent = path, os.path.dirname(path)
+        while not reason and parent and parent != above:
+            reason = active.get(("area/" + file_key(parent)).encode("ascii"))
+            above, parent = parent, os.path.dirname(parent)
+        if reason:
+            break
+    return claim_output(note, reason)
+
+
+def claim_output(note, reason):
+    """Use the pre-encoded JSON string from the claim file, keeping any edit context."""
+    raw = plain(note) if note else b""
+    detail = members(raw, members(raw, 0).get(b"hookSpecificOutput"))
+    if note and not detail:
+        return note
+    decision = string_at(note, detail.get(b"permissionDecision"))
+    if decision == b'"deny"' or (not reason and decision != b'"ask"'):
+        return note
+    start = detail.get(b"additionalContext")
+    end = value_end(raw, start) if start is not None else -1
+    context = note[start:end] if end >= 0 else None
+    output = b'{"hookSpecificOutput":{"hookEventName":"PreToolUse"'
+    if reason:
+        output += b',"permissionDecision":"ask","permissionDecisionReason":' + reason
+        if not context:
+            context = reason
+        elif decision != b'"ask"':
+            context = reason[:-1] + b"\\n\\n" + context[1:]
+    if context:
+        output += b',"additionalContext":' + context
+    return output + b'}}'
+
+
 def take_note(root, raw, event, session, agent=b"claude"):
     """(note, slot kind, the file whose slot it was) for the note this event takes, or
     (None, None, None). An edit event tries the slot of each file its tool changes, in order,
@@ -932,10 +987,13 @@ def record(root, agent, event, argv):
         raw = sys.stdin.buffer.read()
         if event == b"Wake":
             return wait_for_wake(root, agent, raw), None
-        note, kind, first = take_note(root, raw, event, session_of(raw, agent), agent)
+        session = session_of(raw, agent)
+        note, kind, first = take_note(root, raw, event, session, agent)
+        if event == b"PreToolUse" and session != b"nosession":
+            note = claim_prompt(root, session, raw, agent, note)
         name, line = event_line(raw, agent, event, time.time_ns(), os.getpid(), first)
         path = os.path.join(folder, name)
-        if note:
+        if kind:
             line = line[:-2] + b',"took":"' + kind + b'"}\n'
         append(path, line)
         start_coordinator(root, time.time())
