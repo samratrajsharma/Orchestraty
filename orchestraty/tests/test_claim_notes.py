@@ -332,7 +332,8 @@ def test_a_claim_that_ends_takes_back_its_notes(state, repo, git, tmp_path, hook
         c.close()
 
 
-def test_a_waiting_steer_note_keeps_its_reason_when_a_hard_claim_asks(state, repo, git, tmp_path, hook_script):
+def test_a_waiting_steer_denial_stands_and_the_hard_claim_asks_at_the_next_try(state, repo, git, tmp_path,
+                                                                               hook_script):
     c, tops = start(state, repo, git, tmp_path, steer=True)
     try:
         changed = tops["A"] / "a.py"
@@ -347,13 +348,12 @@ def test_a_waiting_steer_note_keeps_its_reason_when_a_hard_claim_asks(state, rep
 
         hard = claim(state, c, "b.py", "--hard", cwd=tops["A"])
         assert slot.read_bytes() == waiting
-        prompted = json.loads(pre_edit(hook_script, "B", tops["B"], target))["hookSpecificOutput"]
-        assert prompted["permissionDecision"] == "ask"
-        assert f"hard claim #{hard['id']}" in prompted["permissionDecisionReason"]
-        assert steer["permissionDecisionReason"] in prompted["permissionDecisionReason"]
-        assert steer["permissionDecisionReason"] in prompted["additionalContext"]
+        # the breaking change's denial is not softened into a question the user could wave through
+        stopped = json.loads(pre_edit(hook_script, "B", tops["B"], target))["hookSpecificOutput"]
+        assert stopped == steer
         retry = json.loads(pre_edit(hook_script, "B", tops["B"], target))["hookSpecificOutput"]
         assert retry["permissionDecision"] == "ask"
+        assert f"hard claim #{hard['id']}" in retry["permissionDecisionReason"]
     finally:
         c.close()
 

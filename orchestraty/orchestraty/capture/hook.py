@@ -535,14 +535,14 @@ def claim_prompt(root, session, raw, agent, note):
 
 
 def claim_output(note, reason):
-    """Use the pre-encoded JSON string from the claim file, keeping any edit context."""
+    """Use the pre-encoded JSON string from the claim file, keeping any edit context. A steering
+    denial waiting in the slot stands as it is: the edit stops, and the claim asks at the next try."""
     raw = plain(note) if note else b""
     detail = members(raw, members(raw, 0).get(b"hookSpecificOutput"))
     decision = string_at(note, detail.get(b"permissionDecision"))
-    if not reason and decision != b'"ask"':
+    if decision == b'"deny"' or (not reason and decision != b'"ask"'):
         return note
-    field = b"permissionDecisionReason" if decision == b'"deny"' else b"additionalContext"
-    start = detail.get(field)
+    start = detail.get(b"additionalContext")
     end = value_end(raw, start) if start is not None and raw[start:start + 1] == b'"' else -1
     context = note[start:end] if end >= 0 else None
     output = b'{"hookSpecificOutput":{"hookEventName":"PreToolUse"'
@@ -551,8 +551,7 @@ def claim_output(note, reason):
             context = reason
         elif decision != b'"ask"':
             context = reason[:-1] + b"\\n\\n" + context[1:]
-        prompt = context if decision == b'"deny"' else reason
-        output += b',"permissionDecision":"ask","permissionDecisionReason":' + prompt
+        output += b',"permissionDecision":"ask","permissionDecisionReason":' + reason
     if context:
         output += b',"additionalContext":' + context
     return output + b'}}'
