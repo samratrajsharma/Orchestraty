@@ -386,10 +386,29 @@ def _fnv1a64(text):
     return "%016x" % h
 
 
+def long_path(path):
+    """On Windows, a path written with 8.3 short names (it holds a "~") in its long form, as Windows
+    sees one file under both: the part of it that exists is expanded, the rest kept. Else the path."""
+    if os.name != "nt" or "~" not in path:
+        return path
+    import ctypes
+    buf = ctypes.create_unicode_buffer(32768)
+    head, tail = path, ""
+    while head:
+        n = ctypes.windll.kernel32.GetLongPathNameW(head, buf, 32768)
+        if 0 < n < 32768:
+            return os.path.join(buf.value, tail) if tail else buf.value
+        parent, name = os.path.split(head)
+        if parent == head or not name:
+            break
+        head, tail = parent, (os.path.join(name, tail) if tail else name)
+    return path
+
+
 def file_key(path):
     """The slot key of an absolute path: the same as orchestraty.delivery.slots.file_key (a
     test compares them), written again here because the hook imports nothing of ours."""
-    p = os.path.normpath(path).replace("\\", "/")
+    p = os.path.normpath(long_path(path)).replace("\\", "/")
     if sys.platform in ("win32", "darwin"):
         p = p.lower()
     tail = "".join(c if c in _KEY_SAFE else ("__" if c == "_" else "_%x_" % ord(c)) for c in p[-KEY_TAIL:])
