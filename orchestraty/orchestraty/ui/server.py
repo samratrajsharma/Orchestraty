@@ -553,6 +553,8 @@ class Handler(BaseHTTPRequestHandler):
         chosen = [(r, c) for r, _, c in cli._claims_now(self.server.state)[1] if c["id"] == cid]
         if not chosen:
             return 404, _err(f"no claim {cid} holds")
+        if claims.release_pending(self.server.state, cid):
+            return 409, _err(f"claim {cid} is already being released: the coordinator records it at its next pass")
         repo, claim = chosen[0]
         claims.append_release(self.server.state, repo["common_dir"], claim_id=cid)
         return 200, {"schema": data.SCHEMA, "released": cid,

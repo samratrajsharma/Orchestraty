@@ -268,7 +268,8 @@ def test_the_claim_tools_reach_the_record_through_the_coordinator(state, two):
     answers, _ = mcp(state, wa, initialize(), call(1, "release", target=f"#{held['id']}"),
                      call(2, "release", target="a.py::charge"))
     assert result(answers, 1)["structuredContent"]["released"] == [held["id"]]
-    assert result(answers, 2)["structuredContent"]["released"] == [held["id"]]  # the record has not heard yet
+    again = result(answers, 2)                                   # the record has not heard yet: it says so
+    assert again["isError"] is True and text_of(again).startswith(f"Already released: #{held['id']} ")
     c.step()
     assert c.record.claim(held["id"])["why"] == "released" and c.record.claims(active_at=time.time_ns()) == []
 

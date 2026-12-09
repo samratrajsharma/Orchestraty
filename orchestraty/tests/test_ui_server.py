@@ -318,6 +318,9 @@ def test_a_release_from_the_page_ends_the_claim_with_that_number(srv, state, rep
     assert code == 200 and out["released"] == cid and out["lines"][0] == "Released a.py."
     [line] = spooled(state, "release")
     assert (line["id"], line["repo"]) == (cid, common)
+    code, out = act(srv, "/api/release", {"id": cid})                # a double click: said, not written twice
+    assert code == 409 and "already being released" in out["error"]
+    assert len(spooled(state, "release")) == 1
     assert act(srv, "/api/release", {"id": cid + 1})[0] == 404
     for bad in ({}, {"id": "1"}, {"id": True}, {"id": 0}, {"id": 1, "x": 2}):
         assert act(srv, "/api/release", bad)[0] == 400, bad

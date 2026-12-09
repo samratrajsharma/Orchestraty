@@ -708,6 +708,11 @@ def release(ws, args):
             chosen = [c for c in mine if c["target"] == target]
     if not chosen:
         raise ToolError(f"No claim of this session on {templates.clean(ref, 200)} holds (status lists its claims).")
+    pending = [c for c in chosen if claiming.release_pending(ws.state, c["id"])]
+    chosen = [c for c in chosen if c not in pending]
+    if not chosen:
+        raise ToolError("Already released: " + ", ".join(f"#{c['id']} {templates.reserved(c)}" for c in pending)
+                        + ". The coordinator records it at its next pass.")
     common_dir = ws.common_dir(me)
     for c in chosen:
         claiming.append_release(ws.state, common_dir, claim_id=c["id"], session_id=me["id"], now=ws.now)
