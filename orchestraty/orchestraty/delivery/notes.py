@@ -277,7 +277,7 @@ def claimed(claim, claimer, before_edit=True, ask=None):
     it has changed that already (before_edit=False). `ask`, for a hard claim: True when this
     edit waits for the user's answer, False when the agent cannot be made to wait."""
     who = _who(claimer)
-    until = time.strftime("%H:%M", time.localtime(claim["expires"] / 1e9))
+    until = time.strftime("%Y-%m-%d %H:%M", time.localtime(claim["expires"] / 1e9))   # a claim can last into tomorrow
     number = int(claim["id"])
     how = "hard claim" if claim["hard"] else "claim"
     what = f"{who} has claimed {reserved(claim)} until {until} ({how} #{number})."

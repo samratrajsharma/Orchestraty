@@ -49,7 +49,8 @@ def _iso(seconds):
 
 
 def _hhmm(iso):
-    return time.strftime("%H:%M", time.localtime(calendar.timegm(time.strptime(iso, "%Y-%m-%dT%H:%M:%SZ"))))
+    """A UTC time as local date and time: a declaration or claim can last into tomorrow."""
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(calendar.timegm(time.strptime(iso, "%Y-%m-%dT%H:%M:%SZ"))))
 
 
 def _ago(seconds):

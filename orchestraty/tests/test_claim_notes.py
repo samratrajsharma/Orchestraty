@@ -78,7 +78,7 @@ def pre_edit(hook_script, sid, top, path):
 
 
 def until(cl):
-    return time.strftime("%H:%M", time.localtime(cl["expires"] / 1e9))
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(cl["expires"] / 1e9))
 
 
 def claim_notes(c, sid):
