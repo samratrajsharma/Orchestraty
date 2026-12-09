@@ -473,3 +473,15 @@ def test_check_before_edit_names_the_functions_another_session_only_added(state,
     assert r["structuredContent"]["others_added"] == ["refund"]
     assert "1 other live session(s) also changed this file (adding refund)" in text_of(r)
     assert "outside any function" not in text_of(r)
+
+
+def test_a_record_that_cannot_be_read_is_a_tool_error_that_says_so(state, repo, git, tmp_path):
+    config.watch(state, str(repo / ".git"))
+    os.makedirs(state.root, exist_ok=True)
+    with open(state.record, "wb") as fh:
+        fh.write(b"this is not a database" * 100)
+    answers, err = mcp(state, repo, initialize(), call(1, "status"), call(2, "who_is_changing", path="a.py"))
+    for rid in (1, 2):
+        r = result(answers, rid)
+        assert r["isError"] is True and "record cannot be read" in text_of(r) and "orch doctor" in text_of(r)
+    assert "the record cannot be read" in err
