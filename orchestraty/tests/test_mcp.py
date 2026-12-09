@@ -463,3 +463,13 @@ def test_a_server_in_the_main_checkout_answers_for_the_worktrees_inside_it(state
             ("M", "a.py"), ("X", "a.py"), ("X", "b.py"), ("Y", "b.py")]
     finally:
         c.close()
+
+
+def test_check_before_edit_names_the_functions_another_session_only_added(state, two):
+    c, wa, wb = two
+    edit(state, c, "B", wb, "b.py", (wb / "b.py").read_text(encoding="utf-8") + "\n\ndef refund(x):\n    return -x\n")
+    answers, _ = mcp(state, wa, initialize(), call(1, "check_before_edit", path="b.py"))
+    r = result(answers, 1)
+    assert r["structuredContent"]["others_added"] == ["refund"]
+    assert "1 other live session(s) also changed this file (adding refund)" in text_of(r)
+    assert "outside any function" not in text_of(r)
