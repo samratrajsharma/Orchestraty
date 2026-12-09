@@ -682,3 +682,13 @@ def test_an_earlier_orch_ui_is_named_and_this_one_starts_beside_it(srv, state, m
     assert ui_server.main(browser=False) == 0
     assert seen and seen[0] != srv.port
     assert "An earlier orch ui (before 0.1.4) still runs" in capsys.readouterr().out
+
+
+def test_a_body_with_a_lone_surrogate_is_a_400_and_never_a_broken_answer(srv):
+    for path, payload in (("/api/claims", {"session": "sess-a-1111", "target": "x\ud800"}),
+                          ("/api/claims", {"session": "s\ud800", "target": "a.py"}),
+                          ("/api/label", {"finding": "\ud800", "verdict": "real"})):
+        code, out = act(srv, path, payload)
+        assert code == 400 and "not text" in out["error"], (path, code, out)
+    from orchestraty.ui import server as ui_server
+    assert json.loads(ui_server._dump({"error": "x\ud800"}))                  # an answer can always be written

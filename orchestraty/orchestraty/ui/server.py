@@ -90,7 +90,23 @@ DEMO_DOCTOR = "The demo runs in a sandbox: run orch doctor in a terminal to chec
 
 
 def _dump(payload):
-    return json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    # backslashreplace: text that is not Unicode (a lone surrogate) can never break an answer
+    return json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8", "backslashreplace")
+
+
+def _not_text(value):
+    """Whether a JSON value holds a string that is not Unicode text (a lone UTF-16 surrogate)."""
+    if isinstance(value, str):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            return True
+        return False
+    if isinstance(value, dict):
+        return any(_not_text(k) or _not_text(v) for k, v in value.items())
+    if isinstance(value, list):
+        return any(_not_text(v) for v in value)
+    return False
 
 
 def _without(value, keys):
@@ -469,6 +485,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, "the body is not JSON")
         if not isinstance(body, dict):
             return self._error(400, "send a JSON object")
+        if _not_text(body):
+            return self._error(400, "send text: a string in the body holds a character that is not text")
         code, payload = self._answer(self._post, urlsplit(self.path).path, body)
         return self._send(payload, code)
 
