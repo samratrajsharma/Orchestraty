@@ -2,6 +2,7 @@
 orch events --json give, and status-json.md no field they do not."""
 import io
 import json
+import os
 import re
 import time
 from pathlib import Path
@@ -77,7 +78,8 @@ def test_the_json_docs_name_every_field(state, repo, git, tmp_path):
 
         # orch status --json, with the coordinator running
         Path(state.alive).touch()
-        Path(state.info).write_text(json.dumps({"pid": 1, "started": time.time(), "version": "0"}), encoding="utf-8")
+        Path(state.info).write_text(json.dumps({"pid": os.getpid(), "started": time.time(), "version": "0"}),
+                                    encoding="utf-8")
         data = status.collect(state)
         doc = tables("status-json.md")
         assert set(data) == set(doc["The object"])

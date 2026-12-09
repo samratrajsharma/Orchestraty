@@ -75,10 +75,10 @@ def test_a_running_coordinator_is_reported(state):
     os.makedirs(state.root)
     touch(state.alive)
     with open(state.info, "w", encoding="utf-8") as fh:
-        json.dump({"pid": 4242, "started": time.time() - 30, "version": "x"}, fh)
+        json.dump({"pid": os.getpid(), "started": time.time() - 30, "version": "x"}, fh)   # a live process
     c = status.collect(state)["coordinator"]
-    assert c["running"] and c["pid"] == 4242 and c["since"].endswith("Z")
-    assert "running (pid 4242" in status.render(status.collect(state))
+    assert c["running"] and c["pid"] == os.getpid() and c["since"].endswith("Z")
+    assert f"running (pid {os.getpid()}" in status.render(status.collect(state))
     os.utime(state.alive, (time.time() - 60, time.time() - 60))
     assert status.collect(state)["coordinator"] == {"running": False}
 
@@ -217,3 +217,31 @@ def test_a_together_result_with_a_replacement_character_goes_through_a_pipe(stat
     code, out, err = run_piped(monkeypatch, ["status"])
     assert code == 0 and b"Traceback" not in err
     assert "together it fails: test_caf� FAILED" in out.decode("utf-8")
+
+
+def test_a_coordinator_killed_a_moment_ago_is_not_running(state_root):
+    import subprocess
+    import sys
+    from orchestraty.paths import State
+    st = State(str(state_root))
+    os.makedirs(st.root, exist_ok=True)
+    proc = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True, text=True)
+    gone = int(proc.stdout)                                   # that process has ended
+    with open(st.alive, "w", encoding="utf-8") as fh:        # ...but its heartbeat is fresh
+        fh.write("x")
+    with open(st.info, "w", encoding="utf-8") as fh:
+        json.dump({"pid": gone, "started": time.time(), "version": "x"}, fh)
+    assert status._coordinator(st, time.time())["running"] is False
+    with open(st.info, "w", encoding="utf-8") as fh:
+        json.dump({"pid": os.getpid(), "started": time.time(), "version": "x"}, fh)
+    assert status._coordinator(st, time.time())["running"] is True
+    assert status.process_gone(gone) is True and status.process_gone(os.getpid()) is False
+
+
+def test_one_other_function_is_said_in_the_singular():
+    def changes(n):
+        return {"files": {"d.py": "M"}, "unattributed": [],
+                "symbols": [{"symbol": f"d.py::f{i}", "kind": "modified", "contract": "none", "reasons": []}
+                            for i in range(n)]}
+    assert status._summary(changes(1)) == "files: d.py; 1 other function changed"
+    assert status._summary(changes(2)) == "files: d.py; 2 other functions changed"

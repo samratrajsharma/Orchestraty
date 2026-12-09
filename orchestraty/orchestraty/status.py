@@ -33,7 +33,33 @@ def _iso(seconds):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
 
 
+def process_gone(pid):
+    """True when no process has this id now; False when one has it, or when that cannot be told."""
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = kernel32.OpenProcess(0x1000, False, pid)            # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ctypes.get_last_error() == 87                      # ERROR_INVALID_PARAMETER: no such process
+        try:
+            code = ctypes.c_ulong()
+            return bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value != 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def _coordinator(state, now):
+    """Whether the coordinator runs: its heartbeat is fresh and the process it names still exists
+    (one killed a moment ago leaves a fresh heartbeat behind)."""
     running = is_fresh(state.alive, STALE_SECONDS, now)
     out = {"running": running}
     if running:
@@ -43,6 +69,8 @@ def _coordinator(state, now):
             out.update(pid=info.get("pid"), since=_iso(info["started"]), version=info.get("version"))
         except (OSError, ValueError, KeyError, TypeError):
             pass
+        if process_gone(out.get("pid")):
+            out = {"running": False}
     return out
 
 
@@ -305,7 +333,7 @@ def _summary(changes, limit=4):
                  for c in sorted(marked, key=lambda c: (c["contract"] != "breaking", c["symbol"]))[:limit]]
         parts.append("contracts: " + ", ".join(shown) + (f" (+{len(marked) - limit} more)" if len(marked) > limit else ""))
     if modified:
-        parts.append(f"{len(modified)} other functions changed")
+        parts.append(f"{len(modified)} other function{'' if len(modified) == 1 else 's'} changed")
     return "; ".join(parts)
 
 
