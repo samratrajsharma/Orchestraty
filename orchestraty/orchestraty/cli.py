@@ -1018,13 +1018,16 @@ def cmd_feedback(args):
     return _save_shown("feedback", text, args.out, args.yes, "this feedback")
 
 
+MAX_DAYS = 3650               # ten years: a longer range reaches back past what the clock can say on Windows
+
+
 def _days(text):
     try:
         value = int(text)
     except ValueError:
         value = 0
-    if value < 1:
-        raise argparse.ArgumentTypeError("a whole number of days, 1 or more")
+    if not 1 <= value <= MAX_DAYS:
+        raise argparse.ArgumentTypeError(f"a whole number of days, from 1 to {MAX_DAYS}")
     return value
 
 

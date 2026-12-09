@@ -80,3 +80,10 @@ def test_a_relative_orch_home_is_refused(monkeypatch, capsys, tmp_path):
     monkeypatch.setenv("ORCH_HOME", "~/orch-state-x")               # ~ is expanded, so it is absolute
     from orchestraty import paths
     assert paths.relative_override() == ""
+
+
+def test_days_runs_from_one_to_ten_years(capsys):
+    for bad in ("0", "3651", "99999999999", "x"):
+        with pytest.raises(SystemExit):
+            main(["stats", "--days", bad])
+        assert "from 1 to 3650" in capsys.readouterr().err
