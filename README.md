@@ -48,8 +48,8 @@ Orchestraty: another Claude Code session (worktree refunds, branch feat-refunds)
 of charge in shop/payments.py: parameter currency can no longer be passed by position. The change is
 in that worktree, so your copy does not show it yet; both meet when merged. shop/checkout.py uses it:
 checkout (line 11). Check these uses before you change this file: passing the arguments by name works
-with both forms; otherwise agree with that session if the old form must stay. Static calls only;
-dynamic calls are not analysed.
+with both forms; otherwise agree with that session if the old form must stay. Static calls inside
+functions only; calls at module level and dynamic calls are not analysed.
 ```
 
 Every note is filled in from a template with facts from git and the code. Orchestraty never calls an AI model, never runs your agents for you, and nothing leaves your machine.
@@ -186,8 +186,8 @@ What Orchestraty reads and writes, and how to report a security problem privatel
 ## Limits
 
 - Python is analysed in full; TypeScript only when you turn it on, and heuristically.
-- Static calls only: dynamic calls aren't seen, and a note about a changed function says so.
-- The engine reads at most 20,000 files of a repository; `orch doctor` tells you when yours has more.
+- Static calls inside functions only: calls at module level and dynamic calls aren't seen, and a note about a changed function says so.
+- The engine reads at most 20,000 files of a repository, the files your sessions change and those that import them first; `orch doctor` tells you when yours has more.
 - An agent hears at its next step; an idle one only when it next acts, unless wake is on.
 - Codex and Antigravity are built, but less tested than Claude Code.
 - No note means Orchestraty found nothing, not that nothing is wrong.

@@ -12,7 +12,7 @@ import pytest
 from helpers import spool_event
 from orchestraty import config, status
 from orchestraty.coordinator import main as cmain
-from orchestraty.delivery import slots
+from orchestraty.delivery import notes, slots
 from orchestraty.mcp import tools
 from orchestraty.paths import State
 
@@ -148,7 +148,7 @@ def test_initialize_then_list_then_each_tool_on_two_sessions(state, two):
                                                       "contract": "breaking", "reasons": [REASON]}]
     assert f"- {A_IS}, last event" in text_of(who)
     assert f"charge modified, contract breaking ({REASON})" in text_of(who)
-    assert "Static calls only; dynamic calls are not analysed." in text_of(who) and not who.get("isError")
+    assert notes.COVERAGE in text_of(who) and not who.get("isError")
     by_symbol = result(answers, 3)["structuredContent"]
     assert by_symbol["symbol"] == "a.py::charge" and [r["session"] for r in by_symbol["sessions"]] == ["A"]
 
