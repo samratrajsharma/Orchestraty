@@ -6,7 +6,7 @@ import shutil
 import sys
 import time
 
-from orchestraty import __version__, plugin
+from orchestraty import __version__, paths, plugin
 from orchestraty.capture import install as hooks
 from orchestraty.paths import State
 
@@ -1698,6 +1698,11 @@ def main(argv=None):
     if handler is None:
         parser.print_help()
         return 0
+    relative = paths.relative_override()
+    if relative:                                         # each folder would have a state folder of its own
+        print(f"orch: ORCH_HOME is {relative!r}, a relative path: set it to an absolute path (for example "
+              f"{os.path.abspath(os.path.expanduser(relative))})", file=sys.stderr)
+        return 2
     import sqlite3
     try:
         return handler(args)
