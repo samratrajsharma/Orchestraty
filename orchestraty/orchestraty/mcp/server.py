@@ -166,8 +166,15 @@ def serve(server, stdin, stdout):
         else:
             answer = server.handle(message)
         if answer is not None:
-            stdout.write(json.dumps(answer, separators=(",", ":")).encode("utf-8") + b"\n")
-            stdout.flush()
+            try:
+                stdout.write(json.dumps(answer, separators=(",", ":")).encode("utf-8") + b"\n")
+                stdout.flush()
+            except OSError:                              # the client closed its end (EPIPE; EINVAL on Windows)
+                try:
+                    stdout.close()
+                except OSError:
+                    pass
+                return
 
 
 def _protocol_stdout():

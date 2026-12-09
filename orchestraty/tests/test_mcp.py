@@ -486,3 +486,19 @@ def test_a_record_that_cannot_be_read_is_a_tool_error_that_says_so(state, repo, 
         r = result(answers, rid)
         assert r["isError"] is True and "record cannot be read" in text_of(r) and "orch doctor" in text_of(r)
     assert "the record cannot be read" in err
+
+
+def test_a_client_that_closes_its_end_of_stdout_ends_the_server_quietly(state, repo):
+    env = dict(os.environ, ORCH_HOME=state.root, PYTHONPATH=os.pathsep.join([str(PACKAGE_ROOT), str(ENGINE_ROOT)]))
+    proc = subprocess.Popen([sys.executable, "-m", "orchestraty", "mcp"], cwd=str(repo), env=env,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    proc.stdout.close()                                              # the client stops reading
+    ping = json.dumps(request(1, "ping")).encode() + b"\n"
+    try:
+        proc.stdin.write(json.dumps(initialize()).encode() + b"\n" + ping * 50)
+        proc.stdin.close()
+    except OSError:
+        pass
+    err = proc.stderr.read().decode("utf-8", "replace")
+    assert proc.wait(timeout=60) == 0, err
+    assert "Traceback" not in err, err
