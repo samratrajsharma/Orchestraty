@@ -177,3 +177,65 @@ def test_only_a_missing_object_counts_as_a_broken_shadow():
     for text in ("error: Could not read 3f2a9c1e4b\nfatal: bad object HEAD", "fatal: missing blob 3f2a9c1e",
                  "error: unable to read sha1 file of a.py", "fatal: loose object 3f2a is corrupt"):
         assert remote.broken_error(text), text
+
+
+class _WantsTheToken(http.server.BaseHTTPRequestHandler):
+    """Asks for credentials, and notes the Authorization header git sends back."""
+    seen = []
+
+    def do_GET(self):
+        auth = self.headers.get("Authorization")
+        if auth:
+            type(self).seen.append(auth)
+            self.send_response(404)
+        else:
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="x"')
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+def test_a_token_in_the_url_reaches_git_but_never_its_command_line(state, repo, git, monkeypatch):
+    import base64
+    import subprocess
+    server = http.server.HTTPServer(("127.0.0.1", 0), _WantsTheToken)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    calls, run = [], subprocess.run
+
+    def spy(argv, **kwargs):
+        calls.append((list(argv), dict(kwargs.get("env") or {})))
+        return run(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", spy)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")                  # an entry of the user's own stays
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "user.name")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "someone")
+    _WantsTheToken.seen = []
+    try:
+        git(repo, "remote", "add", "origin", f"http://user:secret-token@127.0.0.1:{server.server_port}/repo.git")
+        turn_on(state, repo)
+        kept = fetch(state, repo)
+    finally:
+        server.shutdown()
+        server.server_close()
+    fetches = [(argv, env) for argv, env in calls if "fetch" in argv]
+    assert fetches
+    for argv, env in fetches:
+        assert not any("secret-token" in a for a in argv) and remote.SOURCE in argv
+        assert (env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"], env["GIT_CONFIG_COUNT"]) == ("user.name", "someone", "2")
+        assert env["GIT_CONFIG_KEY_1"] == f"remote.{remote.SOURCE}.url" and "secret-token" in env["GIT_CONFIG_VALUE_1"]
+    assert "Basic " + base64.b64encode(b"user:secret-token").decode() in _WantsTheToken.seen
+    assert kept["ok"] is False and "secret-token" not in json.dumps(kept)
+
+
+def test_with_url_counts_after_the_entries_already_there():
+    env = remote.with_url({"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "a.b", "GIT_CONFIG_VALUE_0": "1",
+                           "GIT_CONFIG_KEY_1": "c.d", "GIT_CONFIG_VALUE_1": "2"}, "https://h/r.git")
+    assert (env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_2"], env["GIT_CONFIG_VALUE_2"]) == (
+        "3", f"remote.{remote.SOURCE}.url", "https://h/r.git")
+    assert env["GIT_CONFIG_KEY_0"] == "a.b" and remote.with_url({}, "x")["GIT_CONFIG_COUNT"] == "1"

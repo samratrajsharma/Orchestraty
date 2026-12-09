@@ -42,6 +42,7 @@ REF_ROOT = "refs/orch"
 FETCH_TIMEOUT = 120              # seconds one fetch may take
 MAX_BACKOFF_SECONDS = 3600
 PROTOCOLS = "file:git:http:https:ssh"
+SOURCE = "orchestraty-source"    # the remote a fetch names: its URL is set in that git's environment only
 # git's words for an object the shadow lacks. Not "Could not read from remote repository": that is
 # git's line for any remote it cannot reach (an ssh failure, a missing path), and remaking the
 # shadow then would throw away everything fetched, while offline.
@@ -149,6 +150,21 @@ def remote_url(common_dir, name):
     return url
 
 
+def with_url(env, url, name=SOURCE):
+    """`env` with remote.<name>.url set to `url` through git's environment config, after the
+    GIT_CONFIG_COUNT entries it may already hold. The URL, and a token in it, then stays off the
+    command line, which other programs on this computer can read."""
+    env = dict(env)
+    try:
+        count = max(0, int(env.get("GIT_CONFIG_COUNT", "0")))
+    except ValueError:
+        count = 0
+    env[f"GIT_CONFIG_KEY_{count}"] = f"remote.{name}.url"
+    env[f"GIT_CONFIG_VALUE_{count}"] = url
+    env["GIT_CONFIG_COUNT"] = str(count + 1)
+    return env
+
+
 def fetch_env(environ=None, ssh_configured=False):
     """The environment a fetch runs in: git never prompts, no askpass program runs, ssh runs
     in batch mode (unless the user set their own ssh command), and only the usual transports
@@ -228,9 +244,9 @@ class Shadow:
         argv = ["git", "-c", "log.showSignature=false", "-c", "core.fsmonitor=false", "-c", "core.longpaths=true",
                 "-c", "core.hooksPath=" + os.path.join(self.path, "no-hooks"), "-c", "core.askPass=",
                 "-c", "credential.interactive=never", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30",
-                "fetch", "--no-tags", "--prune", "--no-recurse-submodules", "--quiet", url] + refspecs
+                "fetch", "--no-tags", "--prune", "--no-recurse-submodules", "--quiet", SOURCE] + refspecs
         try:
-            proc = subprocess.run(argv, cwd=self.path, env=fetch_env(ssh_configured=ssh_configured),
+            proc = subprocess.run(argv, cwd=self.path, env=with_url(fetch_env(ssh_configured=ssh_configured), url),
                                   stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
                                   creationflags=_NO_WINDOW)
         except subprocess.TimeoutExpired:
