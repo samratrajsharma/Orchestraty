@@ -239,3 +239,28 @@ def test_with_url_counts_after_the_entries_already_there():
     assert (env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_2"], env["GIT_CONFIG_VALUE_2"]) == (
         "3", f"remote.{remote.SOURCE}.url", "https://h/r.git")
     assert env["GIT_CONFIG_KEY_0"] == "a.b" and remote.with_url({}, "x")["GIT_CONFIG_COUNT"] == "1"
+
+
+def test_a_remote_whose_head_names_a_missing_branch_still_gives_its_branches(state, repo, git, tmp_path, agent):
+    # a bare repository made with master as its default, to which only main and a cloud branch were pushed
+    dangling = tmp_path / "dangling.git"
+    git(tmp_path, "-c", "init.defaultBranch=master", "init", "-q", "--bare", str(dangling))
+    git(repo, "push", "-q", str(dangling), "HEAD:refs/heads/main")
+    tip = agent("claude/x", {"x.py": "x = 1\n"})
+    git(tmp_path / "agent-clone", "push", "-q", str(dangling), "HEAD:refs/heads/claude/x")
+    git(repo, "remote", "set-url", "origin", str(dangling))
+    turn_on(state, repo)
+    kept = fetch(state, repo)
+    assert kept["ok"] is True, kept
+    branches, default = remote.Shadow(state, str(repo / ".git")).refs("origin")
+    assert branches["claude/x"] == tip and default == git(repo, "rev-parse", "HEAD")
+
+
+def test_a_dangling_head_with_no_main_or_master_says_how_to_fix_it(state, repo, git, tmp_path):
+    dangling = tmp_path / "odd.git"
+    git(tmp_path, "-c", "init.defaultBranch=master", "init", "-q", "--bare", str(dangling))
+    git(repo, "push", "-q", str(dangling), "HEAD:refs/heads/one", "HEAD:refs/heads/two")
+    git(repo, "remote", "add", "origin", str(dangling))
+    turn_on(state, repo)
+    kept = fetch(state, repo)
+    assert kept["ok"] is False and "HEAD names a branch it does not have" in kept["error"]

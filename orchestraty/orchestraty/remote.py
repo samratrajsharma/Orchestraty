@@ -42,6 +42,7 @@ REF_ROOT = "refs/orch"
 FETCH_TIMEOUT = 120              # seconds one fetch may take
 MAX_BACKOFF_SECONDS = 3600
 PROTOCOLS = "file:git:http:https:ssh"
+_NO_HEAD = re.compile(r"couldn't find remote ref HEAD", re.I)
 SOURCE = "orchestraty-source"    # the remote a fetch names: its URL is set in that git's environment only
 # git's words for an object the shadow lacks. Not "Could not read from remote repository": that is
 # git's line for any remote it cannot reach (an ssh failure, a missing path), and remaking the
@@ -240,24 +241,41 @@ class Shadow:
                 os.remove(self.broken_path)
             except FileNotFoundError:
                 pass
-        refspecs = [f"+HEAD:{REF_ROOT}/{remote}/HEAD"] + [f"+refs/heads/{p}:{REF_ROOT}/{remote}/{p}" for p in patterns]
+        branches = [f"+refs/heads/{p}:{REF_ROOT}/{remote}/{p}" for p in patterns]
+        env = with_url(fetch_env(ssh_configured=ssh_configured), url)
+        proc = self._network(["fetch", "--no-tags", "--prune", "--no-recurse-submodules", "--quiet", SOURCE,
+                              f"+HEAD:{REF_ROOT}/{remote}/HEAD"] + branches, env, timeout, remote)
+        err = proc.stderr.decode("utf-8", "replace")
+        if proc.returncode != 0 and _NO_HEAD.search(err):
+            # The remote's HEAD names a branch it does not have (a bare repository made with another
+            # default): its main, else master, else its only branch stands for the default branch.
+            listed = self._network(["ls-remote", "--heads", SOURCE], env, timeout, remote)
+            heads = [line.partition("\trefs/heads/")[2] for line in listed.stdout.decode("utf-8", "replace").splitlines()]
+            heads = [h for h in heads if h]
+            default = next((h for h in ("main", "master") if h in heads), heads[0] if len(heads) == 1 else "")
+            if listed.returncode != 0 or not default:
+                raise RemoteError(f"{remote}'s HEAD names a branch it does not have; set it to its default branch "
+                                  "there (git symbolic-ref HEAD refs/heads/<branch> in that repository)")
+            proc = self._network(["fetch", "--no-tags", "--prune", "--no-recurse-submodules", "--quiet", SOURCE,
+                                  f"+refs/heads/{default}:{REF_ROOT}/{remote}/HEAD"] + branches, env, timeout, remote)
+            err = proc.stderr.decode("utf-8", "replace")
+        if proc.returncode != 0:
+            if broken_error(err) and not self.broken():
+                raise ShadowBroken(_clean_error(err))
+            raise RemoteError(_clean_error(err))
+
+    def _network(self, args, env, timeout, remote):
+        """A git command that reaches the remote, from the shadow: no prompt, no hooks, a timeout."""
         argv = ["git", "-c", "log.showSignature=false", "-c", "core.fsmonitor=false", "-c", "core.longpaths=true",
                 "-c", "core.hooksPath=" + os.path.join(self.path, "no-hooks"), "-c", "core.askPass=",
-                "-c", "credential.interactive=never", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30",
-                "fetch", "--no-tags", "--prune", "--no-recurse-submodules", "--quiet", SOURCE] + refspecs
+                "-c", "credential.interactive=never", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30"]
         try:
-            proc = subprocess.run(argv, cwd=self.path, env=with_url(fetch_env(ssh_configured=ssh_configured), url),
-                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
-                                  creationflags=_NO_WINDOW)
+            return subprocess.run(argv + args, cwd=self.path, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                  timeout=timeout, creationflags=_NO_WINDOW)
         except subprocess.TimeoutExpired:
             raise RemoteError(f"no answer from {remote} within {timeout} seconds") from None
         except OSError as exc:
             raise RemoteError(f"git could not start: {type(exc).__name__}") from None
-        if proc.returncode != 0:
-            err = proc.stderr.decode("utf-8", "replace")
-            if broken_error(err) and not self.broken():
-                raise ShadowBroken(_clean_error(err))
-            raise RemoteError(_clean_error(err))
 
     # reading: local git only
     def _git(self, args):
