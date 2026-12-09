@@ -502,3 +502,32 @@ def test_orch_config_wake_with_the_plugin_changes_its_switch_only(tmp_path, caps
     assert plugin.read_switch(State()) == (hook_python(), True)
     assert cli.main(["config", "wake", "off"]) == 0
     assert plugin.read_switch(State()) == (hook_python(), False)
+
+
+@pytest.mark.parametrize("ending", ["\r\n", ""], ids=["crlf", "no-newline"])
+def test_a_switch_file_saved_with_windows_line_ends_or_no_last_newline_still_runs_the_hook(state_root, ending):
+    state = switched_on(state_root)
+    with open(plugin.switch_path(state), "wb") as fh:                # as Notepad saves it, or cut short
+        fh.write((sys.executable + ending).encode("utf-8"))
+    proc = run_command(plugin.command("PostToolUse"), raw())
+    assert (proc.returncode, proc.stderr) == (0, b"")
+    [(_, line)] = spool_lines(state_root / "spool")
+    assert line["event"] == "PostToolUse"
+
+
+def test_the_wake_word_is_read_with_windows_line_ends(state_root):
+    state = switched_on(state_root, wake=True)
+    with open(plugin.switch_path(state), "wb") as fh:
+        fh.write((sys.executable + "\r\nwake\r\n").encode("utf-8"))
+    assert plugin.read_switch(state) == (sys.executable, True)
+    assert 'w%"\r"' in plugin.wake_command()                          # the shell reads it the same way
+
+
+def test_an_orch_home_starting_with_a_tilde_is_the_folder_orch_uses(state_root, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    target = home / "orchstate"
+    switched_on(target)
+    env = dict(os.environ, HOME=str(home).replace("\\", "/"), ORCH_HOME="~/orchstate")
+    proc = run_command(plugin.command("PostToolUse"), raw(), env=env)
+    assert (proc.returncode, proc.stderr) == (0, b"")
+    assert spool_lines(target / "spool"), "the hook wrote nothing into ~/orchstate"
