@@ -298,6 +298,25 @@ def test_orch_init_again_lists_only_what_it_changes_and_says_what_it_changed(set
     assert not ins.mod_in(read(settings), state.mod)
 
 
+def test_orch_init_with_nothing_to_change_still_records_the_settings_file_it_used(settings, state, tmp_path,
+                                                                                  monkeypatch, capsys):
+    from orchestraty import config
+    assert cli.main(["init", "--yes", "--no-git-hooks"]) == 0
+    project = tmp_path / "proj"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    assert cli.main(["init", "--yes", "--no-git-hooks", "--project"]) == 0
+    local = project / ".claude" / "settings.local.json"
+    assert config.load(state)["settings"] == str(local)
+    capsys.readouterr()
+    assert cli.main(["init", "--yes", "--no-git-hooks"]) == 0                   # the user's file: as it was
+    assert f"Already installed in {settings}; nothing changed." in capsys.readouterr().out
+    assert config.load(state)["settings"] == str(settings)
+    project_before = local.read_bytes()
+    assert cli.main(["config", "wake", "on"]) == 0                            # it goes where the last init put hooks
+    assert len(read(settings)["hooks"]["Stop"]) == 2 and local.read_bytes() == project_before
+
+
 def test_orch_init_again_for_another_agent_says_what_it_changed(state, capsys):
     assert cli.main(["init", "--yes", "--agent", "codex", "--no-git-hooks"]) == 0
     capsys.readouterr()

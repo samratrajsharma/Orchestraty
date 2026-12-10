@@ -127,6 +127,7 @@ def cmd_init(args):
                                  f"({plugin.switch_path(state)}), which is not installed here"))
     changes = {key for key, _ in plan}
     if not plan:
+        _remember_settings(state, path, False)     # the file the hooks are in, as orch config wake finds it
         print(f"Already installed in {path}; nothing changed.")
     else:
         print("orch init will:")
