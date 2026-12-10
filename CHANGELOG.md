@@ -34,6 +34,7 @@ Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestr
 - `orch init` refuses a settings file whose `hooks` is not an object of lists, before writing anything, instead of a traceback or a dropped entry.
 - `--days` runs from 1 to 3650: `orch stats` and `orch feedback` crashed past that on Windows.
 - SECURITY.md says that `orch config wake` and the dashboard's wake switch change the hook entries at once, with a backup.
+- `orch handoff`'s packet for a session that shared its folder with another lists as not committed only the files that session changed, not the other's; a `--task` of several lines is kept as one line, so it no longer breaks the packet's Markdown with a heading or a code block of its own.
 
 ## 0.1.5 (23 November 2026)
 
