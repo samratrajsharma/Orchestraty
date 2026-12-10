@@ -989,6 +989,8 @@ def cmd_stats(args):
     from orchestraty import stats
     if args.out and not args.summary:
         return _refuse("stats", "--out saves the summary: add --summary")
+    if args.out and os.path.exists(args.out):
+        return _refuse("stats", _taken(args.out))
     data = stats.collect(State(), days=args.days)
     if not args.summary:
         if args.json:
@@ -1003,15 +1005,22 @@ def cmd_stats(args):
     return _save_shown("stats", text, args.out, args.yes, "this summary")
 
 
+def _taken(out):
+    return f"{os.path.abspath(out)} exists already: name a file that does not"
+
+
 def _save_shown(command, text, out, assume_yes, what):
-    """Save text the user has just been shown to the file they named, once they say yes."""
+    """Save text the user has just been shown to the file they named, once they say yes; never
+    over a file that is there."""
     path = os.path.abspath(out)
     if not confirm(f"Save {what} to {path}?", assume_yes):
         print("Not saved.")
         return 1
     try:
-        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        with open(path, "x", encoding="utf-8", newline="\n") as fh:
             fh.write(text)
+    except FileExistsError:
+        return _refuse(command, _taken(path))
     except OSError as exc:
         return _refuse(command, exc)
     print(f"Saved to {path}. Orchestraty sends it nowhere; sharing it is up to you.")
@@ -1036,6 +1045,8 @@ def _typed_comment():
 
 def cmd_feedback(args):
     from orchestraty import stats
+    if args.out and os.path.exists(args.out):           # before a comment is typed for nothing
+        return _refuse("feedback", _taken(args.out))
     comment = args.comment
     if comment is None:
         if terminal_input():
