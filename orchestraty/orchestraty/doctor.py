@@ -48,7 +48,8 @@ from orchestraty.capture import hook
 from orchestraty.capture import install as hooks
 from orchestraty.coordinator.lock import Lock, touch
 
-NEWER_RECORD = 4                  # the coordinator's exit code for a record a newer Orchestraty wrote
+ALREADY_RUNNING = 3               # the coordinator's exit code when another one holds the lock
+NEWER_RECORD = 4                  # ... for a record a newer Orchestraty wrote
 FAILED = 5                        # ... for any other start that failed
 BAD_RECORD = 6                    # ... and for a record SQLite cannot open or read (not a database, damaged, a folder)
 NEW_RECORD = "the next hook starts a new record within a minute, or run orch doctor again to start it now"
@@ -384,14 +385,46 @@ def _stop(state, seconds):
     return False
 
 
-def _running_version(state):
-    """The version the running coordinator wrote to its info file, or None."""
+def _info(state, key):
+    """One field of the running coordinator's info file, or None."""
     try:
         with open(state.info, "r", encoding="utf-8") as fh:
-            version = json.load(fh).get("version")
+            return json.load(fh).get(key)
     except (OSError, ValueError, AttributeError):
         return None
+
+
+def _running_version(state):
+    """The version the running coordinator wrote to its info file, or None."""
+    version = _info(state, "version")
     return version if isinstance(version, str) else None
+
+
+def _held(state):
+    """Whether another process holds the coordinator's lock."""
+    lock = Lock(state.lock)
+    try:
+        if lock.acquire():
+            lock.release()
+            return False
+    except OSError:
+        return False
+    return True
+
+
+def _another_started(state, seconds):
+    """Doctor's own start found the lock taken: a hook started a coordinator meanwhile. Wait for
+    its heartbeat, and leave it running. None when the lock is free again with no heartbeat."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if hook.coordinator_alive(state.root, time.time()):
+            return ok("coordinator: running (a hook started it while orch doctor checked; it was left running)")
+        if not _held(state):
+            return None
+        time.sleep(0.1)
+    return problem(f"coordinator: another process holds {state.lock}, with no heartbeat for {seconds:.0f} s",
+                   f"see {os.path.join(state.logs, 'coordinator.log')}; run orch coordinator stop, then orch doctor "
+                   "again")
 
 
 def coordinator_check(state, seconds=START_SECONDS):
@@ -418,7 +451,8 @@ def coordinator_check(state, seconds=START_SECONDS):
     proc = subprocess.Popen([python] + list(hook.COORDINATOR_ARGS), cwd=state.root, env=env,   # as a hook starts it
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kwargs)
     while time.monotonic() - started < seconds and proc.poll() is None:
-        if hook.coordinator_alive(state.root, time.time()) and os.path.exists(state.info):
+        # its own, not one a hook started meanwhile, which holds the lock: then this one leaves (ALREADY_RUNNING)
+        if hook.coordinator_alive(state.root, time.time()) and _info(state, "pid") == proc.pid:
             took = time.monotonic() - started
             if not _stop(state, seconds):
                 return ok(f"coordinator: starts ({took:.1f} s); it stops by itself when idle")
@@ -431,6 +465,10 @@ def coordinator_check(state, seconds=START_SECONDS):
     if proc.poll() is None:
         _stop(state, seconds)
         _reap(proc, seconds)
+    if proc.returncode == ALREADY_RUNNING and _held(state):
+        found = _another_started(state, max(seconds - (time.monotonic() - started), 5.0))
+        if found is not None:
+            return found
     if proc.returncode in (BAD_RECORD, NEWER_RECORD, FAILED):
         _end_hold_off(state)
     shown = f"exited with {proc.returncode}" if proc.returncode is not None else f"did not start within {seconds:.0f} s"

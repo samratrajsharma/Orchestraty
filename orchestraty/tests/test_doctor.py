@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -93,6 +94,58 @@ def test_a_coordinator_that_does_not_start(state_root, tmp_path):
     assert check.kind == "fix" and check.text == "coordinator: exited with 3"
     assert "coordinator.log" in check.fix
     assert not hook.coordinator_alive(str(state_root), time.time())
+
+
+SLOW_TO_SHOW = """import sys, time
+from orchestraty.coordinator import lock, main
+from orchestraty.paths import State
+start = lock.Heartbeat.start
+def late(self):
+    time.sleep(1.5)                  # it holds the lock already; its heartbeat comes a moment later
+    start(self)
+lock.Heartbeat.start = late
+sys.exit(main.run(State()))
+"""
+
+
+def test_doctor_leaves_running_a_coordinator_a_hook_started_meanwhile(state_root, tmp_path):
+    """A hook started the coordinator just before orch doctor ran: it holds the lock, and shows its
+    heartbeat only after doctor has started its own. Doctor neither stops it nor waits out its
+    own start, which finds the lock taken."""
+    import subprocess
+    package = os.path.dirname(os.path.dirname(os.path.abspath(cli.__file__)))
+    hooks_folder = state_root / "hooks"
+    hooks_folder.mkdir(parents=True)
+    (hooks_folder / "launch.txt").write_text(f"{sys.executable}\n{package}\n", encoding="utf-8")
+    state = State()
+    env = dict(os.environ, PYTHONPATH=package, PYTHONDONTWRITEBYTECODE="1")
+    started_by_hook = subprocess.Popen([sys.executable, "-c", SLOW_TO_SHOW], env=env, cwd=str(state_root),
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        lock = Lock(state.lock)
+        deadline = time.monotonic() + 30
+        while lock.acquire():                                  # until the hook's coordinator holds it
+            lock.release()
+            assert time.monotonic() < deadline and started_by_hook.poll() is None
+            time.sleep(0.05)
+        assert not hook.coordinator_alive(str(state_root), time.time())
+        began = time.monotonic()
+        check = doctor.coordinator_check(state, seconds=30)
+        took = time.monotonic() - began
+        assert check.kind == "ok" and "running" in check.text, check
+        assert took < 15, took
+        time.sleep(0.5)
+        assert started_by_hook.poll() is None                  # left running
+        assert hook.coordinator_alive(str(state_root), time.time())
+        with open(state.info, encoding="utf-8") as fh:
+            assert json.load(fh)["pid"] == started_by_hook.pid
+    finally:
+        Path(state.stop).touch()
+        try:
+            started_by_hook.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            started_by_hook.kill()
+            started_by_hook.wait()
 
 
 def test_a_coordinator_that_meets_a_newer_record_says_so(state_root, tmp_path):
