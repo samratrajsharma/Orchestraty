@@ -63,6 +63,7 @@ Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestr
 - A spool line cut off half-way (a hook killed while it wrote, a full disk) no longer takes the next event with it: the next hook's line, appended to the cut-off one, is read, and only the cut-off part is dropped.
 - A session that claims again what it already holds (`orch claim`, the MCP tool, the dashboard) refreshes that claim, its end and whether it is hard, where each repeat made a claim of its own and gave every other session another note about it.
 - `orch init`, `orch restore` and `orch uninstall` write an agent's settings or hooks file as it is written: its line ends (CRLF stays CRLF), its indentation (a tab, four spaces) and its byte order mark, where they rewrote it with LF, two spaces and no byte order mark.
+- `orch ui` answers HEAD as GET without the body, where it answered 501, and a HEAD of the one-time link does not use it up; an HTTP/0.9 request (no version, so no headers) gets no answer, where it got a bare body with none of the security headers (or, on Python 3.13, made the request fail), and a request line that cannot be read is answered with them.
 
 ## 0.1.5 (23 November 2026)
 

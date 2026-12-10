@@ -9,7 +9,8 @@ whatever other cookies the browser sends for 127.0.0.1), and so does every reque
 change something are POST only, and also need the header ``X-Orch-UI: 1`` and an ``Origin``
 equal to the page's own. Every response carries a Content-Security-Policy that allows only
 this server, ``nosniff`` and ``no-referrer``; ``/api/`` responses are never stored. Only the
-files listed in ``STATIC`` are served, by exact path.
+files listed in ``STATIC`` are served, by exact path. HEAD is answered as GET without the body,
+and takes no link's token; an HTTP/0.9 request, which has no headers, gets no answer at all.
 
 The API answers in JSON, always with a ``schema`` number:
 
@@ -284,7 +285,17 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "orch-ui"
     sys_version = ""
     protocol_version = "HTTP/1.1"
+    default_request_version = "HTTP/1.1"               # an error before the version is read has headers too
     timeout = 60                                       # an idle kept-alive connection is closed
+
+    def parse_request(self):
+        """A request line with no version is HTTP/0.9, which has no headers: a reply could carry
+        neither the security headers nor be checked for its Host and cookie, so it gets none, and
+        its connection closes before any header is read."""
+        if len(str(self.raw_requestline, "iso-8859-1").split()) == 2:
+            self.close_connection = True
+            return False
+        return super().parse_request()
 
     def log_message(self, format, *args):
         pass                                           # quiet: the page asks every two seconds
@@ -332,7 +343,7 @@ class Handler(BaseHTTPRequestHandler):
         if code != 304:
             self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        if code != 304 and body:
+        if code != 304 and body and self.command != "HEAD":
             self.wfile.write(body)
 
     def _text(self, code, text):
@@ -383,12 +394,17 @@ class Handler(BaseHTTPRequestHandler):
         return self._text(403, USED if outcome == "used" else WRONG)
 
     # ------------------------------------------------------------------ GET
+    def do_HEAD(self):
+        """As GET, but for the body (its length is given), and without taking the link's token:
+        a link checker's look must not use it up before the browser opens it."""
+        self.do_GET()
+
     def do_GET(self):
         if self._host() is None:
             return self._text(403, NO_HOST)
         url = urlsplit(self.path)
         query = parse_qs(url.query, keep_blank_values=True)
-        if url.path == "/" and "token" in query:
+        if url.path == "/" and "token" in query and self.command != "HEAD":
             return self._redeem(query["token"][-1])
         if not self._has_cookie():
             return self._text(403, NO_COOKIE)

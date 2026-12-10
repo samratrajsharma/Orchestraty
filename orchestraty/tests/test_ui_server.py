@@ -174,6 +174,46 @@ def test_localhost_with_the_port_is_this_server(srv):
     assert ask(srv, "GET", "/api/status", {"Host": f"LOCALHOST:{srv.port}"})[0] == 200
 
 
+def raw_reply(srv, request):
+    with socket.create_connection(("127.0.0.1", srv.port), timeout=30) as sock:
+        sock.sendall(request)
+        reply = b""
+        while True:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            reply += chunk
+    return reply
+
+
+@pytest.mark.parametrize("path", ["/", "/app.js", "/api/status", "/api/health", "/nope"])
+def test_head_is_answered_as_get_without_a_body(srv, path):
+    code, headers, body = ask(srv, "GET", path)
+    head_code, head_headers, head_body = ask(srv, "HEAD", path)
+    assert (head_code, head_body) == (code, b"")
+    assert head_headers["content-length"] == str(len(body)) and head_headers["content-security-policy"] == ui_server.CSP
+    assert ask(srv, "HEAD", path, cookie=False)[:3:2] == (403, b"")
+
+
+def test_head_on_the_link_does_not_use_it_up(srv):
+    """A link checker or a mail client may HEAD the link before the browser opens it."""
+    assert ask(srv, "HEAD", "/?token=" + srv.token, cookie=False)[0] == 403
+    code, headers, _ = ask(srv, "GET", "/?token=" + srv.token, cookie=False)
+    assert code == 303 and srv.cookie in headers["set-cookie"]
+
+
+def test_an_http_0_9_request_gets_no_answer_without_headers(srv, capsys):
+    """HTTP/0.9 has no headers, so a reply could not carry the security headers: none is given,
+    and the request breaks nothing. A request line that cannot be read is answered with them."""
+    assert raw_reply(srv, b"GET /\r\n") == b""
+    assert raw_reply(srv, b"GET /api/health\r\n") == b""
+    assert "a request failed" not in capsys.readouterr().err
+    assert raw_reply(srv, f"GET /api/health HTTP/1.0\r\nHost: 127.0.0.1:{srv.port}\r\n\r\n".encode()).startswith(
+        b"HTTP/1.1 403")
+    bad = raw_reply(srv, b"NONSENSE\r\n\r\n")
+    assert bad.startswith(b"HTTP/1.1 400") and b"Content-Security-Policy: " + ui_server.CSP.encode() in bad
+
+
 def test_two_host_headers_are_refused(srv):
     raw = (f"GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:{srv.port}\r\nHost: evil.example\r\n"
            f"Cookie: {srv.cookie}={srv.secret}\r\nConnection: close\r\n\r\n").encode()
