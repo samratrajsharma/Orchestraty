@@ -821,9 +821,11 @@ class Coordinator:
 
     def handle_claim(self, line, ts):
         """A line orch claim, orch release or their MCP tools appended. A claim is stored for a
-        live session of a watched repository, and holds until it expires or ends; a release
-        ends the claims it names that have neither ended nor expired by its time (only its
-        session's, when it names one): those read before it, whatever their lines' times."""
+        live session of a watched repository, and holds until it expires or ends; a session
+        claiming again what it holds refreshes that claim (its end and hardness are the new
+        one's), so no other session hears of it twice. A release ends the claims it names that
+        have neither ended nor expired by its time (only its session's, when it names one):
+        those read before it, whatever their lines' times."""
         item = claims.parse_line(line)
         if item is None:
             self.bad_lines += 1
@@ -838,8 +840,15 @@ class Coordinator:
                 self.log.info("a claim for a session not live in that repository was dropped")
                 return
             ts = self._made(ts)
-            self.record.add_claim(repo_id, s["id"], item["kind"], item["target"], item["file"], item["hard"], ts,
-                                  ts + item["minutes"] * 60 * NS)
+            expires = ts + item["minutes"] * 60 * NS
+            held = next((c for c in self.record.claims(active_at=ts, repo_id=repo_id) if c["session_id"] == s["id"]
+                         and (c["kind"], c["target"], c["file"]) == (item["kind"], item["target"], item["file"])),
+                        None)
+            if held is not None:                           # a repeat: the claim it holds, refreshed
+                self.record.refresh_claim(held["id"], item["hard"], expires)
+            else:
+                self.record.add_claim(repo_id, s["id"], item["kind"], item["target"], item["file"], item["hard"], ts,
+                                      expires)
         else:
             for c in self.record.claims(repo_id=repo_id):
                 if c["ended"] is not None or c["expires"] <= ts:
