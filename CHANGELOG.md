@@ -56,6 +56,7 @@ Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestr
 - A failed cloud-branch fetch shows the line of git's message that says what went wrong (`'…/x.git' does not appear to be a git repository`, `Permission denied (publickey)`), where it showed git's last line, such as "and the repository exists.".
 - With `orch ts on` on Windows, the TypeScript compiler runs when the worktree's path holds `&`, parentheses or another of cmd's own characters: those parts of its command line are quoted now, where cmd split the line and the compiler never ran.
 - The engine's command line (`python -m orch_engine.check`, `orch_engine.context`): the complexity label names the `--complexity-threshold` given, where it always said 5; the most depended-on files, the complexity hotspots and the public surface come in one order, ties by name; and what they print is ASCII, so no em dash comes out garbled on a Windows console.
+- `scripts/smoke.py` and `scripts/real_day.py` say in a line that the run failed when a step breaks in another way than they check for (a timeout, a file that is not there), where they ended with a traceback.
 
 ## 0.1.5 (23 November 2026)
 
