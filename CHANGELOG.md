@@ -53,6 +53,7 @@ Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestr
 - `orch mcp --config claude` says the server is tested with Claude Code, as the README does, where it said "not yet tested with the real agent"; it still says so for Codex and Antigravity.
 - The together check (and `orch handoff --tests`) reads its command's output as UTF-8 and, on Windows, a line that is not as the ANSI code page, which Python and most programs write a pipe in: an `é` came out as `�`. Escape sequences (colours, titles, links) go whole, where `[31m` was left of each, which also kept a coloured `FAILED` line's error and test out of the note.
 - Cloud branches: after `orch remote on --remote <another>`, the branches of the remote followed before end at the next pass, as "another remote is followed now", where they stayed live until the other remote's first fetch (and on if it failed) and then ended as "the branch is gone"; a branch no pattern matches any more ends as "no branch pattern matches it now", not as gone.
+- A failed cloud-branch fetch shows the line of git's message that says what went wrong (`'…/x.git' does not appear to be a git repository`, `Permission denied (publickey)`), where it showed git's last line, such as "and the repository exists.".
 
 ## 0.1.5 (23 November 2026)
 

@@ -122,9 +122,19 @@ def safe_url(url):
     return _USERINFO.sub("", url)
 
 
+# What git adds to every failure to reach a remote, after the line that says what went wrong.
+_GENERIC = ("could not read from remote repository", "please make sure you have the correct access rights",
+            "and the repository exists", "the remote end hung up unexpectedly")
+
+
 def _clean_error(text):
+    """The line of git's message that says what went wrong: the first that is not a warning, a
+    hint or one of the lines git adds to every failure to reach a remote (its last line, "and the
+    repository exists.", says nothing); else the first line."""
     lines = [line.strip() for line in safe_url(text or "").splitlines() if line.strip()]
-    return (lines[-1] if lines else "git failed")[:300]
+    told = [line for line in lines if not line.lower().startswith(("warning:", "hint:"))
+            and not any(generic in line.lower() for generic in _GENERIC)]
+    return ((told or lines or ["git failed"])[0])[:300]
 
 
 # ------------------------------------------------------------------------------- the remote

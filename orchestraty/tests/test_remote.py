@@ -169,6 +169,28 @@ def test_an_unreachable_remote_is_no_broken_shadow_and_keeps_what_was_fetched(st
     assert git(shadow.path, "for-each-ref", "--format=%(refname) %(objectname)", "refs/orch/") == before
 
 
+def test_a_failed_fetch_shows_the_line_that_says_what_went_wrong(state, repo, origin, git):
+    gone = origin.parent / "no-such-remote.git"
+    git(repo, "remote", "set-url", "origin", str(gone))
+    turn_on(state, repo)
+    error = fetch(state, repo)["error"]
+    assert "does not appear to be a git repository" in error and str(gone) in error, error
+    # git's message, line by line: what went wrong comes first; its lines for every failed remote,
+    # warnings and hints are not it
+    ssh = ("Warning: Permanently added 'github.com' (ED25519) to the list of known hosts.\r\n"
+           "git@github.com: Permission denied (publickey).\r\nfatal: Could not read from remote repository.\n\n"
+           "Please make sure you have the correct access rights\nand the repository exists.\n")
+    assert remote._clean_error(ssh) == "git@github.com: Permission denied (publickey)."
+    https = ("remote: Repository not found.\n"
+             "fatal: repository 'https://tok@github.com/o/r.git/' not found\n")
+    assert remote._clean_error(https) == "remote: Repository not found."
+    assert remote._clean_error("hint: use --force\nerror: failed to push some refs\n") == \
+        "error: failed to push some refs"
+    assert remote._clean_error("fatal: Could not read from remote repository.\n") == \
+        "fatal: Could not read from remote repository."
+    assert remote._clean_error("") == "git failed"
+
+
 def test_only_a_missing_object_counts_as_a_broken_shadow():
     assert not remote.broken_error("ssh: connect to host github.com port 22: Network is unreachable\n"
                                    "fatal: Could not read from remote repository.")
