@@ -368,6 +368,15 @@ def test_feedback_is_saved_only_where_the_user_says_once_they_say_yes(state, cap
     assert sorted(p.name for p in tmp_path.iterdir() if p.is_file()) == ["feedback.json"]
 
 
+def test_a_comment_that_is_cut_says_so(state, capsys, no_network):
+    assert cli.main(["feedback", "--comment", "c" * 4321]) == 0
+    captured = capsys.readouterr()
+    assert "Your comment was cut to its first 4000 characters; it had 4321." in captured.err
+    assert json.loads(captured.out[:captured.out.rindex("}") + 1])["comment"] == "c" * 4000
+    assert cli.main(["feedback", "--comment", "c" * 4000]) == 0
+    assert "cut" not in capsys.readouterr().err
+
+
 def test_feedback_without_a_terminal_or_a_record(state, capsys, no_network):
     assert cli.main(["feedback", "--days", "7"]) == 0
     captured = capsys.readouterr()

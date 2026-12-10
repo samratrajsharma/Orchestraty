@@ -673,6 +673,12 @@ def cmd_findings(args):
     return 0
 
 
+def _cut(text, limit, what):
+    """The sentence that says the user's own words, `what`, were cut to `limit` characters, or ""."""
+    length = len((text or "").strip())
+    return f"{what} was cut to its first {limit} characters; it had {length}. " if length > limit else ""
+
+
 def cmd_label(args):
     from orchestraty import feedback
     state = State()
@@ -682,7 +688,7 @@ def cmd_label(args):
     except feedback.Refused as exc:
         return _refuse("label", exc)
     print(feedback.printable(f"{finding['rule']} {feedback.what(finding)}: labelled {args.verdict}. "
-                             f"{_recorded_when(state)}"))
+                             f"{_cut(args.why, feedback.MAX_WHY, 'Your reason')}{_recorded_when(state)}"))
     return 0
 
 
@@ -694,8 +700,9 @@ def cmd_missed(args):
         feedback.missed(state, args.text, sid)
     except feedback.Refused as exc:
         return _refuse("missed", exc)
-    print("Reported" + (f" for session {sid[:8]}" if sid else "") + ". Your words stay in the record on this "
-          f"machine; no note is made from them. {_recorded_when(state)}")
+    print("Reported" + (f" for session {sid[:8]}" if sid else "") + ". "
+          + _cut(args.text, feedback.MAX_TEXT, "Your report") + "Your words stay in the record on this machine; no note "
+          f"is made from them. {_recorded_when(state)}")
     return 0
 
 
@@ -1055,6 +1062,9 @@ def cmd_feedback(args):
             print("No terminal to type a comment in: --comment \"...\" adds one.", file=sys.stderr)
             comment = ""
     text = json.dumps(stats.feedback(stats.collect(State(), days=args.days), comment), indent=2) + "\n"
+    cut = _cut(comment, stats.MAX_COMMENT, "Your comment")
+    if cut:
+        print(cut.rstrip(), file=sys.stderr)
     sys.stdout.write(text)                              # first, so it is read before it is saved
     if not args.out:
         print("Not saved and not sent: copy it from here, or run again with --out FILE to save it. Orchestraty "
