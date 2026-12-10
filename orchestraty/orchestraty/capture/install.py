@@ -185,6 +185,34 @@ def latest_backup(state, path, reason="install"):
     return None
 
 
+def check_state_folder(state):
+    """Refuse a state folder that cannot hold Orchestraty's files, before anything is changed: a
+    file (or anything but a folder) in its place, or a folder this user cannot write in. Makes
+    the folder when it is not there yet."""
+    root = state.root
+    if os.path.lexists(root) and not os.path.isdir(root):
+        raise Refused(f"the state folder {root} is a file, not a folder: move that file aside, or set ORCH_HOME to "
+                      "a folder")
+    probe = os.path.join(root, f".orch-init-{os.getpid()}-{os.urandom(4).hex()}")
+    try:
+        os.makedirs(state.hooks, exist_ok=True)
+        os.close(os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except OSError as exc:
+        raise Refused(f"the state folder {root} cannot be written ({type(exc).__name__}): give your user write "
+                      "access to it, or set ORCH_HOME to a folder it can write") from exc
+    _discard(probe)
+
+
+def _mod(state):
+    """install_mod, refused with a message when the state folder will not take the copy."""
+    try:
+        return install_mod(state)
+    except OSError as exc:
+        raise Refused(f"the state folder {state.root} would not take a new copy of the mod ({type(exc).__name__}); "
+                      "the copy it had is kept: give your user write access to it, or set ORCH_HOME to a folder it "
+                      "can write") from exc
+
+
 def install_script(state):
     """Copy the hook script into the state folder; returns its path."""
     os.makedirs(state.hooks, exist_ok=True)
@@ -224,11 +252,12 @@ def install(state, path, python, wake=False, mod=False):
     check_python(python)
     check_settings_file(path)
     current = load_settings(path)
+    check_state_folder(state)
     script = install_script(state)
     write_launch(state)
     switched = plugin.remove_switch(state)
     wanted = merged_settings(current, python, script, wake)
-    wanted = with_mod(wanted, install_mod(state)) if mod else without_mod(wanted, state.mod)
+    wanted = with_mod(wanted, _mod(state)) if mod else without_mod(wanted, state.mod)
     if os.path.exists(path) and wanted == current:
         return switched, None
     saved = backup(state, path, "install")
@@ -245,6 +274,7 @@ def install_for_plugin(state, path, python, wake=False):
     check_python(python)
     check_settings_file(path)
     current = load_settings(path)
+    check_state_folder(state)
     install_script(state)
     write_launch(state)
     wanted = without_orchestraty(current, state.hook_script, state.mod)
@@ -277,6 +307,7 @@ def install_agent(state, adapter, path, python):
     check_python(python)
     check_settings_file(path)
     current = load_settings(path)
+    check_state_folder(state)
     script = install_script(state)        # first: on Windows a path has its short form once it is there
     write_launch(state)
     try:

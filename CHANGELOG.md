@@ -45,6 +45,7 @@ Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestr
 - `orch status --json` and `<state>/status.json` give the moment they describe as `as_of`, and `docs/status-json.md` says that the file's `seconds_since_last_event` counts to when it was written, not to when it is read; it called the file the same object, counted to the moment of the call.
 - Notes keep the letters and digits of any script in the names they give: a file, function or worktree named `größe.py`, `合計` or `नमस्ते` was shown with each such letter made `?`, so the agent could not find it. Control, direction and space characters, symbols and markup are still left out.
 - `orch doctor` run while a hook was starting the coordinator took that coordinator for the one it started itself, stopped it, and could wait some 30 seconds more for its own, which had found the lock taken. It stops only the coordinator it started, and leaves one a hook started meanwhile running.
+- `orch init` with a state folder it cannot use, a file in its place or a folder it cannot write, says so and exits 2 before changing anything, where it ended with a traceback; a new copy of the mod that cannot be made leaves the one it had in place, where that one was deleted first.
 
 ## 0.1.5 (23 November 2026)
 

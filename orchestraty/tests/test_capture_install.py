@@ -222,6 +222,47 @@ def test_orch_init_asks_and_without_a_terminal_changes_nothing(settings, capsys)
     assert not settings.exists()
 
 
+def test_orch_init_refuses_a_file_where_the_state_folder_goes(settings, state_root, capsys):
+    state_root.parent.mkdir(parents=True, exist_ok=True)
+    state_root.write_text("not a folder\n", encoding="utf-8")
+    for argv in (["init", "--yes"], ["init", "--yes", "--agent", "codex"], ["init", "--yes", "--agent", "antigravity"]):
+        assert cli.main(argv) == 2, argv
+        err = capsys.readouterr().err
+        assert f"the state folder {state_root} is a file, not a folder" in err and "ORCH_HOME" in err, err
+    assert not settings.exists() and state_root.read_text(encoding="utf-8") == "not a folder\n"
+
+
+def test_orch_init_keeps_the_mod_it_has_when_a_new_copy_cannot_be_made(settings, state, monkeypatch, capsys):
+    assert cli.main(["init", "--yes"]) == 0
+    register = os.path.join(state.mod, "hooks", "register.js")
+    before = open(register, "rb").read()
+
+    def cannot(src, dst, *args, **kwargs):
+        raise PermissionError(13, "Access is denied", dst)
+    monkeypatch.setattr(ins.shutil, "copytree", cannot)
+    capsys.readouterr()
+    assert cli.main(["init", "--yes"]) == 2
+    assert "the state folder" in capsys.readouterr().err
+    assert open(register, "rb").read() == before                     # the copy it had is still there
+    assert sorted(os.listdir(state.root)) == sorted(n for n in os.listdir(state.root) if ".orch-" not in n)
+
+
+def test_orch_init_refuses_a_state_folder_it_cannot_write(settings, state, capsys):
+    import stat
+    assert cli.main(["init", "--yes", "--no-mod"]) == 0
+    os.chmod(state.root, stat.S_IREAD | stat.S_IEXEC)
+    os.chmod(state.hooks, stat.S_IREAD | stat.S_IEXEC)
+    try:
+        if os.access(state.root, os.W_OK):
+            pytest.skip("this user writes in read-only folders")
+        capsys.readouterr()
+        assert cli.main(["init", "--yes"]) == 2
+        assert f"the state folder {state.root} cannot be written" in capsys.readouterr().err
+    finally:
+        os.chmod(state.hooks, stat.S_IRWXU)
+        os.chmod(state.root, stat.S_IRWXU)
+
+
 def test_orch_init_yes_installs_and_reports(settings, state, capsys):
     assert cli.main(["init", "--yes"]) == 0
     assert sorted(read(settings)["hooks"]) == sorted(ins.EVENTS)
