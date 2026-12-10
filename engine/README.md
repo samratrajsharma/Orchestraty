@@ -21,7 +21,7 @@ installed. The core needs only the standard library.
 | `track` | Fingerprints and structural snapshots of commits (read from git's objects), and the differences between them |
 | `check` | Structural regression check between two refs |
 | `context` | An AGENTS.md generated from the graph |
-| `mcp_server` | Read-only graph tools for coding agents (needs the `mcp` extra) |
+| `mcp_server` | Read-only graph tools for coding agents (needs the `mcp` package, which no extra of this distribution installs: `pip install mcp`) |
 
 ## Run the tests
 
@@ -36,7 +36,7 @@ Only pytest is needed. The engine ships in the `orchestraty` distribution (its `
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `ORCH_DATA_DIR` | `.orch_cache` | Cache, clones and snapshots |
+| `ORCH_DATA_DIR` | `.orch_cache` (in the folder it runs in) for `Config`; `~/.orchestraty/cache` for the command-line tools (`check`, `context`, `mcp_server`), whose `--data-dir` sets it too | Cache, clones and snapshots |
 | `ORCH_USE_CACHE` | `1` | Set to `0` to turn the cache off; nothing is then read from or written to the data folder |
 
 ## Ids and commits
