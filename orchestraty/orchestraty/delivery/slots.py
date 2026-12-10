@@ -37,21 +37,14 @@ def _fnv1a64(text):
 
 def long_path(path):
     """On Windows, a path written with 8.3 short names (it holds a "~") in its long form, as Windows
-    sees one file under both: the part of it that exists is expanded, the rest kept. Else the path."""
+    sees one file under both: os.path.realpath asks the file system (for a file not there yet, its
+    folder; links on the way are followed too). Else the path."""
     if os.name != "nt" or "~" not in path:
         return path
-    import ctypes
-    buf = ctypes.create_unicode_buffer(32768)
-    head, tail = path, ""
-    while head:
-        n = ctypes.windll.kernel32.GetLongPathNameW(head, buf, 32768)
-        if 0 < n < 32768:
-            return os.path.join(buf.value, tail) if tail else buf.value
-        parent, name = os.path.split(head)
-        if parent == head or not name:
-            break
-        head, tail = parent, (os.path.join(name, tail) if tail else name)
-    return path
+    try:
+        return os.path.realpath(path)
+    except (OSError, ValueError):
+        return path
 
 
 def file_key(path):

@@ -522,6 +522,9 @@ def test_a_switch_file_saved_with_windows_line_ends_or_no_last_newline_still_run
     assert (proc.returncode, proc.stderr) == (0, b"")
     [(_, line)] = spool_lines(state_root / "spool")
     assert line["event"] == "PostToolUse"
+    if os.name == "nt":                                              # Git Bash set to ignore CRs, too
+        proc = run_command(plugin.command("PostToolUse"), raw(), env=dict(os.environ, SHELLOPTS="igncr"))
+        assert (proc.returncode, len(spool_lines(state_root / "spool"))) == (0, 2)
 
 
 def test_the_wake_word_is_read_with_windows_line_ends(state_root):
@@ -529,7 +532,7 @@ def test_the_wake_word_is_read_with_windows_line_ends(state_root):
     with open(plugin.switch_path(state), "wb") as fh:
         fh.write((sys.executable + "\r\nwake\r\n").encode("utf-8"))
     assert plugin.read_switch(state) == (sys.executable, True)
-    assert 'w%"\r"' in plugin.wake_command()                          # the shell reads it the same way
+    assert "w%[!0-9A-Za-z]" in plugin.wake_command()                    # the shell reads it the same way
 
 
 def test_an_orch_home_starting_with_a_tilde_is_the_folder_orch_uses(state_root, tmp_path, monkeypatch):
