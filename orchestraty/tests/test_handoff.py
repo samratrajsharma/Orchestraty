@@ -174,7 +174,7 @@ def test_tests_run_in_the_worktree_with_a_time_limit_and_out_writes_a_copy(state
     out = capsys.readouterr().out
     packet = handoff.load(state, out.split("Handoff ", 1)[1].split(":", 1)[0])[0]
     t = packet["tests"]
-    assert (t["exit_code"], t["timed_out"], t["last_lines"]) == (3, False, ["ran in wt-a", "1 failed [0m"])
+    assert (t["exit_code"], t["timed_out"], t["last_lines"]) == (3, False, ["ran in wt-a", "1 failed"])
     assert "Tests: exited 3." in out and "exited 3 after" in copy.read_text(encoding="utf-8")
     assert cli.main(["handoff", "--out", str(copy)]) == 2                        # never over a file
     slow = tmp_path / "slow.py"

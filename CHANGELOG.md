@@ -51,6 +51,7 @@ Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestr
 - `orch watch` and `orch unwatch` given a file act on the repository holding it, where watch said "cannot be followed: it is not a folder" and unwatch that it was not watched; a path that is not there is said to be missing. `orch watch` in a linked worktree names the repository, not the worktree.
 - `orch init` run again lists only what it will change (a hook script or copy of the mod of another version to replace, entries to add, a file to back up) and then says what it changed: it listed hooks to add and a backup to take that it would not, and said "nothing changed" after it had replaced the hook script. With nothing to change, it says so and asks nothing.
 - `orch mcp --config claude` says the server is tested with Claude Code, as the README does, where it said "not yet tested with the real agent"; it still says so for Codex and Antigravity.
+- The together check (and `orch handoff --tests`) reads its command's output as UTF-8 and, on Windows, a line that is not as the ANSI code page, which Python and most programs write a pipe in: an `é` came out as `�`. Escape sequences (colours, titles, links) go whole, where `[31m` was left of each, which also kept a coloured `FAILED` line's error and test out of the note.
 
 ## 0.1.5 (23 November 2026)
 
