@@ -147,7 +147,7 @@ A claim reserves a file, a folder or a Python function or class for one session:
 | `O5` the same HTTP route | strong | `method` and `path`: the route both changed; `framework`: `fastapi`, `flask` or `django`; `changes`: `{session id: {kind, from, to, handler, file, line}}`, what each did to it: `kind` is `added`, `removed` or `changed`; for a change, `to` is the method and path it became, or `from` the one that became it (else `""`); `handler`, `file` and `line` say where the route is declared in that session's copy (in the base commit, for a removal) |
 | `O6` callers no session has updated | strong | `symbol`; `kind`; `reasons`; `left`: `[{symbol, file, lines}]`, the callers in the base commit that still use the old form |
 | `W1` two sessions with hooks in one worktree | medium | `worktree`: its top |
-| `O7` the work two sessions declared or claimed overlaps | medium | `what`: the narrower of the two overlapping items, a path or `path::name`; `kind`: `path` or `symbol`; `how`: `{session id: "declared" or "claimed"}`, how each named it (`claimed` when it did both) |
+| `O7` the work two sessions declared or claimed overlaps | medium | `what`: the narrower of the two overlapping items, a path or `path::name`; `kind`: `path` or `symbol`; `how`: `{session id: "declared" or "claimed"}`, how each named it (`claimed` when it did both); `named`, only when a session named more than `what` (a claimed folder that holds a declared file): `{session id: {"kind", "path", "symbol"}}`, the item it named, of kind `path` or `symbol` when declared and `file`, `area` (a folder) or `symbol` when claimed |
 
 A latent finding is left out of `overlaps` unless `--all` is given.
 

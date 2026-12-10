@@ -303,17 +303,38 @@ def claimed(claim, claimer, before_edit=True, ask=None):
     return _cap(f"{what} {then} The user can end the claim with orch release {number}.")
 
 
+def _planned_item(item):
+    """A declared or claimed item as a note names it: "charge in a.py", "the folder pkg/" or a path."""
+    if item.get("symbol"):
+        return f"{_name(item['symbol'])} in {_path(item['symbol'])}"
+    if item.get("kind") == "area":
+        return f"the folder {clean(item.get('path', ''))}/"
+    return clean(item.get("path", ""))
+
+
 def planned_overlap(finding, me, other):
-    """O7, to each of two sessions whose declared or claimed work overlaps, about the other one.
-    It only informs: in steer mode too, nothing is held back."""
+    """O7, to each of two sessions whose declared or claimed work overlaps, about the other one:
+    what each named, where one named more than the overlap (a claimed folder that holds a
+    declared file). It only informs: in steer mode too, nothing is held back."""
     d = finding["detail"]
     how = d.get("how") or {}
+    named = d.get("named") if isinstance(d.get("named"), dict) else {}
     what = (f"{_name(finding['symbol'])} in {_path(finding['symbol'])}" if finding.get("symbol")
             else clean(finding["file"]))
     mine = "claimed" if how.get(me) == "claimed" else "declared"
     theirs = "claimed" if how.get(other["id"]) == "claimed" else "declared"
-    return _cap(f"{_who(other)} has {theirs} {what}, which you have {mine} too (rule O7). Agree with that session "
-                "on who changes it before either of you goes on; nothing is held back.")
+    my_item, their_item = named.get(me), named.get(other["id"])
+    if my_item and their_item:
+        said = (f"has {theirs} {_planned_item(their_item)}, and you have {mine} {_planned_item(my_item)}: both hold "
+                f"{what}")
+    elif their_item:
+        said = f"has {theirs} {_planned_item(their_item)}, which holds {what} that you have {mine}"
+    elif my_item:
+        said = f"has {theirs} {what}, which is in {_planned_item(my_item)} that you have {mine}"
+    else:
+        said = f"has {theirs} {what}, which you have {mine} too"
+    return _cap(f"{_who(other)} {said} (rule O7). Agree with that session on who changes it before either of you "
+                "goes on; nothing is held back.")
 
 
 def failure(line):

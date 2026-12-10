@@ -253,9 +253,9 @@ def test_the_claim_tools_reach_the_record_through_the_coordinator(state, two):
     settle(c)
     answers, _ = mcp(state, wb, initialize(), call(1, "my_overlaps"))
     o7 = [o for o in result(answers, 1)["structuredContent"]["overlaps"] if o["rule"] == "O7"]
-    assert [o["note"] for o in o7] == [f"{A_IS} has claimed charge in a.py, which you have declared too (rule O7). "
-                                       "Agree with that session on who changes it before either of you goes on; nothing "
-                                       "is held back."]
+    assert [o["note"] for o in o7] == [f"{A_IS} has claimed charge in a.py, which is in a.py that you have declared "
+                                       "(rule O7). Agree with that session on who changes it before either of you goes "
+                                       "on; nothing is held back."]                  # B declared the whole file
 
     # a session with no worktree here (a cloud agent's branch) cannot claim
     c.record.put_session({"id": "cloud-0123456789ab", "agent": "cloud", "repo_id": c.sessions["A"]["repo_id"], "cwd": "",

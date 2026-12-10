@@ -442,7 +442,8 @@ class Coordinator:
     def _planned(self, repo_id, ids, now):
         """{session id: [item]} for O7: what the live sessions `ids` of one repository declared
         (the MCP tool declare) and claimed (orch claim), as far as it holds at `now`. An item is
-        {"path", "symbol", "how"}. A declared file that the declaration names functions of
+        {"path", "symbol", "how", "kind"}: a declared "path" or "symbol", a claim's "file",
+        "area" (a folder) or "symbol". A declared file that the declaration names functions of
         stands for those functions only; its bare function names (of several files) are left
         out."""
         ids, planned = set(ids), {}
@@ -451,13 +452,15 @@ class Coordinator:
                 named = [x for x in d["symbols"] if "::" in x]
                 files = {x.split("::", 1)[0] for x in named}
                 items = planned.setdefault(d["session_id"], [])
-                items += [{"path": p, "symbol": "", "how": "declared"} for p in d["paths"] if p not in files]
-                items += [{"path": x.split("::", 1)[0], "symbol": x, "how": "declared"} for x in named]
+                items += [{"path": p, "symbol": "", "how": "declared", "kind": "path"} for p in d["paths"]
+                          if p not in files]
+                items += [{"path": x.split("::", 1)[0], "symbol": x, "how": "declared", "kind": "symbol"}
+                          for x in named]
         for c in self.record.claims(active_at=now, repo_id=repo_id):
             if c["session_id"] in ids:
                 symbol = c["target"] if c["kind"] == "symbol" else ""
                 planned.setdefault(c["session_id"], []).append({"path": claims.path_of(c), "symbol": symbol,
-                                                                "how": "claimed"})
+                                                                "how": "claimed", "kind": c["kind"]})
         return planned
 
     def scan_level0(self, forced=(), full=False):

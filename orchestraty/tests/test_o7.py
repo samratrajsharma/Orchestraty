@@ -8,7 +8,7 @@ import pytest
 from helpers import ag, run_hook, spool_event
 from orchestraty import claims, config, declarations, status
 from orchestraty.coordinator import main as cmain
-from orchestraty.delivery import slots
+from orchestraty.delivery import notes, slots
 from orchestraty.paths import State
 from orchestraty.rules.overlap import declared_work
 
@@ -44,8 +44,8 @@ def start(state, repo, git, tmp_path, agents=(("A", "claude"), ("B", "claude")),
     return c, tops
 
 
-def item(path, symbol="", how="declared"):
-    return {"path": path, "symbol": symbol, "how": how}
+def item(path, symbol="", how="declared", kind=None):
+    return {"path": path, "symbol": symbol, "how": how, "kind": kind or ("symbol" if symbol else "path")}
 
 
 def test_which_planned_items_overlap():
@@ -56,14 +56,41 @@ def test_which_planned_items_overlap():
     assert met(item("a.py"), item("a.py")) == [("O7|a.py|A|B", "", "a.py", plain)]
     assert met(item("a.py", "a.py::charge"), item("a.py", how="claimed"))[0][:3] == (
         "O7|a.py::charge|A|B", "a.py::charge", "a.py")                         # the narrower item
-    assert met(item("pkg", how="claimed"), item("pkg/sub/x.py"))[0][3] == {
-        "what": "pkg/sub/x.py", "kind": "path", "how": {"A": "claimed", "B": "declared"}}
+    assert met(item("pkg", how="claimed", kind="area"), item("pkg/sub/x.py"))[0][3] == {
+        "what": "pkg/sub/x.py", "kind": "path", "how": {"A": "claimed", "B": "declared"},
+        "named": {"A": {"kind": "area", "path": "pkg", "symbol": ""}}}           # what A named, which holds it
     assert met(item("pkg"), item("pkg/sub"))[0][0] == "O7|pkg/sub|A|B"
     assert met(item("pkg", how="claimed"), item("pkg/x.py", "pkg/x.py::f"))[0][1] == "pkg/x.py::f"
     assert met(item("a.py", "a.py::charge"), item("a.py", "a.py::refund")) == []    # two functions of one file
     assert met(item("pkg"), item("pkg2/x.py")) == [] and met(item("a.py"), item("b.py")) == []
     both = declared_work("A", "B", {"A": [item("a.py"), item("a.py", how="claimed")], "B": [item("a.py")]})
     assert [f.detail["how"] for f in both] == [{"A": "claimed", "B": "declared"}]   # one finding, claimed wins
+    assert "named" not in next(iter(declared_work("A", "B", {"A": [item("a.py"), item("pkg", how="claimed",
+                                                                                       kind="area")],
+                                                              "B": [item("a.py")]}))).detail   # a.py itself
+
+
+def test_an_o7_note_names_what_each_session_declared_or_claimed():
+    def told(a_items, b_items, what=None):
+        [f] = [vars(f) for f in declared_work("A", "B", {"A": a_items, "B": b_items})
+               if what is None or f.detail["what"] == what]
+        return {me: notes.planned_overlap(f, me, {"id": other, "agent": "claude", "worktree": f"/w/wt-{other}",
+                                                  "branch": ""}).split(" (rule O7)")[0].split(") has ", 1)[1]
+                for me, other in (("A", "B"), ("B", "A"))}
+
+    assert told([item("a.py", how="claimed")], [item("a.py")]) == {
+        "A": "declared a.py, which you have claimed too", "B": "claimed a.py, which you have declared too"}
+    assert told([item("pkg", how="claimed", kind="area")], [item("pkg/x.py")]) == {
+        "A": "declared pkg/x.py, which is in the folder pkg/ that you have claimed",
+        "B": "claimed the folder pkg/, which holds pkg/x.py that you have declared"}
+    assert told([item("a.py", how="claimed", kind="file")], [item("a.py", "a.py::charge")]) == {
+        "A": "declared charge in a.py, which is in a.py that you have claimed",
+        "B": "claimed a.py, which holds charge in a.py that you have declared"}
+    assert told([item("pkg", how="claimed", kind="area"), item("pkg/x.py", "pkg/x.py::f")],
+                [item("pkg/x.py", how="claimed", kind="file"), item("pkg/x.py", "pkg/x.py::f")],
+                "pkg/x.py::f") == {
+        "A": "claimed pkg/x.py, and you have claimed the folder pkg/: both hold f in pkg/x.py",
+        "B": "claimed the folder pkg/, and you have claimed pkg/x.py: both hold f in pkg/x.py"}
 
 
 def test_two_sessions_with_overlapping_declarations_each_hear_once_and_nothing_is_held_back(
@@ -83,9 +110,11 @@ def test_two_sessions_with_overlapping_declarations_each_hear_once_and_nothing_i
                 out = json.loads(fh.read())["hookSpecificOutput"]
             assert out["hookEventName"] == "PostToolUse" and "permissionDecision" not in out
             texts[sid] = out["additionalContext"]
+        # B declared the whole file a.py, A only charge in it: each hears what the other named
         assert texts["A"].startswith("Orchestraty: another Claude Code session (worktree wt-b, branch feat-b) has "
-                                     "declared charge in a.py, which you have declared too (rule O7).")
-        assert "(worktree wt-a, branch feat-a) has declared charge in a.py" in texts["B"]
+                                     "declared a.py, which holds charge in a.py that you have declared (rule O7).")
+        assert ("(worktree wt-a, branch feat-a) has declared charge in a.py, which is in a.py that you have declared "
+                "(rule O7)") in texts["B"]
         assert all("nothing is held back" in t and "words of" not in t for t in texts.values())
         assert not any(slots.waiting(slots.edit_slot(state, sid, str(tops[sid] / "a.py"))) for sid in "AB")
         payload = json.dumps({"session_id": "B", "cwd": str(tops["B"]), "hook_event_name": "PostToolUse",
@@ -113,7 +142,11 @@ def test_claims_count_and_o7_ends_with_what_it_compared(state, repo, git, tmp_pa
         assert (f["key"], f["detail"]["how"]) == ("O7|pkg/x.py|A|B", {"A": "claimed", "B": "declared"})
         with open(slots.next_slot(state, "B"), "rb") as fh:
             told = json.loads(fh.read())["hookSpecificOutput"]["additionalContext"]
-        assert "has claimed pkg/x.py, which you have declared too (rule O7)" in told
+        # A claimed the folder, not the file B declared: the note names what each session named
+        assert "has claimed the folder pkg/, which holds pkg/x.py that you have declared (rule O7)" in told
+        with open(slots.next_slot(state, "A"), "rb") as fh:
+            told = json.loads(fh.read())["hookSpecificOutput"]["additionalContext"]
+        assert "has declared pkg/x.py, which is in the folder pkg/ that you have claimed (rule O7)" in told
         assert c.record.notes(session_id="C") == []                              # C overlaps with nobody yet
         declarations.append(state, "C", ["pkg"], [])
         settle(c)
