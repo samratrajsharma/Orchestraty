@@ -15,6 +15,7 @@ closes.
 """
 import json
 import os
+import sqlite3
 import sys
 import time
 import traceback
@@ -138,6 +139,10 @@ class Server:
         except tools.ToolError as exc:
             self.log(f"tools/call {name}: no answer: {exc}")
             return {"content": [{"type": "text", "text": str(exc)}], "isError": True}
+        except sqlite3.Error as exc:                     # the record is damaged or locked: the tool says so
+            self.log(f"tools/call {name}: the record cannot be read: {exc}")
+            return {"content": [{"type": "text", "text": "Orchestraty's record cannot be read, so this tool has no "
+                                 "answer now; orch doctor says what to do."}], "isError": True}
         self.log(f"tools/call {name}: {1000 * (time.monotonic() - started):.0f} ms")
         result = {"content": [{"type": "text", "text": text}]}
         if self.version >= STRUCTURED_SINCE:
@@ -161,8 +166,15 @@ def serve(server, stdin, stdout):
         else:
             answer = server.handle(message)
         if answer is not None:
-            stdout.write(json.dumps(answer, separators=(",", ":")).encode("utf-8") + b"\n")
-            stdout.flush()
+            try:
+                stdout.write(json.dumps(answer, separators=(",", ":")).encode("utf-8") + b"\n")
+                stdout.flush()
+            except OSError:                              # the client closed its end (EPIPE; EINVAL on Windows)
+                try:
+                    stdout.close()
+                except OSError:
+                    pass
+                return
 
 
 def _protocol_stdout():

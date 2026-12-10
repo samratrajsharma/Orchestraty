@@ -32,6 +32,14 @@ def state_root(environ=None, windows=None):
     return os.path.join(base, POSIX_FOLDER)
 
 
+def relative_override(environ=None):
+    """ORCH_HOME when it is set to a relative path (after ~ is expanded), else "". orch refuses one:
+    it would put a state folder in each folder orch runs from, a repository among them."""
+    environ = os.environ if environ is None else environ
+    override = environ.get(ENV_VAR, "")
+    return override if override and not os.path.isabs(os.path.expanduser(override)) else ""
+
+
 class State:
     """The parts of one state folder."""
 

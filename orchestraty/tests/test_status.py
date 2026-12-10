@@ -75,12 +75,39 @@ def test_a_running_coordinator_is_reported(state):
     os.makedirs(state.root)
     touch(state.alive)
     with open(state.info, "w", encoding="utf-8") as fh:
-        json.dump({"pid": 4242, "started": time.time() - 30, "version": "x"}, fh)
+        json.dump({"pid": os.getpid(), "started": time.time() - 30, "version": "x"}, fh)   # a live process
     c = status.collect(state)["coordinator"]
-    assert c["running"] and c["pid"] == 4242 and c["since"].endswith("Z")
-    assert "running (pid 4242" in status.render(status.collect(state))
+    assert c["running"] and c["pid"] == os.getpid() and c["since"].endswith("Z")
+    assert f"running (pid {os.getpid()}" in status.render(status.collect(state))
     os.utime(state.alive, (time.time() - 60, time.time() - 60))
     assert status.collect(state)["coordinator"] == {"running": False}
+
+
+def test_coordinator_start_is_shown_in_local_time(monkeypatch):
+    since = "2026-11-13T11:42:57Z"
+    local = time.struct_time((2026, 11, 13, 17, 12, 57, 4, 317, 0))
+    monkeypatch.setattr(time, "localtime", lambda seconds: local)
+    data = {"coordinator": {"running": True, "pid": 4242, "since": since}, "repositories": []}
+
+    assert "since 2026-11-13 17:12:57" in status.render(data)
+    assert data["coordinator"]["since"] == since
+
+
+def test_status_uses_the_local_calendar_date_for_deadlines(monkeypatch):
+    monkeypatch.setattr(time, "localtime", lambda seconds: time.gmtime(seconds + 5 * 3600 + 30 * 60))
+    before_midnight = "2026-11-13T18:15:00Z"
+    after_midnight = "2026-11-13T22:42:57Z"
+    declaration = {"paths": ["a.py"], "symbols": [], "task": "", "until": after_midnight}
+    claim = {"id": 1, "target": "b.py", "kind": "file", "hard": False, "until": after_midnight}
+    cloud = {"remote": "origin", "on": True, "patterns": [], "fetch": {
+        "at": before_midnight, "next": after_midnight, "ok": True, "branches": 1,
+    }}
+    assert "until 2026-11-14 04:12" in status._declared_line(declaration)
+    assert "until 2026-11-14 04:12" in status._claim_line(claim)
+    [_, fetch] = status._cloud_lines(cloud)
+    assert "last fetch 2026-11-13 23:45" in fetch
+    assert "next at 2026-11-14 04:12" in fetch
+    assert declaration["until"] == claim["until"] == cloud["fetch"]["next"] == after_midnight
 
 
 def test_status_reads_without_creating_a_record(state, repo):
@@ -190,3 +217,31 @@ def test_a_together_result_with_a_replacement_character_goes_through_a_pipe(stat
     code, out, err = run_piped(monkeypatch, ["status"])
     assert code == 0 and b"Traceback" not in err
     assert "together it fails: test_caf� FAILED" in out.decode("utf-8")
+
+
+def test_a_coordinator_killed_a_moment_ago_is_not_running(state_root):
+    import subprocess
+    import sys
+    from orchestraty.paths import State
+    st = State(str(state_root))
+    os.makedirs(st.root, exist_ok=True)
+    proc = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True, text=True)
+    gone = int(proc.stdout)                                   # that process has ended
+    with open(st.alive, "w", encoding="utf-8") as fh:        # ...but its heartbeat is fresh
+        fh.write("x")
+    with open(st.info, "w", encoding="utf-8") as fh:
+        json.dump({"pid": gone, "started": time.time(), "version": "x"}, fh)
+    assert status._coordinator(st, time.time())["running"] is False
+    with open(st.info, "w", encoding="utf-8") as fh:
+        json.dump({"pid": os.getpid(), "started": time.time(), "version": "x"}, fh)
+    assert status._coordinator(st, time.time())["running"] is True
+    assert status.process_gone(gone) is True and status.process_gone(os.getpid()) is False
+
+
+def test_one_other_function_is_said_in_the_singular():
+    def changes(n):
+        return {"files": {"d.py": "M"}, "unattributed": [],
+                "symbols": [{"symbol": f"d.py::f{i}", "kind": "modified", "contract": "none", "reasons": []}
+                            for i in range(n)]}
+    assert status._summary(changes(1)) == "files: d.py; 1 other function changed"
+    assert status._summary(changes(2)) == "files: d.py; 2 other functions changed"

@@ -114,6 +114,7 @@ def isolated_env(folder, pythonpath=None):
     os.makedirs(home, exist_ok=True)
     env.update(ORCH_HOME=os.path.join(folder, "state"), CLAUDE_CONFIG_DIR=os.path.join(folder, "claude"),
                CODEX_HOME=os.path.join(folder, "codex"), HOME=home, USERPROFILE=home, PYTHONDONTWRITEBYTECODE="1",
+               GIT_CEILING_DIRECTORIES=os.path.dirname(os.path.realpath(folder)),
                PIP_CONFIG_FILE=os.devnull)                       # no pip configuration of the user's
     if pythonpath:
         env["PYTHONPATH"] = pythonpath

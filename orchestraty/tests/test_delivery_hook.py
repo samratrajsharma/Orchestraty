@@ -28,6 +28,23 @@ def test_the_hook_and_the_coordinator_agree_on_slot_keys(path):
     assert hook.file_key(path) == slots.file_key(path)
 
 
+@pytest.mark.skipif(os.name != "nt", reason="8.3 short names are a Windows thing")
+def test_a_file_named_by_its_short_path_has_the_slot_of_its_long_path(tmp_path):
+    import ctypes
+    folder = tmp_path / "a long folder name" / "another long name"
+    folder.mkdir(parents=True)
+    target = folder / "b4.py"
+    target.write_text("x = 1\n", encoding="utf-8")
+    buf = ctypes.create_unicode_buffer(32768)
+    n = ctypes.windll.kernel32.GetShortPathNameW(str(target), buf, 32768)
+    if not n or "~" not in buf.value:
+        pytest.skip("this volume keeps no 8.3 short names")
+    short = buf.value
+    assert hook.file_key(short) == hook.file_key(str(target)) == slots.file_key(short) == slots.file_key(str(target))
+    new = os.path.join(os.path.dirname(short), "not-yet.py")       # a file about to be written: its folder expands
+    assert hook.file_key(new) == slots.file_key(str(folder / "not-yet.py"))
+
+
 @pytest.mark.parametrize("text", ["plain", 'q"uote', "back\\slash", "new\nline\ttab", "\u00e9\u4ee3\U0001F600",
                                   "\x01\x1f", "/a/b"])
 def test_json_helpers_round_trip(text):

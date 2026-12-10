@@ -3,6 +3,7 @@ with the installed orch, here with python -m orchestraty. Two scripted sessions,
 the hook entries orch init installs, with a real coordinator that the first hook starts; the
 second session hears of the first one's change before it edits."""
 import importlib.util
+import json
 import os
 import sys
 from pathlib import Path
@@ -17,6 +18,19 @@ def load_smoke():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_init_in_the_smoke_folder_does_not_watch_its_enclosing_repository(repo):
+    smoke = load_smoke()
+    folder = repo / "smoke"
+    folder.mkdir()
+    env = smoke.isolated_env(str(folder), pythonpath=os.pathsep.join([str(ROOT / "orchestraty"), str(ROOT / "engine")]))
+
+    smoke.run([sys.executable, "-m", "orchestraty", "init", "--agent", "codex", "--yes", "--no-git-hooks"],
+              env, cwd=folder)
+
+    config = json.loads(Path(env["ORCH_HOME"], "config.json").read_text(encoding="utf-8"))
+    assert config["repos"] == []
 
 
 def test_the_smoke_scenario_reaches_a_note(tmp_path):

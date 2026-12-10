@@ -103,6 +103,12 @@ def load_settings(path):
         raise Refused(f"{path} could not be read as JSON ({type(exc).__name__}); fix it first") from exc
     if not isinstance(data, dict):
         raise Refused(f"{path} does not hold a JSON object")
+    hooks = data.get("hooks")
+    if hooks is not None and not isinstance(hooks, dict):
+        raise Refused(f'{path}: its "hooks" is not a JSON object; fix it first')
+    odd = sorted(event for event, entries in (hooks or {}).items() if not isinstance(entries, list))
+    if odd:                                              # ours would go in its place, and the user's value with it
+        raise Refused(f'{path}: "hooks" holds {", ".join(odd[:3])} as something other than a list; fix it first')
     return data
 
 

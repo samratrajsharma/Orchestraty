@@ -43,21 +43,28 @@ DESCRIPTION = ("Orchestraty's hooks: each runs the hook script orch init install
                "with the interpreter orch init names in hooks/plugin.txt there. Without that file they do nothing.")
 
 # The state folder, as paths.state_root and the mod's stateFolder find it.
-STATE_SH = ('s=$ORCH_HOME; if [ -z "$s" ]; then if [ "$OS" = Windows_NT ]; then s=$USERPROFILE/.orchestraty; '
+STATE_SH = ('s=$ORCH_HOME; case $s in "~"|"~/"*) s=$HOME${s#"~"};; esac; '
+            'if [ -z "$s" ]; then if [ "$OS" = Windows_NT ]; then s=$USERPROFILE/.orchestraty; '
             'else case $XDG_STATE_HOME in /*) s=$XDG_STATE_HOME/orchestraty;; *) s=$HOME/.local/state/orchestraty;; '
             'esac; fi; fi; ')
 _RUN = '[ -x "$p" ] && [ -f "$s/hooks/hook.py" ] && exec "$p" -S -I "$s/hooks/hook.py" claude %s; exit 0'
 
 
+# plugin.txt as an editor may leave it: a last line with no newline is read, and a CR (a file saved
+# with Windows line ends) is not taken as part of the path or the word.
+_CR = "\r"
+
+
 def command(event):
     """The plugin's shell command for one event."""
-    return STATE_SH + '{ IFS= read -r p; } 2>/dev/null <"$s/hooks/plugin.txt" && ' + _RUN % event
+    return (STATE_SH + '{ IFS= read -r p || [ -n "$p" ]; } 2>/dev/null <"$s/hooks/plugin.txt" && '
+            f'p=${{p%"{_CR}"}} && ' + _RUN % event)
 
 
 def wake_command():
     """The asynchronous Stop hook's command: the wake waiter, only while the switch says wake."""
-    return (STATE_SH + '{ IFS= read -r p; IFS= read -r w; } 2>/dev/null <"$s/hooks/plugin.txt" && [ "$w" = wake ] && '
-            + _RUN % "Wake")
+    return (STATE_SH + '{ IFS= read -r p; IFS= read -r w || [ -n "$w" ]; } 2>/dev/null <"$s/hooks/plugin.txt" && '
+            f'p=${{p%"{_CR}"}} && [ "${{w%"{_CR}"}}" = wake ] && ' + _RUN % "Wake")
 
 
 def hooks_file(modules):

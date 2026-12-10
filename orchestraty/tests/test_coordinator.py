@@ -14,6 +14,7 @@ from orchestraty import cli, config
 from orchestraty.capture import hook, install
 from orchestraty.coordinator import main as cmain
 from orchestraty.coordinator.lock import Lock, touch
+from orchestraty.delivery import slots
 from orchestraty.paths import State
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
@@ -64,6 +65,65 @@ def test_a_session_in_a_watched_repository_is_recorded(state, watched, git, coor
     assert events[1]["file_path"] == str(watched / "a.py") and events[1]["tool_name"] == "Edit"
     assert json.loads(events[0]["detail"]) == {"len": 1, "source": "startup"}
     assert c.step() == 0                                   # nothing read twice
+
+
+def test_an_unrecordable_timestamp_does_not_move_a_session(state, watched, git, tmp_path, coordinator):
+    other = tmp_path / "other"
+    git(watched, "worktree", "add", "-q", "-b", "other", str(other))
+    spool_event(state.root, "s1", "SessionStart", watched)
+    c = coordinator()
+    c.step()
+
+    spool_event(state.root, "s1", "PostToolUse", other, ts=2**64, tool_name="Edit",
+                file_path=str(other / "a.py"))
+    assert c.step() == 1
+
+    assert c.bad_lines == 1
+    assert same(c.record.session("s1")["worktree"], watched)
+    assert same(c.sessions["s1"]["worktree"], watched)
+    assert "s1" in c.livemap.sessions
+
+
+def test_a_rejected_line_leaves_the_session_at_its_original_worktree(state, watched, git, tmp_path,
+                                                                    coordinator, monkeypatch):
+    other = tmp_path / "other"
+    git(watched, "worktree", "add", "-q", "-b", "other", str(other))
+    spool_event(state.root, "s1", "SessionStart", watched)
+    c = coordinator()
+    c.step()
+
+    with (watched / "a.py").open("a", encoding="utf-8") as source:
+        source.write("\nadded = True\n")
+    spool_event(state.root, "s1", "PostToolUse", watched, tool_name="Edit", tool_use_id="keep",
+                file_path=str(watched / "a.py"))
+    spool_event(state.root, "s1", "PostToolUse", other, tool_name="Edit", tool_use_id="move",
+                file_path=str(other / "b.py"))
+    add_event = c.record.add_event
+    reached_worktrees = []
+
+    def reject_move(line, detail=None):
+        if line["tool_use_id"] == "move":
+            reached_worktrees.append(c.sessions["s1"]["worktree"])
+            raise ValueError("this line could not be recorded")
+        return add_event(line, detail)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(c.record, "add_event", reject_move)
+        assert c.step() == 2
+    [moved_to] = reached_worktrees
+    assert same(moved_to, other)
+    assert c.bad_lines == 1
+    assert same(c.record.session("s1")["worktree"], watched)
+    assert same(c.sessions["s1"]["worktree"], watched)
+    assert same(c.livemap.views["s1"].worktree, watched)
+    assert "a.py" in c.record.changes("s1")[0]
+    assert [e["tool_use_id"] for e in c.record.events("s1") if e["tool_use_id"]] == ["keep"]
+
+    spool_event(state.root, "s1", "PostToolUse", other, tool_name="Edit", tool_use_id="accepted",
+                file_path=str(other / "b.py"))
+    assert c.step() == 1
+    assert same(c.livemap.views["s1"].worktree, other)
+    assert "a.py" not in c.record.changes("s1")[0]
 
 
 def test_two_worktrees_of_one_repository_are_one_repository(state, watched, git, tmp_path, coordinator):
@@ -440,6 +500,68 @@ def test_lines_of_a_step_the_record_failed_are_read_again(state, watched, coordi
     assert [e["event"] for e in c.record.events("s1")] == ["SessionStart"]
 
 
+def test_replaying_a_failed_delivery_keeps_other_notes_in_the_slot(state, watched, coordinator, monkeypatch):
+    import sqlite3
+
+    spool_event(state.root, "s1", "SessionStart", watched)
+    c = coordinator()
+    c.step()
+    next_slot = slots.next_slot(state, "s1")
+    stop_slot = slots.stop_slot(state, "s1")
+    next_rel = Path(next_slot).relative_to(state.root).as_posix()
+    stop_rel = Path(stop_slot).relative_to(state.root).as_posix()
+    now = time.time_ns()
+    c.record.add_note("finding|first", "s1", "next", next_rel, "First note", now)
+    c.record.add_note("finding|first", "s1", "stop", stop_rel, "First note at stop", now)
+    c.record.add_note("finding|second", "s1", "stop", stop_rel, "Unrelated note", now)
+    c.deliver()
+    assert hook.take_slot(next_slot)
+    spool_event(state.root, "s1", "PostToolUse", watched, took="next")
+
+    def fail_save(changes):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(c.record, "save_positions", fail_save)
+        with pytest.raises(sqlite3.OperationalError):
+            c.step()
+
+    assert c.step() == 1
+    [other] = c.record.notes(finding_key="finding|second")
+    assert other["state"] == "written"
+    assert b"Unrelated note" in hook.take_slot(stop_slot)
+
+
+def test_a_failed_session_end_leaves_its_waiting_slot_available_for_replay(state, watched, coordinator, monkeypatch):
+    import sqlite3
+
+    spool_event(state.root, "s1", "SessionStart", watched)
+    c = coordinator()
+    c.step()
+    stop = Path(slots.stop_slot(state, "s1"))
+    stop_rel = stop.relative_to(state.root).as_posix()
+    c.record.add_note("finding|waiting", "s1", "stop", stop_rel, "Waiting note", time.time_ns())
+    c.deliver()
+    payload = stop.read_bytes()
+    spool_event(state.root, "s1", "SessionEnd", watched)
+
+    def fail_save(changes):
+        assert not stop.exists()
+        raise sqlite3.OperationalError("database or disk is full")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(c.record, "save_positions", fail_save)
+        with pytest.raises(sqlite3.OperationalError):
+            c.step()
+
+    assert stop.is_file()
+    assert stop.read_bytes() == payload
+    assert c.record.notes(slot=stop_rel)[0]["state"] == "written"
+    assert c.step() == 1
+    assert c.record.notes(slot=stop_rel)[0]["state"] == "withdrawn"
+    assert not stop.parent.exists()
+
+
 def test_a_record_that_cannot_be_read_is_said_once_and_the_hooks_hold_off(state, watched):
     fast_config(state, repos=[str(watched / ".git")])
     Path(state.record).write_bytes(b"GARBAGE!" * 512)
@@ -638,6 +760,24 @@ def test_the_coordinator_leaves_once_another_orchestraty_is_installed(state, wat
     assert cmain.run(state, scan_seconds=0.01) == cmain.OK                # leaves at its first pass
     log = open(os.path.join(state.logs, "coordinator.log"), encoding="utf-8").read()
     assert "Orchestraty 99.0.0 is installed now" in log
+
+
+def test_a_hooked_session_replaces_plain_git_before_the_next_worktree_scan(state, watched, git, tmp_path, coordinator):
+    tree = tmp_path / "tree"
+    git(watched, "worktree", "add", "-q", "-b", "tree", str(tree))
+    (tree / "new.py").write_text("x = 1\n", encoding="utf-8")
+    spool_event(state.root, "other", "SessionStart", watched)
+    c = coordinator()
+    c.step()
+    [plain] = [s for s in c.record.sessions() if s["agent"] == "git"]
+
+    spool_event(state.root, "hooked", "SessionStart", tree)
+    c._last_scan = time.monotonic()
+    c.step()
+
+    assert c.record.session("hooked")["state"] == "live"
+    assert c.record.session(plain["id"])["state"] == "ended"
+    assert plain["id"] not in c.livemap.sessions
 
 
 def test_a_plain_git_session_ends_when_its_worktree_folder_is_gone(state, watched, git, tmp_path, coordinator):

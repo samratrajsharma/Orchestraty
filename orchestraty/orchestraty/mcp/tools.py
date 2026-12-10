@@ -49,7 +49,8 @@ def _iso(seconds):
 
 
 def _hhmm(iso):
-    return time.strftime("%H:%M", time.localtime(calendar.timegm(time.strptime(iso, "%Y-%m-%dT%H:%M:%SZ"))))
+    """A UTC time as local date and time: a declaration or claim can last into tomorrow."""
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(calendar.timegm(time.strptime(iso, "%Y-%m-%dT%H:%M:%SZ"))))
 
 
 def _ago(seconds):
@@ -623,7 +624,7 @@ def check_before_edit(ws, args):
                         "detail": {"uses": [{"symbol": c["symbol"], "lines": c.get("lines", [])} for c in here],
                                    "reasons": d.get("reasons", [])}}
                 items.append(("uses_broken", f, templates.for_user(like, changer, before_edit=True)))
-    others_changed_file = 0
+    others_changed_file, others_added = 0, []
     for s in ws.live():
         if me is not None and (s["id"] == me["id"] or _same(s["worktree"], me["worktree"])):
             continue                                            # one folder: what each changed cannot be told apart
@@ -632,7 +633,10 @@ def check_before_edit(ws, args):
         for c in theirs:
             items.append(("also_changing", {"symbol": c["symbol"], "session": s["id"]},
                           templates.for_both({"symbol": c["symbol"]}, ws.named(s))))
-        others_changed_file += bool(not theirs and (path in files or path in unattributed))
+        if not theirs and (path in files or path in unattributed):
+            others_changed_file += 1
+            others_added += [c["symbol"].split("::", 1)[-1] for c in symbols
+                             if _file_of(c["symbol"]) == path and c["kind"] == "added"]
     if me is not None:
         for f in ws.findings:
             if f["rule"] == "W1" and me["id"] in f["sessions"]:
@@ -654,6 +658,7 @@ def check_before_edit(ws, args):
             items.append(("team_claimed", c, templates.team_claimed(c, ws.named(teammate), shared_at=shared)))
     data = {"path": path, "session": me["id"] if me else None, "uses_broken": [], "also_changing": [],
             "same_folder": [], "claimed": [], "others_changed_file": others_changed_file,
+            "others_added": [templates.clean(n, 120) for n in sorted(set(others_added))],
             "notes": [t for _, _, t in items], "coverage": templates.COVERAGE, "scope": SCOPE,
             "coordinator": ws.coordinator()}
     for kind, f, text in items:
@@ -677,7 +682,9 @@ def check_before_edit(ws, args):
         text = (f"Nothing known concerns {templates.clean(path, 200)}: no other live session broke or removed a function "
                 "it uses, is changing a function in it, or has claimed it.")
     if others_changed_file:
-        text += (f"\n{others_changed_file} other live session(s) also changed this file outside any function; "
+        where = (f" (adding {', '.join(data['others_added'][:5])})" if data["others_added"]
+                 else " outside any function")
+        text += (f"\n{others_changed_file} other live session(s) also changed this file{where}; "
                  "who_is_changing lists them.")
     text += "\n" + _tail(ws, data["notes"])
     if me is None:
@@ -809,6 +816,11 @@ def release(ws, args):
             chosen = [c for c in mine if c["target"] == target]
     if not chosen:
         raise ToolError(f"No claim of this session on {templates.clean(ref, 200)} holds (status lists its claims).")
+    pending = [c for c in chosen if claiming.release_pending(ws.state, c["id"])]
+    chosen = [c for c in chosen if c not in pending]
+    if not chosen:
+        raise ToolError("Already released: " + ", ".join(f"#{c['id']} {templates.reserved(c)}" for c in pending)
+                        + ". The coordinator records it at its next pass.")
     common_dir = ws.common_dir(me)
     for c in chosen:
         claiming.append_release(ws.state, common_dir, claim_id=c["id"], session_id=me["id"], now=ws.now)

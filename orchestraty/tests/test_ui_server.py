@@ -319,6 +319,9 @@ def test_a_release_from_the_page_ends_the_claim_with_that_number(srv, state, rep
     assert code == 200 and out["released"] == cid and out["lines"][0] == "Released a.py."
     [line] = spooled(state, "release")
     assert (line["id"], line["repo"]) == (cid, common)
+    code, out = act(srv, "/api/release", {"id": cid})                # a double click: said, not written twice
+    assert code == 409 and "already being released" in out["error"]
+    assert len(spooled(state, "release")) == 1
     assert act(srv, "/api/release", {"id": cid + 1})[0] == 404
     for bad in ({}, {"id": "1"}, {"id": True}, {"id": 0}, {"id": 1, "x": 2}):
         assert act(srv, "/api/release", bad)[0] == 400, bad
@@ -798,3 +801,13 @@ def test_an_earlier_orch_ui_is_named_and_this_one_starts_beside_it(srv, state, m
     assert ui_server.main(browser=False) == 0
     assert seen and seen[0] != srv.port
     assert "An earlier orch ui (before 0.1.4) still runs" in capsys.readouterr().out
+
+
+def test_a_body_with_a_lone_surrogate_is_a_400_and_never_a_broken_answer(srv):
+    for path, payload in (("/api/claims", {"session": "sess-a-1111", "target": "x\ud800"}),
+                          ("/api/claims", {"session": "s\ud800", "target": "a.py"}),
+                          ("/api/label", {"finding": "\ud800", "verdict": "real"})):
+        code, out = act(srv, path, payload)
+        assert code == 400 and "not text" in out["error"], (path, code, out)
+    from orchestraty.ui import server as ui_server
+    assert json.loads(ui_server._dump({"error": "x\ud800"}))                  # an answer can always be written

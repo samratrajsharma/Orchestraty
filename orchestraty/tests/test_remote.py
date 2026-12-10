@@ -181,14 +181,18 @@ def test_the_shadow_reaches_the_remote_with_its_credentials_and_shows_none(state
     calls = []
 
     def run(argv, **kwargs):
-        calls.append(argv)
+        calls.append((argv, kwargs.get("env") or {}))
         return subprocess.CompletedProcess(argv, 0, f"=\tHEAD:{dst}\t[up to date]\n".encode(), b"")
 
     monkeypatch.setattr(subprocess, "run", run)
     shadow.fetch(url, "origin", [])
     shadow.fetch_refspecs(url, ["HEAD:refs/orch/origin/HEAD"])
     assert shadow.push(url, "HEAD", dst, "").kind == "up to date"
-    assert len(calls) == 3 and all(url in argv for argv in calls)
+    assert len(calls) == 3
+    for argv, env in calls:              # git gets the URL as configured, through its environment, never its argv
+        assert remote.SOURCE in argv and not any("sample-token" in a for a in argv)
+        n = int(env["GIT_CONFIG_COUNT"]) - 1
+        assert (env[f"GIT_CONFIG_KEY_{n}"], env[f"GIT_CONFIG_VALUE_{n}"]) == (f"remote.{remote.SOURCE}.url", url)
     assert "sample-token" not in json.dumps(shadow.record(False, f"could not reach '{url}'", 60, 300, "origin", url))
 
 
@@ -229,3 +233,90 @@ def test_only_a_missing_object_counts_as_a_broken_shadow():
     for text in ("error: Could not read 3f2a9c1e4b\nfatal: bad object HEAD", "fatal: missing blob 3f2a9c1e",
                  "error: unable to read sha1 file of a.py", "fatal: loose object 3f2a is corrupt"):
         assert remote.broken_error(text), text
+
+
+class _WantsTheToken(http.server.BaseHTTPRequestHandler):
+    """Asks for credentials, and notes the Authorization header git sends back."""
+    seen = []
+
+    def do_GET(self):
+        auth = self.headers.get("Authorization")
+        if auth:
+            type(self).seen.append(auth)
+            self.send_response(404)
+        else:
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="x"')
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+def test_a_token_in_the_url_reaches_git_but_never_its_command_line(state, repo, git, monkeypatch):
+    import base64
+    import subprocess
+    server = http.server.HTTPServer(("127.0.0.1", 0), _WantsTheToken)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    calls, run = [], subprocess.run
+
+    def spy(argv, **kwargs):
+        calls.append((list(argv), dict(kwargs.get("env") or {})))
+        return run(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", spy)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")                  # an entry of the user's own stays
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "user.name")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "someone")
+    _WantsTheToken.seen = []
+    try:
+        git(repo, "remote", "add", "origin", f"http://user:secret-token@127.0.0.1:{server.server_port}/repo.git")
+        turn_on(state, repo)
+        kept = fetch(state, repo)
+    finally:
+        server.shutdown()
+        server.server_close()
+    fetches = [(argv, env) for argv, env in calls if "fetch" in argv]
+    assert fetches
+    for argv, env in fetches:
+        assert not any("secret-token" in a for a in argv) and remote.SOURCE in argv
+        assert (env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"], env["GIT_CONFIG_COUNT"]) == ("user.name", "someone", "2")
+        assert env["GIT_CONFIG_KEY_1"] == f"remote.{remote.SOURCE}.url" and "secret-token" in env["GIT_CONFIG_VALUE_1"]
+    assert "Basic " + base64.b64encode(b"user:secret-token").decode() in _WantsTheToken.seen
+    assert kept["ok"] is False and "secret-token" not in json.dumps(kept)
+
+
+def test_with_url_counts_after_the_entries_already_there():
+    env = remote.with_url({"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "a.b", "GIT_CONFIG_VALUE_0": "1",
+                           "GIT_CONFIG_KEY_1": "c.d", "GIT_CONFIG_VALUE_1": "2"}, "https://h/r.git")
+    assert (env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_2"], env["GIT_CONFIG_VALUE_2"]) == (
+        "3", f"remote.{remote.SOURCE}.url", "https://h/r.git")
+    assert env["GIT_CONFIG_KEY_0"] == "a.b" and remote.with_url({}, "x")["GIT_CONFIG_COUNT"] == "1"
+
+
+def test_a_remote_whose_head_names_a_missing_branch_still_gives_its_branches(state, repo, git, tmp_path, agent):
+    # a bare repository made with master as its default, to which only main and a cloud branch were pushed
+    dangling = tmp_path / "dangling.git"
+    git(tmp_path, "-c", "init.defaultBranch=master", "init", "-q", "--bare", str(dangling))
+    git(repo, "push", "-q", str(dangling), "HEAD:refs/heads/main")
+    tip = agent("claude/x", {"x.py": "x = 1\n"})
+    git(tmp_path / "agent-clone", "push", "-q", str(dangling), "HEAD:refs/heads/claude/x")
+    git(repo, "remote", "set-url", "origin", str(dangling))
+    turn_on(state, repo)
+    kept = fetch(state, repo)
+    assert kept["ok"] is True, kept
+    branches, default = remote.Shadow(state, str(repo / ".git")).refs("origin")
+    assert branches["claude/x"] == tip and default == git(repo, "rev-parse", "HEAD")
+
+
+def test_a_dangling_head_with_no_main_or_master_says_how_to_fix_it(state, repo, git, tmp_path):
+    dangling = tmp_path / "odd.git"
+    git(tmp_path, "-c", "init.defaultBranch=master", "init", "-q", "--bare", str(dangling))
+    git(repo, "push", "-q", str(dangling), "HEAD:refs/heads/one", "HEAD:refs/heads/two")
+    git(repo, "remote", "add", "origin", str(dangling))
+    turn_on(state, repo)
+    kept = fetch(state, repo)
+    assert kept["ok"] is False and "HEAD names a branch it does not have" in kept["error"]

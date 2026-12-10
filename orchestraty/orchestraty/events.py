@@ -38,8 +38,16 @@ _UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 def parse_since(text, now=None):
     """--since: an ISO 8601 time (UTC with Z, else local), seconds since the epoch, or a time
     ago (30s, 10m, 2h, 1d). Returns seconds since the epoch; ValueError otherwise."""
-    now = time.time() if now is None else now
-    text = text.strip()
+    try:
+        seconds = _since_seconds(text.strip(), time.time() if now is None else now)
+    except (OverflowError, OSError):
+        raise ValueError("outside the supported time range") from None
+    if not -(2**63) <= seconds * NS < 2**63:
+        raise ValueError("outside the supported time range")
+    return seconds
+
+
+def _since_seconds(text, now):
     m = _DURATION.match(text)
     if m:
         return now - int(m.group(1)) * _UNITS[m.group(2)]

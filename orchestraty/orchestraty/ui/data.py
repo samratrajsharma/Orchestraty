@@ -13,7 +13,7 @@ import statistics
 import time
 from contextlib import contextmanager
 
-from orchestraty import __version__, config, connections, installed_version, sessionkinds, status, team
+from orchestraty import __version__, claims, config, connections, installed_version, sessionkinds, status, team
 from orchestraty.coordinator.record import Record, repo_name
 from orchestraty.delivery import slots
 from orchestraty.delivery.deliver import TEAM_CLAIM
@@ -110,7 +110,7 @@ def _heard_with(notes):
     return out
 
 
-def _note(n, findings, heard, team_repos=None):
+def _note(n, findings, heard, team_repos=None, known_claims=None):
     f = findings.get(n["finding_key"]) or {}
     out = {"id": n["id"], "finding_key": n["finding_key"], "rule": f.get("rule") or n["finding_key"].split("|")[0],
            "strength": f.get("strength", ""), "symbol": f.get("symbol", ""), "file": f.get("file", ""),
@@ -122,6 +122,8 @@ def _note(n, findings, heard, team_repos=None):
     repo = (team_repos or {}).get(n["id"])
     if repo is not None:
         out.update(origin="team", repository={"name": repo["name"], "common_dir": repo["common_dir"]})
+    if known_claims and (claim := known_claims.get(claims.from_note_key(n["finding_key"]))):
+        out["claim"] = {field: claim[field] for field in ("id", "kind", "target")}
     return out
 
 
@@ -231,8 +233,9 @@ def session_payload(state, session_id, now=None):
         repos = {r["id"]: r for r in record.repos()}
         everyone = record.sessions()
         rows = _team_rows(record)
-        claims = (record.team_planned(active_at=int(now * NS), session_id=session_id)
-                  if s["agent"] == sessionkinds.TEAM else ())
+        team_claims = (record.team_planned(active_at=int(now * NS), session_id=session_id)
+                       if s["agent"] == sessionkinds.TEAM else ())
+        known_claims = {claim["id"]: claim for claim in record.claims()}
     cfg = config.load(state)
     notes, everyone, team_repos = _activity(state, cfg, notes, findings, everyone, repos)
     facts = _facts(s, repos.get(s["repo_id"]), now)
@@ -240,7 +243,7 @@ def session_payload(state, session_id, now=None):
         if not any(x["id"] == session_id for x in everyone):
             return None
         from orchestraty.team import view
-        facts["team"] = view.session_team(rows.get(session_id), with_lines=True, claims=claims)
+        facts["team"] = view.session_team(rows.get(session_id), with_lines=True, claims=team_claims)
     heard = _heard_with(notes)
     received = [n for n in notes if n["session_id"] == session_id]
     caused = [n for n in notes if n["session_id"] != session_id and _caused_by(findings.get(n["finding_key"]), session_id)]
@@ -249,7 +252,7 @@ def session_payload(state, session_id, now=None):
     push = [p for p in push_lines(state, everyone, changers) if p["name"] == key]
     return {"schema": SCHEMA, "session": facts,
             "changes": {"files": files, "unattributed": unattributed, "symbols": symbols},
-            "notes_received": [_note(n, findings, heard, team_repos) for n in reversed(received)],
+            "notes_received": [_note(n, findings, heard, team_repos, known_claims) for n in reversed(received)],
             "notes_caused": [_note(n, findings, heard, team_repos) for n in reversed(caused)],
             "events": [_event(e) for e in events], "push": push[0] if push else None,
             "sessions": {x["id"]: _who(x, rows) for x in everyone if x["repo_id"] == s["repo_id"]}}
@@ -296,7 +299,7 @@ def finding_payload(state, key):
 def notes_payload(state, session=None, kind=None, note_state=None, limit=NOTE_LIMIT):
     """Every note, newest first, filtered by receiving session, kind and state, with the median
     time to awareness of the delivered ones."""
-    notes, findings, sessions, rows, repos = [], {}, [], {}, {}
+    notes, findings, sessions, rows, repos, known_claims = [], {}, [], {}, {}, {}
     with _record(state) as record:
         if record is not None:
             notes = record.notes()
@@ -304,6 +307,7 @@ def notes_payload(state, session=None, kind=None, note_state=None, limit=NOTE_LI
             sessions = record.sessions()
             rows = _team_rows(record)
             repos = {r["id"]: r for r in record.repos()}
+            known_claims = {claim["id"]: claim for claim in record.claims()}
     notes, sessions, team_repos = _activity(state, config.load(state), notes, findings, sessions, repos)
     heard = _heard_with(notes)
     picked = [n for n in notes if (session is None or n["session_id"] == session)
@@ -312,7 +316,7 @@ def notes_payload(state, session=None, kind=None, note_state=None, limit=NOTE_LI
     measured = [ms for ms in (awareness_ms(n) for n in delivered) if ms is not None]
     picked.reverse()
     return {"schema": SCHEMA, "filters": {"session": session, "kind": kind, "state": note_state},
-            "notes": [_note(n, findings, heard, team_repos) for n in picked[:limit]], "total": len(picked),
+            "notes": [_note(n, findings, heard, team_repos, known_claims) for n in picked[:limit]], "total": len(picked),
             "summary": {"delivered": len(delivered), "measured": len(measured),
                         "median_ms": round(statistics.median(measured), 1) if measured else None},
             "sessions": {s["id"]: _who(s, rows) for s in sessions}, "kinds": list(NOTE_KINDS),

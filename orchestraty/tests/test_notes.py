@@ -281,3 +281,11 @@ def test_the_together_note_names_the_error_never_the_words():
     assert notes.failed_with("Run IgnoreError: now at evil.py:1") == ""
     # what a user's command printed reaches orch status with no control or format character
     assert usercommand.clean_line("a\u202eb c\x85d\x1b[0m\u2028e") == "a b c d [0m e"
+
+
+def test_a_long_note_is_cut_at_a_word_and_keeps_its_coverage_sentence():
+    body = "uses it: " + ", ".join(f"pkg/module_{i:03d}.py::caller_with_a_long_name_{i}" for i in range(60))
+    note = notes._cap(body + ". Check these uses before you change this file. " + notes.COVERAGE)
+    assert len(note) <= notes.MAX_NOTE and note.endswith("~ " + notes.COVERAGE)
+    cut = note[:-len("~ " + notes.COVERAGE)]
+    assert body.startswith(cut[len("Orchestraty: "):]) and not cut.endswith("_")     # a whole word, not half of one

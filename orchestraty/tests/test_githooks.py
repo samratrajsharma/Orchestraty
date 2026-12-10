@@ -198,6 +198,44 @@ def test_a_hook_with_no_pass_through_ahead_of_time_is_named_and_orch_init_adds_i
     assert githooks.unchained(str(repo)) == [] and githooks.installed(str(repo))
 
 
+@pytest.mark.parametrize("state_of_checkout", ["clean", "unstaged", "staged", "unborn"])
+def test_an_update_instead_push_when_the_original_checkout_hook_was_removed(
+        repo, git, hook_script, tmp_path, state_of_checkout):
+    target = tmp_path / "target"
+    if state_of_checkout == "unborn":
+        target.mkdir()
+        git(target, "init", "-q")
+    else:
+        git(tmp_path, "clone", "-q", str(repo), str(target))
+    git(target, "config", "receive.denyCurrentBranch", "updateInstead")
+    original = target / ".git" / "hooks" / "push-to-checkout"
+    write_hook(original, "exit 0\n")
+    githooks.install(str(target), sys.executable, str(hook_script))
+    original.unlink()
+
+    dirty = state_of_checkout in ("staged", "unstaged")
+    if dirty:
+        base = git(target, "rev-parse", "HEAD")
+    new_text = "def charge(amount):\n    return amount\n"
+    (repo / "a.py").write_text(new_text, encoding="utf-8")
+    git(repo, "add", "--", "a.py")
+    git(repo, "commit", "-q", "-m", "change charge")
+    if dirty:
+        (target / "b.py").write_text("local_change = True\n", encoding="utf-8")
+        if state_of_checkout == "staged":
+            git(target, "add", "--", "b.py")
+    pushed = subprocess.run(["git", "-c", "protocol.file.allow=always", "push", str(target), "main"],
+                            cwd=repo, capture_output=True, timeout=120)
+    if dirty:
+        assert pushed.returncode != 0
+        assert git(target, "rev-parse", "HEAD") == base
+        assert (target / "b.py").read_text(encoding="utf-8") == "local_change = True\n"
+    else:
+        assert pushed.returncode == 0, pushed.stderr
+        assert (target / "a.py").read_text(encoding="utf-8") == new_text
+        assert git(target, "status", "--short") == ""
+
+
 def test_a_pass_through_whose_hook_is_gone_and_that_git_would_obey_is_taken_out_again(state, repo, hook_script):
     hooks = repo / ".git" / "hooks"
     write_hook(hooks / "push-to-checkout", "exit 0\n")                   # its presence replaces git's own update

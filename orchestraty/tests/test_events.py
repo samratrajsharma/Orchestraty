@@ -3,6 +3,7 @@ followed."""
 import io
 import json
 import time
+from pathlib import Path
 
 import pytest
 
@@ -10,7 +11,9 @@ from helpers import spool_event
 from orchestraty import cli, config, declarations, events
 from orchestraty.capture.hook import take_slot
 from orchestraty.coordinator import main as cmain
+from orchestraty.coordinator.record import Record
 from orchestraty.delivery import slots
+from orchestraty.delivery.deliver import Deliverer
 from orchestraty.paths import State
 
 ORIGINAL = "def charge(amount, currency):\n    return amount\n"
@@ -110,6 +113,57 @@ def test_orch_events_once_lists_the_scenarios_events_in_order(state, scenario, c
     assert printed(capsys, "--once", "--json") == lines
 
 
+def test_a_late_edit_take_credits_only_the_copy_that_was_handed_over(state, capsys):
+    record = Record(state.record)
+    finding = "O3|a.py::charge|A|B|calls.py"
+    edit = "notes/B/edit/calls.json"
+    follow_up = "notes/B/next.json"
+    seconds = events.NS
+    try:
+        delivery = Deliverer(state, record, None, now_ns=lambda: 40 * seconds)
+        record.add_note(finding, "B", "edit", edit, "Edit message", 10 * seconds)
+        record.add_note(finding, "B", "next", follow_up, "Another copy", 10 * seconds)
+        record.add_note("O2|b.py::pay|A|B", "B", "next", follow_up, "Unrelated message", 10 * seconds)
+        first, sibling, unrelated = (note["id"] for note in record.notes())
+
+        assert slots.write(str(Path(state.root, edit)), b"Edit message")
+        record.mark_written([first], 10 * seconds)
+        assert take_slot(str(Path(state.root, edit)))
+        assert slots.write(str(Path(state.root, follow_up)), b"Another copy and an unrelated message")
+        record.mark_written([sibling, unrelated], 30 * seconds)
+
+        delivery.taken(edit, 20 * seconds)
+        delivery.fill()
+        assert record.note(sibling)["state"] == "delivered"
+        assert record.note(sibling)["delivered"] is None
+        assert b"Unrelated message" in take_slot(str(Path(state.root, follow_up)))
+        delivery.taken(follow_up, 50 * seconds)
+    finally:
+        record.close()
+
+    got = [json.loads(line) for line in printed(capsys, "--json")]
+    written = [(event["note"], event["ts"] // seconds) for event in got if event["event"] == "note_written"]
+    delivered = [(event["note"], event["ts"] // seconds) for event in got if event["event"] == "note_delivered"]
+    assert written == [(first, 10), (sibling, 30), (unrelated, 30), (unrelated, 40)]
+    assert delivered == [(first, 20), (unrelated, 50)]
+
+
+def test_events_omits_a_legacy_delivery_for_a_copy_the_hook_never_took(state, capsys):
+    record = Record(state.record)
+    try:
+        record.add_note("O3|a.py::charge|A|B|calls.py", "B", "next", "notes/B/next.json", "Another copy", 10)
+        [note] = record.notes()
+        record.mark_written([note["id"]], 30)
+        record.unwrite_slot(note["slot"])
+        record.db.execute("UPDATE notes SET state = 'delivered' WHERE id = ?", (note["id"],))
+        record._log_note(20, "note_delivered", note["id"])
+    finally:
+        record.close()
+
+    got = [json.loads(line) for line in printed(capsys, "--json")]
+    assert [(event["event"], event["ts"]) for event in got] == [("note_written", 30)]
+
+
 def test_the_text_form_and_since(state, scenario, capsys):
     c, ended = scenario
     text = printed(capsys)
@@ -149,6 +203,15 @@ def test_following_a_record_that_does_not_exist_yet_waits_for_it(state):
     assert events.run(state, out, follow=True, keep_going=lambda: False, sleep=lambda s: None) == 0
     assert out.getvalue() == ""
     assert cli.main(["events", "--once"]) == 0
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf", "1e30", "9999999999999d", "9999-01-01T00:00:00Z"])
+def test_events_rejects_a_since_time_the_record_cannot_use(state, capsys, value):
+    Record(state.record).close()
+    assert cli.main(["events", f"--since={value}"]) == 2
+    result = capsys.readouterr()
+    assert "outside the supported time range" in result.err
+    assert result.out == ""
 
 
 def test_parse_since():

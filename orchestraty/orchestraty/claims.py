@@ -185,15 +185,25 @@ def append_claim(state, session_id, common_dir, kind, target, file, hard, minute
                          repo=common_dir, kind=kind, target=target, file=file, hard=bool(hard), minutes=int(minutes))
 
 
+_RELEASED = set()                  # (state folder, claim id): releases this process wrote
+
+
 def append_release(state, common_dir, target="", claim_id=None, session_id="", now=None):
     """Append the release of one claim (by its id), or of the claims on a target that hold in
     this repository (only `session_id`'s, when given)."""
     fields = {"repo": common_dir, "session_id": session_id or ""}
     if claim_id is not None:
         fields["id"] = int(claim_id)
+        _RELEASED.add((state.root, int(claim_id)))
     else:
         fields["target"] = target
     feedback.append_line(state, "release", time.time() if now is None else now, **fields)
+
+
+def release_pending(state, claim_id):
+    """Whether this process already wrote the release of claim `claim_id`: the record still shows
+    the claim until the coordinator reads that line, so a second release says so instead."""
+    return (state.root, int(claim_id)) in _RELEASED
 
 
 def _text(value, limit, empty=False):

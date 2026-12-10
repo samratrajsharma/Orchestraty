@@ -145,15 +145,14 @@ def test_a_plain_git_session_in_the_folder_gets_none_and_causes_none(state, repo
         start(state, "A", repo)
         settle(c)
         [plain] = [s for s in c.sessions.values() if s["agent"] == "git"]
-        start(state, "B", wc)                                     # a hooked session joins the plain-git one
+        start(state, "B", wc)
         c.step()
+        assert plain["id"] not in c.sessions
+        assert c.record.session(plain["id"])["state"] == "ended"
         c.livemap.indexes.wait(120)
-        c.step()
-        assert plain["id"] in c.sessions and c.sessions[plain["id"]]["state"] == "live"   # both live in wt-c now
-        assert w1(c, states=None) == {}
-        assert [n for n in c.record.notes() if n["finding_key"].startswith("W1|")] == []
-        settle(c)                                                 # the next look ends the plain-git one
+        settle(c)
         assert plain["id"] not in c.sessions and w1(c, states=None) == {}
+        assert [n for n in c.record.notes() if n["finding_key"].startswith("W1|")] == []
     finally:
         c.close()
 

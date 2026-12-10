@@ -1,11 +1,14 @@
 """The overlap rules in the coordinator: findings opened, refreshed, resolved, and shown."""
+import json
 import os
+from pathlib import Path
 
 import pytest
 
 from helpers import spool_event
 from orchestraty import config, status
 from orchestraty.coordinator import main as cmain
+from orchestraty.delivery import slots
 from orchestraty.paths import State
 
 BROKEN = "def charge(amount):\n    return amount\n"
@@ -200,6 +203,48 @@ def test_an_ended_session_takes_its_findings_with_it_but_not_its_changes(state, 
     [plain] = [s for s in c.record.sessions(states=("live",)) if s["agent"] == "git"]
     assert os.path.normcase(plain["worktree"]) == os.path.normcase(str(wb))
     assert keys(c) == {"O6|a.py::charge|A", f"O3|a.py::charge|A|{plain['id']}|c.py"}
+
+
+@pytest.mark.parametrize("receiver_rebuilding", [False, True], ids=["ready", "rebuilding"])
+def test_worktree_takeover_replaces_a_queued_plain_git_warning(state, two, monkeypatch, receiver_rebuilding):
+    c, wa, wb = two
+    edit(state, c, "A", wa, "a.py", "def charge(amount, *, currency):\n    return amount\n")
+    edit(state, c, "B", wb, "c.py", USES)
+    spool_event(state.root, "A", "SessionEnd", wa, reason="clear")
+    c.step()
+
+    [plain] = [s for s in c.record.sessions(states=("live",)) if s["agent"] == "git"]
+    old_key = f"O3|a.py::charge|{plain['id']}|B|c.py"
+    slot = Path(slots.edit_slot(state, "B", str(wb / "c.py")))
+    [old_note] = [n for n in c.record.notes(finding_key=old_key, session_id="B") if n["kind"] == "edit"]
+    assert old_note["text"] in json.loads(slot.read_bytes())["hookSpecificOutput"]["additionalContext"]
+
+    last = c.record.last_change()
+    spool_event(state.root, "A2", "SessionStart", wa, source="clear")
+    (wa / "a.py").write_text(BROKEN, encoding="utf-8")
+    spool_event(state.root, "A2", "PostToolUse", wa, tool_name="Edit", file_path=str(wa / "a.py"))
+    c.cfg["level0_seconds"] = 3600
+    with monkeypatch.context() as waiting:
+        if receiver_rebuilding:
+            graph = c.livemap.graph
+            waiting.setattr(c.livemap, "graph", lambda sid: None if sid == "B" else graph(sid))
+        c.step()
+
+    assert c.record.session(plain["id"])["state"] == "ended"
+    assert c.record.finding(old_key)["state"] == "resolved"
+    assert c.record.note(old_note["id"])["state"] == "withdrawn"
+    assert not any(event["kind"] == "finding_opened" and event["finding_key"].startswith("O1|")
+                   for event in c.record.change_log(after_id=last))
+    if receiver_rebuilding:
+        assert not slot.exists()
+        c._dirty_repos.add(c.sessions["B"]["repo_id"])
+        c.step()
+
+    [finding] = [f for f in c.record.findings() if f["rule"] == "O3" and f["file"] == "c.py"]
+    assert (finding["changer"], finding["receiver"]) == ("A2", "B")
+    [note] = [n for n in c.record.notes(finding_key=finding["key"], session_id="B") if n["kind"] == "edit"]
+    assert note["text"] in json.loads(slot.read_bytes())["hookSpecificOutput"]["additionalContext"]
+    assert "parameter currency removed" in note["text"]
 
 
 def test_the_same_function_in_both_and_the_same_file(state, two):

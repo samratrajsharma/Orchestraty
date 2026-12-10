@@ -12,7 +12,7 @@ import pytest
 from helpers import spool_event
 from orchestraty import config, status
 from orchestraty.coordinator import main as cmain
-from orchestraty.delivery import slots
+from orchestraty.delivery import notes, slots
 from orchestraty.mcp import tools
 from orchestraty.paths import State
 
@@ -148,7 +148,7 @@ def test_initialize_then_list_then_each_tool_on_two_sessions(state, two):
                                                       "contract": "breaking", "reasons": [REASON]}]
     assert f"- {A_IS}, last event" in text_of(who)
     assert f"charge modified, contract breaking ({REASON})" in text_of(who)
-    assert "Static calls only; dynamic calls are not analysed." in text_of(who) and not who.get("isError")
+    assert notes.COVERAGE in text_of(who) and not who.get("isError")
     by_symbol = result(answers, 3)["structuredContent"]
     assert by_symbol["symbol"] == "a.py::charge" and [r["session"] for r in by_symbol["sessions"]] == ["A"]
 
@@ -268,7 +268,8 @@ def test_the_claim_tools_reach_the_record_through_the_coordinator(state, two):
     answers, _ = mcp(state, wa, initialize(), call(1, "release", target=f"#{held['id']}"),
                      call(2, "release", target="a.py::charge"))
     assert result(answers, 1)["structuredContent"]["released"] == [held["id"]]
-    assert result(answers, 2)["structuredContent"]["released"] == [held["id"]]  # the record has not heard yet
+    again = result(answers, 2)                                   # the record has not heard yet: it says so
+    assert again["isError"] is True and text_of(again).startswith(f"Already released: #{held['id']} ")
     c.step()
     assert c.record.claim(held["id"])["why"] == "released" and c.record.claims(active_at=time.time_ns()) == []
 
@@ -463,3 +464,41 @@ def test_a_server_in_the_main_checkout_answers_for_the_worktrees_inside_it(state
             ("M", "a.py"), ("X", "a.py"), ("X", "b.py"), ("Y", "b.py")]
     finally:
         c.close()
+
+
+def test_check_before_edit_names_the_functions_another_session_only_added(state, two):
+    c, wa, wb = two
+    edit(state, c, "B", wb, "b.py", (wb / "b.py").read_text(encoding="utf-8") + "\n\ndef refund(x):\n    return -x\n")
+    answers, _ = mcp(state, wa, initialize(), call(1, "check_before_edit", path="b.py"))
+    r = result(answers, 1)
+    assert r["structuredContent"]["others_added"] == ["refund"]
+    assert "1 other live session(s) also changed this file (adding refund)" in text_of(r)
+    assert "outside any function" not in text_of(r)
+
+
+def test_a_record_that_cannot_be_read_is_a_tool_error_that_says_so(state, repo, git, tmp_path):
+    config.watch(state, str(repo / ".git"))
+    os.makedirs(state.root, exist_ok=True)
+    with open(state.record, "wb") as fh:
+        fh.write(b"this is not a database" * 100)
+    answers, err = mcp(state, repo, initialize(), call(1, "status"), call(2, "who_is_changing", path="a.py"))
+    for rid in (1, 2):
+        r = result(answers, rid)
+        assert r["isError"] is True and "record cannot be read" in text_of(r) and "orch doctor" in text_of(r)
+    assert "the record cannot be read" in err
+
+
+def test_a_client_that_closes_its_end_of_stdout_ends_the_server_quietly(state, repo):
+    env = dict(os.environ, ORCH_HOME=state.root, PYTHONPATH=os.pathsep.join([str(PACKAGE_ROOT), str(ENGINE_ROOT)]))
+    proc = subprocess.Popen([sys.executable, "-m", "orchestraty", "mcp"], cwd=str(repo), env=env,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    proc.stdout.close()                                              # the client stops reading
+    ping = json.dumps(request(1, "ping")).encode() + b"\n"
+    try:
+        proc.stdin.write(json.dumps(initialize()).encode() + b"\n" + ping * 50)
+        proc.stdin.close()
+    except OSError:
+        pass
+    err = proc.stderr.read().decode("utf-8", "replace")
+    assert proc.wait(timeout=60) == 0, err
+    assert "Traceback" not in err, err

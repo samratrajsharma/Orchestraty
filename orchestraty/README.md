@@ -144,7 +144,7 @@ When the rules flag a medium or strong overlap between two live sessions in work
 
 - **snapshots** each session's working copy, its tracked files and the untracked files git does not ignore, as a commit whose parent is the session's base commit, written into a scratch object store in the state folder. git runs with `GIT_OBJECT_DIRECTORY` set to the scratch store, `GIT_ALTERNATE_OBJECT_DIRECTORIES` to the repository's objects and `GIT_INDEX_FILE` to a temporary index, so your index, refs and objects stay as they were: a test checks them byte for byte;
 - **merges** the two snapshots with `git merge-tree --write-tree` (git 2.38 or later); a text conflict is reported as one, and nothing runs;
-- **runs** your command, with its time limit (`--timeout`, 120 seconds by default) and no `GIT_` variable, on the merged tree and on each snapshot alone, each checked out into a folder of its own outside every repository (git there finds no repository, even when the state folder is inside one: `GIT_CEILING_DIRECTORIES` stops it at the check's folder; git splits that variable at `;` on Windows and `:` elsewhere, so this does not hold for a state folder whose path has one), so "fails together" is told apart from "already fails alone";
+- **runs** your command, with its time limit (`--timeout`, 120 seconds by default) and no inherited `GIT_` variables, on the merged tree and on each snapshot alone, each checked out into a folder of its own outside every repository (git there finds no enclosing repository, even when the state folder is inside one or its path contains `;` on Windows or `:` elsewhere), so "fails together" is told apart from "already fails alone";
 - **records** the exit codes and the last lines of output, in `<state>/together/results.json`, which `orch status` shows.
 
 When each passes alone and they fail together, both sessions get one note with their next step: "each passes alone, your working copy and that of another Claude Code session (...); together `<command>` fails with TypeError at tests/test_a.py::test_x". The note names only the error and the test or file:line from the line of output that says the most; that line is the merged code's own output, which may hold another session's words, so `orch status` shows it to you and no note or MCP tool quotes it. The scratch store and the folders are removed when a check ends; what an interrupted check left is removed by the coordinator's housekeeping.
@@ -166,6 +166,8 @@ A file with a syntax error its base commit does not have, as one caught mid-edit
 Tested with the fixtures in `tests/` and TypeScript 5.9.3, which `tests/fixtures/ts/package-lock.json` pins and CI installs with `npm ci`, on Windows and Linux; not yet tested on a real project. Not read: the exports of JavaScript files (they are read for their imports only), a `tsconfig.json` other than the one at the worktree's top (a monorepo's packages get the fallback), and an `extends` that names a package, for aliases (the compiler still reads it).
 
 ## The stable JSON interface
+
+`orch status` shows times in the system's local time zone, and `orch ui` uses the browser's local time zone. JSON timestamps use UTC.
 
 For other tools, `orch status --json` ([docs/status-json.md](docs/status-json.md)) and `orch events --json` ([docs/events-json.md](docs/events-json.md)) each carry a `schema` number. Within one schema number, fields are only added: none is removed, renamed or changes its type or meaning.
 
@@ -436,7 +438,7 @@ Checked with `claude plugin validate --strict` (Claude Code 2.1.309). Installed 
 
 ## Where state lives
 
-One folder per user and environment, never inside a repository: `%USERPROFILE%\.orchestraty` on Windows, `$XDG_STATE_HOME/orchestraty` (by default `~/.local/state/orchestraty`) elsewhere. `ORCH_HOME` overrides it; after changing it, run `orch init` again (for each agent): it moves the hooks to the new folder. Before you delete the old folder, also run `orch init` in each repository it watched, which moves the push line to the new folder (or `orch unwatch` there; `orch doctor` in such a repository says so); otherwise each `git push` there prints Python's "can't open file" for the old folder's hook script. Windows and each WSL distribution have their own folder.
+One folder per user and environment, never inside a repository: `%USERPROFILE%\.orchestraty` on Windows, `$XDG_STATE_HOME/orchestraty` (by default `~/.local/state/orchestraty`) elsewhere. `ORCH_HOME` overrides it; after changing it, run `orch init` again (for each agent): it moves the hooks to the new folder. When `orch init` finds the previous state folder in the installed hooks, it updates the push lines that still use that folder and carries those watched repositories into the new state. `--no-git-hooks` skips the push-line move. Keep the previous folder until the move finishes. If a repository still points to it, run `orch init` there to move its push line or `orch unwatch` there to remove it. `orch doctor` in that repository can check the path. Windows and each WSL distribution have their own folder.
 
 ## Rules
 

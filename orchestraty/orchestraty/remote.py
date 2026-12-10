@@ -51,6 +51,8 @@ PRUNE_TIMEOUT = 600              # seconds pruning the shadow's objects may take
 PUSHED = ("new", "fast-forward", "forced", "up to date")        # PushResult kinds where the remote has our tip
 MAX_BACKOFF_SECONDS = 3600
 PROTOCOLS = "file:git:http:https:ssh"
+_NO_HEAD = re.compile(r"couldn't find remote ref HEAD", re.I)
+SOURCE = "orchestraty-source"    # the remote a fetch names: its URL is set in that git's environment only
 # git's words for an object the shadow lacks. Not "Could not read from remote repository": that is
 # git's line for any remote it cannot reach (an ssh failure, a missing path), and remaking the
 # shadow then would throw away everything fetched, while offline.
@@ -235,6 +237,21 @@ def _absolute(url, common_dir, name):
     return url
 
 
+def with_url(env, url, name=SOURCE):
+    """`env` with remote.<name>.url set to `url` through git's environment config, after the
+    GIT_CONFIG_COUNT entries it may already hold. The URL, and a token in it, then stays off the
+    command line, which other programs on this computer can read."""
+    env = dict(env)
+    try:
+        count = max(0, int(env.get("GIT_CONFIG_COUNT", "0")))
+    except ValueError:
+        count = 0
+    env[f"GIT_CONFIG_KEY_{count}"] = f"remote.{name}.url"
+    env[f"GIT_CONFIG_VALUE_{count}"] = url
+    env["GIT_CONFIG_COUNT"] = str(count + 1)
+    return env
+
+
 def fetch_env(environ=None, ssh_configured=False):
     """The environment a fetch runs in: git never prompts, no askpass program runs, ssh runs
     in batch mode (unless the user set their own ssh command), and only the usual transports
@@ -312,7 +329,6 @@ class Shadow:
                 os.remove(self.broken_path)
             except FileNotFoundError:
                 pass
-
     def _options(self):
         """git's options for a command that talks to a remote: no hooks, no askpass program, no
         credential prompt, and a transfer that stalls is given up."""
@@ -320,28 +336,45 @@ class Shadow:
                 "-c", "core.hooksPath=" + os.path.join(self.path, "no-hooks"), "-c", "core.askPass=",
                 "-c", "credential.interactive=never", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30"]
 
-    def _fetch(self, url, remote, patterns, ssh_configured, timeout):
-        self.ensure()
-        refspecs = [f"+HEAD:{REF_ROOT}/{remote}/HEAD"] + [f"+refs/heads/{p}:{REF_ROOT}/{remote}/{p}" for p in patterns]
-        argv = ["git"] + self._options() + ["fetch", "--no-tags", "--prune", "--no-recurse-submodules", "--quiet",
-                                            url] + refspecs
-        self._run_fetch(argv, None, ssh_configured, timeout, remote)
-
-    def _run_fetch(self, argv, stdin_text, ssh_configured, timeout, remote):
-        """Run a fetch; raises RemoteError with git's reason, or ShadowBroken."""
-        extra = {"stdin": subprocess.DEVNULL} if stdin_text is None else {"input": stdin_text.encode("utf-8")}
+    def _network(self, args, env, timeout, remote, data=None):
+        """A git command that reaches the remote, from the shadow: no prompt, no hooks, a timeout.
+        The remote is SOURCE, its URL set in `env` (with_url), so a token in it is on no command line."""
+        extra = {"stdin": subprocess.DEVNULL} if data is None else {"input": data.encode("utf-8")}
         try:
-            proc = subprocess.run(argv, cwd=self.path, env=fetch_env(ssh_configured=ssh_configured),
-                                  capture_output=True, timeout=timeout, creationflags=_NO_WINDOW, **extra)
+            return subprocess.run(["git"] + self._options() + args, cwd=self.path, env=env, capture_output=True,
+                                  timeout=timeout, creationflags=_NO_WINDOW, **extra)
         except subprocess.TimeoutExpired:
             raise RemoteError(f"no answer from {remote} within {timeout} seconds") from None
         except OSError as exc:
             raise RemoteError(f"git could not start: {type(exc).__name__}") from None
+
+    def _failed(self, proc):
+        """Raise for a fetch git ended with an error: ShadowBroken when an object is missing here."""
+        err = proc.stderr.decode("utf-8", "replace")
+        if broken_error(err) and not self.broken():
+            raise ShadowBroken(_clean_error(err))
+        raise RemoteError(_clean_error(err))
+
+    def _fetch(self, url, remote, patterns, ssh_configured, timeout):
+        self.ensure()
+        branches = [f"+refs/heads/{p}:{REF_ROOT}/{remote}/{p}" for p in patterns]
+        env = with_url(fetch_env(ssh_configured=ssh_configured), url)
+        proc = self._network(["fetch", "--no-tags", "--prune", "--no-recurse-submodules", "--quiet", SOURCE,
+                              f"+HEAD:{REF_ROOT}/{remote}/HEAD"] + branches, env, timeout, remote)
+        if proc.returncode != 0 and _NO_HEAD.search(proc.stderr.decode("utf-8", "replace")):
+            # The remote's HEAD names a branch it does not have (a bare repository made with another
+            # default): its main, else master, else its only branch stands for the default branch.
+            listed = self._network(["ls-remote", "--heads", SOURCE], env, timeout, remote)
+            heads = [line.partition("\trefs/heads/")[2] for line in listed.stdout.decode("utf-8", "replace").splitlines()]
+            heads = [h for h in heads if h]
+            default = next((h for h in ("main", "master") if h in heads), heads[0] if len(heads) == 1 else "")
+            if listed.returncode != 0 or not default:
+                raise RemoteError(f"{remote}'s HEAD names a branch it does not have; set it to its default branch "
+                                  "there (git symbolic-ref HEAD refs/heads/<branch> in that repository)")
+            proc = self._network(["fetch", "--no-tags", "--prune", "--no-recurse-submodules", "--quiet", SOURCE,
+                                  f"+refs/heads/{default}:{REF_ROOT}/{remote}/HEAD"] + branches, env, timeout, remote)
         if proc.returncode != 0:
-            err = proc.stderr.decode("utf-8", "replace")
-            if broken_error(err) and not self.broken():
-                raise ShadowBroken(_clean_error(err))
-            raise RemoteError(_clean_error(err))
+            self._failed(proc)
 
     def fetch_refspecs(self, url, refspecs, timeout=FETCH_TIMEOUT, ssh_configured=False):
         """Fetch `refspecs` from `url` in one connection, with the cloud fetch's options, the
@@ -350,27 +383,24 @@ class Shadow:
         fails the whole fetch. Pruning touches only these refspecs' destinations. Raises
         RemoteError with git's reason, or ShadowBroken."""
         self.ensure()
-        argv = ["git"] + self._options() + ["fetch", "--stdin", "--no-tags", "--prune", "--no-recurse-submodules",
-                                            "--quiet", url]
-        self._run_fetch(argv, "".join(r + "\n" for r in refspecs), ssh_configured, timeout, safe_url(url))
+        env = with_url(fetch_env(ssh_configured=ssh_configured), url)
+        proc = self._network(["fetch", "--stdin", "--no-tags", "--prune", "--no-recurse-submodules", "--quiet",
+                              SOURCE], env, timeout, safe_url(url), data="".join(r + "\n" for r in refspecs))
+        if proc.returncode != 0:
+            self._failed(proc)
 
     def push(self, url, src, dst, expected, timeout=PUSH_TIMEOUT, ssh_configured=False):
         """Push `src` (a commit or a ref of the shadow) to the ref `dst` on `url`, only if the
         remote's `dst` is still `expected` ("" for not there yet): a forced update with a
         lease. It never prompts and runs no hook, follows no tag and pushes no submodule, whatever
         the user's git config says. Returns a PushResult."""
-        argv = ["git"] + self._options() + ["-c", "push.gpgSign=false", "-c", "push.useForceIfIncludes=false",
-                                            "push", "--porcelain", "--no-verify", "--no-follow-tags",
-                                            "--no-recurse-submodules", f"--force-with-lease={dst}:{expected}", url,
-                                            f"{src}:{dst}"]
+        args = ["-c", "push.gpgSign=false", "-c", "push.useForceIfIncludes=false", "push", "--porcelain",
+                "--no-verify", "--no-follow-tags", "--no-recurse-submodules", f"--force-with-lease={dst}:{expected}",
+                SOURCE, f"{src}:{dst}"]
         try:
-            proc = subprocess.run(argv, cwd=self.path, env=fetch_env(ssh_configured=ssh_configured),
-                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
-                                  creationflags=_NO_WINDOW)
-        except subprocess.TimeoutExpired:
-            return PushResult("failed", f"no answer within {timeout} seconds")
-        except OSError as exc:
-            return PushResult("failed", f"git could not start: {type(exc).__name__}")
+            proc = self._network(args, with_url(fetch_env(ssh_configured=ssh_configured), url), timeout, "the remote")
+        except RemoteError as exc:
+            return PushResult("failed", str(exc))
         return parse_push(proc.returncode, proc.stdout.decode("utf-8", "replace"),
                           proc.stderr.decode("utf-8", "replace"), dst)
 

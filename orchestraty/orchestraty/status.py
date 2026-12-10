@@ -35,7 +35,33 @@ def _iso(seconds):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
 
 
+def process_gone(pid):
+    """True when no process has this id now; False when one has it, or when that cannot be told."""
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = kernel32.OpenProcess(0x1000, False, pid)            # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ctypes.get_last_error() == 87                      # ERROR_INVALID_PARAMETER: no such process
+        try:
+            code = ctypes.c_ulong()
+            return bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value != 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def _coordinator(state, now):
+    """Whether the coordinator runs: its heartbeat is fresh and the process it names still exists
+    (one killed a moment ago leaves a fresh heartbeat behind)."""
     running = is_fresh(state.alive, STALE_SECONDS, now)
     out = {"running": running}
     if running:
@@ -45,6 +71,8 @@ def _coordinator(state, now):
             out.update(pid=info.get("pid"), since=_iso(info["started"]), version=info.get("version"))
         except (OSError, ValueError, KeyError, TypeError):
             pass
+        if process_gone(out.get("pid")):
+            out = {"running": False}
     return out
 
 
@@ -351,7 +379,7 @@ def _summary(changes, limit=4):
                  for c in sorted(marked, key=lambda c: (c["contract"] != "breaking", c["symbol"]))[:limit]]
         parts.append("contracts: " + ", ".join(shown) + (f" (+{len(marked) - limit} more)" if len(marked) > limit else ""))
     if modified:
-        parts.append(f"{len(modified)} other functions changed")
+        parts.append(f"{len(modified)} other function{'' if len(modified) == 1 else 's'} changed")
     return "; ".join(parts)
 
 
@@ -359,7 +387,7 @@ def _declared_line(d, limit=4):
     """One line for one declaration: what it names, until when, and the agent's task line."""
     paths = ", ".join(d["paths"][:limit]) + (f" (+{len(d['paths']) - limit} more)" if len(d["paths"]) > limit else "")
     names = f" ({', '.join(x.split('::')[-1] for x in d['symbols'][:limit])})" if d["symbols"] else ""
-    until = time.strftime("%H:%M", time.localtime(calendar.timegm(time.strptime(d["until"], "%Y-%m-%dT%H:%M:%SZ"))))
+    until = _local(d["until"])
     return f"declared: {paths}{names} until {until}" + (f': "{d["task"]}"' if d.get("task") else "")
 
 
@@ -381,7 +409,8 @@ def render(data, wake=False, tty=False):
     `tty`: whether it goes to a terminal, the one place teammates' task lines are shown."""
     c = data["coordinator"]
     if c["running"]:
-        lines = [f"Coordinator: running (pid {c.get('pid', '?')}, since {c.get('since', '?')})"]
+        since = _local(c["since"], "%Y-%m-%d %H:%M:%S") if c.get("since") else "?"
+        lines = [f"Coordinator: running (pid {c.get('pid', '?')}, since {since})"]
     else:
         lines = ["Coordinator: not running (a hook starts it with the next event)"]
     if not data["repositories"]:
@@ -436,7 +465,8 @@ def _unwatched_lines(unwatched):
     return lines
 
 
-def _local(iso, form="%H:%M"):
+def _local(iso, form="%Y-%m-%d %H:%M"):
+    """Format a UTC timestamp for the terminal in the system's local time."""
     return time.strftime(form, time.localtime(calendar.timegm(time.strptime(iso, "%Y-%m-%dT%H:%M:%SZ"))))
 
 
@@ -448,7 +478,7 @@ def _cloud_lines(cloud):
     if not f:
         lines.append("    not fetched yet" + ("" if cloud.get("on") else " (off)"))
     else:
-        when = _local(f["at"], "%Y-%m-%d %H:%M")
+        when = _local(f["at"])
         nxt = f" next at {_local(f['next'])}" if f.get("next") and cloud.get("on") else ""
         if f["ok"]:
             lines.append(f"    last fetch {when}: ok, {f['branches']} branch(es) match;{nxt}".rstrip(";"))

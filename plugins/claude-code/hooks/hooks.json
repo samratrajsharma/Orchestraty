@@ -9,7 +9,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "s=$ORCH_HOME; if [ -z \"$s\" ]; then if [ \"$OS\" = Windows_NT ]; then s=$USERPROFILE/.orchestraty; else case $XDG_STATE_HOME in /*) s=$XDG_STATE_HOME/orchestraty;; *) s=$HOME/.local/state/orchestraty;; esac; fi; fi; { IFS= read -r p; } 2>/dev/null <\"$s/hooks/plugin.txt\" && [ -x \"$p\" ] && [ -f \"$s/hooks/hook.py\" ] && exec \"$p\" -S -I \"$s/hooks/hook.py\" claude SessionStart; exit 0",
+            "command": "s=$ORCH_HOME; case $s in \"~\"|\"~/\"*) s=$HOME${s#\"~\"};; esac; if [ -z \"$s\" ]; then if [ \"$OS\" = Windows_NT ]; then s=$USERPROFILE/.orchestraty; else case $XDG_STATE_HOME in /*) s=$XDG_STATE_HOME/orchestraty;; *) s=$HOME/.local/state/orchestraty;; esac; fi; fi; { IFS= read -r p || [ -n \"$p\" ]; } 2>/dev/null <\"$s/hooks/plugin.txt\" && p=${p%\"\r\"} && [ -x \"$p\" ] && [ -f \"$s/hooks/hook.py\" ] && exec \"$p\" -S -I \"$s/hooks/hook.py\" claude SessionStart; exit 0",
             "timeout": 10
           }
         ]
@@ -20,7 +20,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "s=$ORCH_HOME; if [ -z \"$s\" ]; then if [ \"$OS\" = Windows_NT ]; then s=$USERPROFILE/.orchestraty; else case $XDG_STATE_HOME in /*) s=$XDG_STATE_HOME/orchestraty;; *) s=$HOME/.local/state/orchestraty;; esac; fi; fi; { IFS= read -r p; } 2>/dev/null <\"$s/hooks/plugin.txt\" && [ -x \"$p\" ] && [ -f \"$s/hooks/hook.py\" ] && exec \"$p\" -S -I \"$s/hooks/hook.py\" claude SessionEnd; exit 0",
+            "command": "s=$ORCH_HOME; case $s in \"~\"|\"~/\"*) s=$HOME${s#\"~\"};; esac; if [ -z \"$s\" ]; then if [ \"$OS\" = Windows_NT ]; then s=$USERPROFILE/.orchestraty; else case $XDG_STATE_HOME in /*) s=$XDG_STATE_HOME/orchestraty;; *) s=$HOME/.local/state/orchestraty;; esac; fi; fi; { IFS= read -r p || [ -n \"$p\" ]; } 2>/dev/null <\"$s/hooks/plugin.txt\" && p=${p%\"\r\"} && [ -x \"$p\" ] && [ -f \"$s/hooks/hook.py\" ] && exec \"$p\" -S -I \"$s/hooks/hook.py\" claude SessionEnd; exit 0",
             "timeout": 10
           }
         ]
@@ -31,7 +31,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "s=$ORCH_HOME; if [ -z \"$s\" ]; then if [ \"$OS\" = Windows_NT ]; then s=$USERPROFILE/.orchestraty; else case $XDG_STATE_HOME in /*) s=$XDG_STATE_HOME/orchestraty;; *) s=$HOME/.local/state/orchestraty;; esac; fi; fi; { IFS= read -r p; } 2>/dev/null <\"$s/hooks/plugin.txt\" && [ -x \"$p\" ] && [ -f \"$s/hooks/hook.py\" ] && exec \"$p\" -S -I \"$s/hooks/hook.py\" claude UserPromptSubmit; exit 0",
+            "command": "s=$ORCH_HOME; case $s in \"~\"|\"~/\"*) s=$HOME${s#\"~\"};; esac; if [ -z \"$s\" ]; then if [ \"$OS\" = Windows_NT ]; then s=$USERPROFILE/.orchestraty; else case $XDG_STATE_HOME in /*) s=$XDG_STATE_HOME/orchestraty;; *) s=$HOME/.local/state/orchestraty;; esac; fi; fi; { IFS= read -r p || [ -n \"$p\" ]; } 2>/dev/null <\"$s/hooks/plugin.txt\" && p=${p%\"\r\"} && [ -x \"$p\" ] && [ -f \"$s/hooks/hook.py\" ] && exec \"$p\" -S -I \"$s/hooks/hook.py\" claude UserPromptSubmit; exit 0",
             "timeout": 10
           }
         ]
@@ -43,7 +43,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "s=$ORCH_HOME; if [ -z \"$s\" ]; then if [ \"$OS\" = Windows_NT ]; then s=$USERPROFILE/.orchestraty; else case $XDG_STATE_HOME in /*) s=$XDG_STATE_HOME/orchestraty;; *) s=$HOME/.local/state/orchestraty;; esac; fi; fi; { IFS= read -r p; } 2>/dev/null <\"$s/hooks/plugin.txt\" && [ -x \"$p\" ] && [ -f \"$s/hooks/hook.py\" ] && exec \"$p\" -S -I \"$s/hooks/hook.py\" claude PreToolUse; exit 0",
+            "command": "s=$ORCH_HOME; case $s in \"~\"|\"~/\"*) s=$HOME${s#\"~\"};; esac; if [ -z \"$s\" ]; then if [ \"$OS\" = Windows_NT ]; then s=$USERPROFILE/.orchestraty; else case $XDG_STATE_HOME in /*) s=$XDG_STATE_HOME/orchestraty;; *) s=$HOME/.local/state/orchestraty;; esac; fi; fi; { IFS= read -r p || [ -n \"$p\" ]; } 2>/dev/null <\"$s/hooks/plugin.txt\" && p=${p%\"\r\"} && [ -x \"$p\" ] && [ -f \"$s/hooks/hook.py\" ] && exec \"$p\" -S -I \"$s/hooks/hook.py\" claude PreToolUse; exit 0",
             "timeout": 10
           }
         ]
@@ -55,7 +55,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "s=$ORCH_HOME; if [ -z \"$s\" ]; then if [ \"$OS\" = Windows_NT ]; then s=$USERPROFILE/.orchestraty; else case $XDG_STATE_HOME in /*) s=$XDG_STATE_HOME/orchestraty;; *) s=$HOME/.local/state/orchestraty;; esac; fi; fi; { IFS= read -r p; } 2>/dev/null <\"$s/hooks/plugin.txt\" && [ -x \"$p\" ] && [ -f \"$s/hooks/hook.py\" ] && exec \"$p\" -S -I \"$s/hooks/hook.py\" claude PostToolUse; exit 0",
+            "command": "s=$ORCH_HOME; case $s in \"~\"|\"~/\"*) s=$HOME${s#\"~\"};; esac; if [ -z \"$s\" ]; then if [ \"$OS\" = Windows_NT ]; then s=$USERPROFILE/.orchestraty; else case $XDG_STATE_HOME in /*) s=$XDG_STATE_HOME/orchestraty;; *) s=$HOME/.local/state/orchestraty;; esac; fi; fi; { IFS= read -r p || [ -n \"$p\" ]; } 2>/dev/null <\"$s/hooks/plugin.txt\" && p=${p%\"\r\"} && [ -x \"$p\" ] && [ -f \"$s/hooks/hook.py\" ] && exec \"$p\" -S -I \"$s/hooks/hook.py\" claude PostToolUse; exit 0",
             "timeout": 10
           }
         ]
@@ -67,7 +67,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "s=$ORCH_HOME; if [ -z \"$s\" ]; then if [ \"$OS\" = Windows_NT ]; then s=$USERPROFILE/.orchestraty; else case $XDG_STATE_HOME in /*) s=$XDG_STATE_HOME/orchestraty;; *) s=$HOME/.local/state/orchestraty;; esac; fi; fi; { IFS= read -r p; } 2>/dev/null <\"$s/hooks/plugin.txt\" && [ -x \"$p\" ] && [ -f \"$s/hooks/hook.py\" ] && exec \"$p\" -S -I \"$s/hooks/hook.py\" claude PostToolUseFailure; exit 0",
+            "command": "s=$ORCH_HOME; case $s in \"~\"|\"~/\"*) s=$HOME${s#\"~\"};; esac; if [ -z \"$s\" ]; then if [ \"$OS\" = Windows_NT ]; then s=$USERPROFILE/.orchestraty; else case $XDG_STATE_HOME in /*) s=$XDG_STATE_HOME/orchestraty;; *) s=$HOME/.local/state/orchestraty;; esac; fi; fi; { IFS= read -r p || [ -n \"$p\" ]; } 2>/dev/null <\"$s/hooks/plugin.txt\" && p=${p%\"\r\"} && [ -x \"$p\" ] && [ -f \"$s/hooks/hook.py\" ] && exec \"$p\" -S -I \"$s/hooks/hook.py\" claude PostToolUseFailure; exit 0",
             "timeout": 10
           }
         ]
@@ -78,7 +78,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "s=$ORCH_HOME; if [ -z \"$s\" ]; then if [ \"$OS\" = Windows_NT ]; then s=$USERPROFILE/.orchestraty; else case $XDG_STATE_HOME in /*) s=$XDG_STATE_HOME/orchestraty;; *) s=$HOME/.local/state/orchestraty;; esac; fi; fi; { IFS= read -r p; } 2>/dev/null <\"$s/hooks/plugin.txt\" && [ -x \"$p\" ] && [ -f \"$s/hooks/hook.py\" ] && exec \"$p\" -S -I \"$s/hooks/hook.py\" claude Stop; exit 0",
+            "command": "s=$ORCH_HOME; case $s in \"~\"|\"~/\"*) s=$HOME${s#\"~\"};; esac; if [ -z \"$s\" ]; then if [ \"$OS\" = Windows_NT ]; then s=$USERPROFILE/.orchestraty; else case $XDG_STATE_HOME in /*) s=$XDG_STATE_HOME/orchestraty;; *) s=$HOME/.local/state/orchestraty;; esac; fi; fi; { IFS= read -r p || [ -n \"$p\" ]; } 2>/dev/null <\"$s/hooks/plugin.txt\" && p=${p%\"\r\"} && [ -x \"$p\" ] && [ -f \"$s/hooks/hook.py\" ] && exec \"$p\" -S -I \"$s/hooks/hook.py\" claude Stop; exit 0",
             "timeout": 10
           }
         ]
@@ -87,7 +87,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "s=$ORCH_HOME; if [ -z \"$s\" ]; then if [ \"$OS\" = Windows_NT ]; then s=$USERPROFILE/.orchestraty; else case $XDG_STATE_HOME in /*) s=$XDG_STATE_HOME/orchestraty;; *) s=$HOME/.local/state/orchestraty;; esac; fi; fi; { IFS= read -r p; IFS= read -r w; } 2>/dev/null <\"$s/hooks/plugin.txt\" && [ \"$w\" = wake ] && [ -x \"$p\" ] && [ -f \"$s/hooks/hook.py\" ] && exec \"$p\" -S -I \"$s/hooks/hook.py\" claude Wake; exit 0",
+            "command": "s=$ORCH_HOME; case $s in \"~\"|\"~/\"*) s=$HOME${s#\"~\"};; esac; if [ -z \"$s\" ]; then if [ \"$OS\" = Windows_NT ]; then s=$USERPROFILE/.orchestraty; else case $XDG_STATE_HOME in /*) s=$XDG_STATE_HOME/orchestraty;; *) s=$HOME/.local/state/orchestraty;; esac; fi; fi; { IFS= read -r p; IFS= read -r w || [ -n \"$w\" ]; } 2>/dev/null <\"$s/hooks/plugin.txt\" && p=${p%\"\r\"} && [ \"${w%\"\r\"}\" = wake ] && [ -x \"$p\" ] && [ -f \"$s/hooks/hook.py\" ] && exec \"$p\" -S -I \"$s/hooks/hook.py\" claude Wake; exit 0",
             "asyncRewake": true,
             "timeout": 3600
           }
@@ -99,7 +99,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "s=$ORCH_HOME; if [ -z \"$s\" ]; then if [ \"$OS\" = Windows_NT ]; then s=$USERPROFILE/.orchestraty; else case $XDG_STATE_HOME in /*) s=$XDG_STATE_HOME/orchestraty;; *) s=$HOME/.local/state/orchestraty;; esac; fi; fi; { IFS= read -r p; } 2>/dev/null <\"$s/hooks/plugin.txt\" && [ -x \"$p\" ] && [ -f \"$s/hooks/hook.py\" ] && exec \"$p\" -S -I \"$s/hooks/hook.py\" claude SubagentStop; exit 0",
+            "command": "s=$ORCH_HOME; case $s in \"~\"|\"~/\"*) s=$HOME${s#\"~\"};; esac; if [ -z \"$s\" ]; then if [ \"$OS\" = Windows_NT ]; then s=$USERPROFILE/.orchestraty; else case $XDG_STATE_HOME in /*) s=$XDG_STATE_HOME/orchestraty;; *) s=$HOME/.local/state/orchestraty;; esac; fi; fi; { IFS= read -r p || [ -n \"$p\" ]; } 2>/dev/null <\"$s/hooks/plugin.txt\" && p=${p%\"\r\"} && [ -x \"$p\" ] && [ -f \"$s/hooks/hook.py\" ] && exec \"$p\" -S -I \"$s/hooks/hook.py\" claude SubagentStop; exit 0",
             "timeout": 10
           }
         ]
@@ -110,7 +110,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "s=$ORCH_HOME; if [ -z \"$s\" ]; then if [ \"$OS\" = Windows_NT ]; then s=$USERPROFILE/.orchestraty; else case $XDG_STATE_HOME in /*) s=$XDG_STATE_HOME/orchestraty;; *) s=$HOME/.local/state/orchestraty;; esac; fi; fi; { IFS= read -r p; } 2>/dev/null <\"$s/hooks/plugin.txt\" && [ -x \"$p\" ] && [ -f \"$s/hooks/hook.py\" ] && exec \"$p\" -S -I \"$s/hooks/hook.py\" claude StopFailure; exit 0",
+            "command": "s=$ORCH_HOME; case $s in \"~\"|\"~/\"*) s=$HOME${s#\"~\"};; esac; if [ -z \"$s\" ]; then if [ \"$OS\" = Windows_NT ]; then s=$USERPROFILE/.orchestraty; else case $XDG_STATE_HOME in /*) s=$XDG_STATE_HOME/orchestraty;; *) s=$HOME/.local/state/orchestraty;; esac; fi; fi; { IFS= read -r p || [ -n \"$p\" ]; } 2>/dev/null <\"$s/hooks/plugin.txt\" && p=${p%\"\r\"} && [ -x \"$p\" ] && [ -f \"$s/hooks/hook.py\" ] && exec \"$p\" -S -I \"$s/hooks/hook.py\" claude StopFailure; exit 0",
             "timeout": 10
           }
         ]

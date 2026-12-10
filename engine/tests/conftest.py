@@ -23,6 +23,14 @@ from orch_engine.config import Config          # noqa: E402
 from orch_engine.pipeline import build_index   # noqa: E402
 
 
+@pytest.fixture(scope="session", autouse=True)
+def isolate_git_discovery(tmp_path_factory):
+    """A fixture outside its own repository must never find an enclosing one."""
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path_factory.getbasetemp()))
+        yield
+
+
 @pytest.fixture(scope="session")
 def project_root() -> Path:
     return ROOT

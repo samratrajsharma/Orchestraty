@@ -43,6 +43,15 @@ def test_not_a_worktree(tmp_path, git):
     assert gitio.worktree_info("") is None
 
 
+def test_a_worktree_outside_the_git_discovery_ceiling_is_ignored(repo, monkeypatch):
+    plain = repo / "plain"
+    plain.mkdir()
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(repo))
+
+    assert gitio.worktree_info(str(plain)) is None
+    assert same(gitio.worktree_info(str(repo))["top"], repo)
+
+
 def test_an_outer_gits_variables_cannot_redirect_a_command(repo, git, tmp_path, monkeypatch):
     other = tmp_path / "other"
     other.mkdir()

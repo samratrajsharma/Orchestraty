@@ -19,6 +19,7 @@ import pytest
 from helpers import run_hook, spool_lines
 from orchestraty import __version__, cli, doctor, paths, plugin
 from orchestraty.adapters import claude
+from orchestraty.capture.install import hook_python
 from orchestraty.mcp import register, tools
 from orchestraty.paths import State
 
@@ -375,7 +376,7 @@ def test_orch_init_with_the_plugin_adds_no_settings_hooks_and_says_so(tmp_path, 
     data = json.loads(settings.read_text(encoding="utf-8"))
     assert "hooks" not in data and claude.PLUGIN_DIRS not in data.get("env", {})
     state = State()
-    assert plugin.read_switch(state) == (sys.executable, False)
+    assert plugin.read_switch(state) == (hook_python(), False)
     assert os.path.isfile(state.hook_script)          # the script the command points at exists after install
     assert os.path.join("$s", "hooks", "hook.py").replace(os.sep, "/") in plugin.command("Stop")
     play()
@@ -503,10 +504,39 @@ def test_orch_config_wake_with_the_plugin_changes_its_switch_only(tmp_path, caps
     assert cli.main(["init", "--yes", "--no-git-hooks"]) == 0
     before = settings.read_bytes()
     assert cli.main(["config", "wake", "on"]) == 0
-    assert plugin.read_switch(State()) == (sys.executable, True)
+    assert plugin.read_switch(State()) == (hook_python(), True)
     assert settings.read_bytes() == before
     assert "Updated the plugin's hooks" in capsys.readouterr().out
     assert cli.main(["init", "--yes", "--no-git-hooks"]) == 0          # orch init keeps it
-    assert plugin.read_switch(State()) == (sys.executable, True)
+    assert plugin.read_switch(State()) == (hook_python(), True)
     assert cli.main(["config", "wake", "off"]) == 0
-    assert plugin.read_switch(State()) == (sys.executable, False)
+    assert plugin.read_switch(State()) == (hook_python(), False)
+
+
+@pytest.mark.parametrize("ending", ["\r\n", ""], ids=["crlf", "no-newline"])
+def test_a_switch_file_saved_with_windows_line_ends_or_no_last_newline_still_runs_the_hook(state_root, ending):
+    state = switched_on(state_root)
+    with open(plugin.switch_path(state), "wb") as fh:                # as Notepad saves it, or cut short
+        fh.write((sys.executable + ending).encode("utf-8"))
+    proc = run_command(plugin.command("PostToolUse"), raw())
+    assert (proc.returncode, proc.stderr) == (0, b"")
+    [(_, line)] = spool_lines(state_root / "spool")
+    assert line["event"] == "PostToolUse"
+
+
+def test_the_wake_word_is_read_with_windows_line_ends(state_root):
+    state = switched_on(state_root, wake=True)
+    with open(plugin.switch_path(state), "wb") as fh:
+        fh.write((sys.executable + "\r\nwake\r\n").encode("utf-8"))
+    assert plugin.read_switch(state) == (sys.executable, True)
+    assert 'w%"\r"' in plugin.wake_command()                          # the shell reads it the same way
+
+
+def test_an_orch_home_starting_with_a_tilde_is_the_folder_orch_uses(state_root, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    target = home / "orchstate"
+    switched_on(target)
+    env = dict(os.environ, HOME=str(home).replace("\\", "/"), ORCH_HOME="~/orchstate")
+    proc = run_command(plugin.command("PostToolUse"), raw(), env=env)
+    assert (proc.returncode, proc.stderr) == (0, b"")
+    assert spool_lines(target / "spool"), "the hook wrote nothing into ~/orchstate"

@@ -62,7 +62,10 @@ def missing():
 
 
 def _has_git_metadata(cwd):
-    """Find checkout markers in ancestors, including a linked worktree's .git file."""
+    """Find checkout markers within the directories Git can search."""
+    ceilings = {os.path.normcase(os.path.realpath(path))
+                for path in os.environ.get("GIT_CEILING_DIRECTORIES", "").split(os.pathsep)
+                if os.path.isabs(path)}
     folder = os.path.realpath(cwd)
     while True:
         try:
@@ -72,7 +75,7 @@ def _has_git_metadata(cwd):
         else:
             return True
         parent = os.path.dirname(folder)
-        if parent == folder:
+        if parent == folder or os.path.normcase(parent) in ceilings:
             return False
         folder = parent
 

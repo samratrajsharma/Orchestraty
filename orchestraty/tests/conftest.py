@@ -32,6 +32,7 @@ def isolated_home(tmp_path, monkeypatch):
     folder, so nothing can reach the real ones: a command run "here" (orch init, orch watch)
     acts on an empty temporary folder, never on the repository the tests live in, and the
     agents' user files (~/.codex, ~/.gemini) are under the temporary home."""
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
     monkeypatch.setenv("ORCH_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-config"))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))

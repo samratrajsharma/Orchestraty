@@ -19,6 +19,24 @@ Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestr
 - A return annotation changed from one kind of builtin value to another (`-> int` to `-> str`) breaks the calls whose result meets a literal of the old kind in arithmetic only it takes (`subtotal(9) + 1`); other annotation changes stay for review.
 - One session moving a function and another editing it where it was now meet in an O2: the edit would be lost in the merge.
 - In a repository with more than 20,000 code files, the engine read the first 20,000 in path order, so sessions working past them got no notes about callers there. It now reads first the files sessions change and the `__init__.py` of their packages, then the files that import a changed module (found with one `git grep` for the modules' names), then the changed files' folders and areas, then the rest in path order. When sessions move to other files, the index is built again in the background, at most once a minute, keeping the files it already parsed. On a 200,000-file repository this takes about 25 seconds cold and 11 seconds after a move; `orch doctor` says when a repository is over the limit.
+- A hard claim makes every edit of the claimed file or folder ask while it holds, not only the first, also when another note waits in that file's slot. A breaking change that stops an edit under steer still stops it: the claim asks at the next try.
+- A new hooked session in a worktree takes it over at once from the plain-git session there, and that session's waiting warnings are withdrawn, so its leftover changes give no misattributed note and no spurious O1.
+- A route changed to a computed path no longer makes a strong O5.
+- `orch events` records a note as delivered only for the copy the hook took, never before it was written; a step that fails and is read again keeps the other notes waiting, and a session end read again keeps its slots. `--since` with a time the record cannot hold (a huge number, `inf`, `nan`) is refused.
+- A line set aside after its session moved to another worktree leaves the session where the record has it.
+- `orch status` and `orch ui` show times in local time with their date, `orch status --json` in UTC; the coordinator's start too. `orch status` no longer calls a coordinator killed a moment ago running, and says "1 other function changed".
+- `orch ui`'s Activity names the claim a claim note is about, and says a push line is ready rather than that a push went through. The demo tour has its own page.
+- A note about a claim gives its end with the date, since a claim can last into the next day. A long note is cut at a word, before the sentence that says what the analysis covers, which now also says that calls at module level are not analysed.
+- `orch init` run with a new state folder (`ORCH_HOME`) moves the push line of the repositories the old one watched; a removed `push-to-checkout` hook leaves git's own behaviour in place; git never finds a repository around the state folder or the together check's folders.
+- A file an agent names by its Windows short (8.3) path gets the note waiting for its long path.
+- `orch` refuses a relative `ORCH_HOME`, which put a state folder in each folder it ran from.
+- A remote whose HEAD names a branch it does not have no longer makes every cloud-branch fetch fail: its `main`, else `master`, stands for the default branch. A token in a remote's URL stays off the fetch's command line.
+- The MCP tools: `check_before_edit` names the functions another session only added, a damaged record is said in the tool's answer, a second release of one claim says it is already released (the dashboard answers 409), and `orch mcp` ends quietly when the client closes its output.
+- `orch ui` answers 400 to a body holding a string that is not text, instead of dropping the connection.
+- The Claude Code plugin's hooks run when `plugin.txt` has Windows line ends or no last newline, and when `ORCH_HOME` starts with `~`.
+- `orch init` refuses a settings file whose `hooks` is not an object of lists, before writing anything, instead of a traceback or a dropped entry.
+- `--days` runs from 1 to 3650: `orch stats` and `orch feedback` crashed past that on Windows.
+- SECURITY.md says that `orch config wake` and the dashboard's wake switch change the hook entries at once, with a backup.
 
 ### Added
 

@@ -144,18 +144,25 @@ function ago (ms) {
   if (hr < 48) return hr + ' h ago'
   return Math.round(hr / 24) + ' days ago'
 }
-function clock (iso) {
-  if (!iso) return '—'
-  const d = new Date(iso)
-  return isNaN(d) ? '—' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+function localTime (value, options) {
+  if (!value) return '—'
+  const d = new Date(value)
+  return isNaN(d) ? '—' : d.toLocaleString([], options)
 }
-function stamp (iso) {
-  if (!iso) return '—'
-  const d = new Date(iso)
-  return isNaN(d) ? '—' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+function clock (value) {
+  return localTime(value, { hour: '2-digit', minute: '2-digit' })
+}
+function stamp (value) {
+  return localTime(value, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+}
+function localDateTime (value, seconds = false) {
+  const options = { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
+  if (seconds) options.second = '2-digit'
+  return localTime(value, options)
 }
 function since (iso) {
-  return iso ? h('time', { datetime: iso, 'data-since': iso, title: new Date(iso).toLocaleString() }, ago(Date.now() - Date.parse(iso))) : '—'
+  const at = Date.parse(iso)
+  return isNaN(at) ? '—' : h('time', { datetime: iso, 'data-since': iso, title: localDateTime(iso, true) }, ago(Date.now() - at))
 }
 function msText (ms) {
   if (ms === null || ms === undefined) return '—'
@@ -241,14 +248,14 @@ function parseRoute () {
   if (name === 'session' && rest) return { name: 'session', id: rest, params }
   if (name === 'overlap' && rest) return { name: 'overlap', key: rest, params }
   if (name === 'notes') return { name: 'activity', params }
-  if (['projects', 'sessions', 'overlaps', 'activity', 'claims', 'merge', 'settings'].includes(name)) return { name, params }
+  if (['projects', 'sessions', 'overlaps', 'activity', 'claims', 'merge', 'settings', 'demo'].includes(name)) return { name, params }
   return { name: 'home', params }
 }
 
 function urlsFor (route, demo) {
   const want = {}
-  if (demo) want.demo = '/api/demo'
-  const n = route.name
+  if (demo && route.name === 'demo') want.demo = '/api/demo'
+  const n = route.name === 'demo' ? 'home' : route.name
   if (n === 'home' || n === 'overlaps' || n === 'activity') want.findings = '/api/findings?state=all'
   if (n === 'home' || n === 'activity') { want.notes = '/api/notes?'; want.push = '/api/push' }
   if (n === 'session') want.detail = '/api/sessions/' + encodeURIComponent(route.id)
@@ -268,7 +275,13 @@ async function poll () {
   const route = parseRoute()
   try {
     const status = await load('/api/status?ended=' + (ui.showAll ? 1 : 0))
-    const want = urlsFor(route, status.data && status.data.ui && status.data.ui.demo)
+    if (gen !== generation) return
+    const demo = status.data && status.data.ui && status.data.ui.demo
+    if (demo && !location.hash) {
+      location.replace('#/demo')
+      return
+    }
+    const want = urlsFor(route, demo)
     const got = await Promise.all(Object.entries(want).map(async ([k, url]) => [k, await load(url)]))
     if (gen !== generation) return                     // a newer poll took over (the route changed)
     const changed = ui.dirty || status.changed || got.some(([, r]) => r.changed)
@@ -298,6 +311,7 @@ async function navigate () {
   const route = parseRoute()
   const main = $('main')
   closeLayers()
+  if (route.name !== 'demo' && ui.demo) drawTour(route)
   if (route.name !== 'claims') { ui.claimOpen = false; ui.claimOpenSeen = false; ui.claimResult = null }
   clearTimeout(timer)
   const gen = ++generation                             // a poll on its way belongs to the old view
@@ -572,8 +586,14 @@ function noteWhen (n) {
   return n.kind
 }
 function noteHeadline (n) {
-  const about = n.origin === 'team' && n.rule === 'tclaim' ? 'a teammate’s claim'
+  let about = n.origin === 'team' && n.rule === 'tclaim' ? 'a teammate’s claim'
     : symName(n.symbol) ? symName(n.symbol) + '()' : baseName(n.file)
+  if (n.claim) {
+    const target = n.claim.target + (n.claim.kind === 'area' ? '/' : '')
+    about = 'the claim on ' + target + ' (#' + n.claim.id + ')'
+  } else if (n.rule === 'claim') {
+    about = 'claim #' + n.finding_key.split('|')[1]
+  }
   if (n.state === 'delivered') return N(n.session_id) + ' was told about ' + about + ' ' + noteWhen(n)
   if (n.state === 'withdrawn') return 'A note to ' + N(n.session_id) + ' about ' + about + ' was taken back'
   return 'A note waits for ' + N(n.session_id) + ' about ' + about + ', ' + noteWhen(n)
@@ -823,7 +843,8 @@ function feedItems () {
     if (team && !teamRepos.has((n.repository || {}).common_dir)) continue
     learn(ui.notes.sessions)
     out.push({ at: n.delivered || n.written || n.created, kind: 'note', icon: 'note', text: noteHeadline(n), note: n.text, team,
-      href: team && n.rule === 'tclaim' ? null : '#/overlap/' + encodeURIComponent(n.finding_key), key: 'n:' + n.id })
+      href: team && n.rule === 'tclaim' ? null : n.rule === 'claim' ? '#/claims' : '#/overlap/' + encodeURIComponent(n.finding_key),
+      key: 'n:' + n.id })
   }
   const findings = ui.findings || {}
   const names = findings.sessions || {}
@@ -836,7 +857,8 @@ function feedItems () {
     if (f.resolved) out.push({ at: f.resolved, kind: 'overlap', icon: 'check', text: 'Resolved: ' + overlapTitle(f), href: '#/overlap/' + encodeURIComponent(f.key), key: 'r:' + f.key })
   }
   for (const p of (ui.push && ui.push.push) || []) {
-    out.push({ at: p.modified, kind: 'push', icon: 'push', text: 'git push' + (p.session ? ' from ' + N(p.session) : '') + ' went through with one line',
+    const label = p.session ? N(p.session) : baseName(p.worktree)
+    out.push({ at: p.modified, kind: 'push', icon: 'push', text: 'Push line ready' + (label ? ' for ' + label : ''),
       note: p.line, key: 'p:' + p.name })
   }
   for (const r of repos()) {
@@ -849,7 +871,7 @@ function feedItems () {
 }
 function feedRow (it, withNote) {
   return h('div', { class: 'item', 'data-anim': 'feed:' + it.key },
-    h('time', { datetime: it.at, title: new Date(it.at).toLocaleString() }, clock(it.at)),
+    h('time', { datetime: it.at, title: localDateTime(it.at, true) }, clock(it.at)),
     h('span', { class: 'kind ' + (it.cls || it.kind) }, icon(it.icon, 'sm')),
     h('div', { class: 'min0' }, it.team ? h('span', { class: 'meta' }, 'Team note · ') : null,
       it.href ? h('a', { href: it.href }, it.text) : h('span', {}, it.text),
@@ -982,7 +1004,7 @@ function sessionView () {
     h('dl', { class: 'facts card', style: null },
       h('dt', {}, 'Session id'), h('dd', {}, code(s.id)), h('dt', {}, 'Worktree'), h('dd', {}, code(s.worktree || '—')),
       h('dt', {}, 'Base commit'), h('dd', {}, code(s.base_commit || '—'), s.base_guessed ? ' (guessed)' : ''),
-      h('dt', {}, 'Started'), h('dd', {}, new Date(s.started).toLocaleString()), h('dt', {}, 'Last event'), h('dd', {}, since(s.last_event)),
+      h('dt', {}, 'Started'), h('dd', {}, localDateTime(s.started, true)), h('dt', {}, 'Last event'), h('dd', {}, since(s.last_event)),
       h('dt', {}, 'Last events'), h('dd', {}, d.events.slice(0, 12).map((e) => h('div', { class: 'mono' },
         stamp(e.ts) + '  ' + e.event + (e.tool_name ? ' ' + e.tool_name : '') + (e.file_path ? ' ' + relPath(s.worktree, e.file_path) : '')))))))
   return out
@@ -1110,7 +1132,7 @@ function claimRow (c, s) {
   return h('div', { class: 'row', 'data-anim': 'claim:' + c.id },
     h('div', { class: 'row-flex min0' }, s ? avatar(s, null, 'sm') : null,
       h('div', { class: 'min0' }, h('div', { class: 'title mono' }, describeClaim(c)),
-        h('div', { class: 'meta' }, (s ? 'for ' + sname(s) + ' · ' : '') + 'until ' + clock(c.until) + ' · ' + (c.hard ? 'hard: an edit there waits for its user' : 'soft: others hear before they edit')))),
+        h('div', { class: 'meta' }, (s ? 'for ' + sname(s) + ' · ' : '') + 'until ' + localDateTime(c.until) + ' · ' + (c.hard ? 'hard: an edit there waits for its user' : 'soft: others hear before they edit')))),
     h('button', { type: 'button', class: 'btn sm', 'data-key': 'release:' + c.id, onclick: () => releaseClaim(c) }, 'Release'))
 }
 function claimsView () {
@@ -1432,6 +1454,7 @@ function drawSide (route) {
   const link = (id, text, ic, count, hot) => h('a', { class: 'nav', href: id === 'home' ? '#/' : '#/' + id, 'aria-current': current === id ? 'page' : null, title: text },
     icon(ic), h('span', { class: 'nav-label' }, text), count ? h('span', { class: 'count' + (hot ? ' hot' : '') }, String(count)) : null)
   side.replaceChildren(...PAGES.map(([id, text, ic]) => link(id, text, ic, counts[id], id === 'overlaps')),
+    ...(demoOn() ? [link('demo', 'Demo tour', 'play')] : []),
     h('div', { class: 'side-fill' }), link('settings', 'Settings', 'gear'),
     h('p', { class: 'side-foot' }, privacyText(true)))
 }
@@ -1482,8 +1505,8 @@ function drawPop () {
     h('p', { class: 'meta' }, c && c.running ? 'Since ' + clock(c.since) + '. It watches ' + plural(liveSessions().length, 'live session', 'live sessions') + '. ' + privacyText(false)
       : 'It starts by itself with the next agent event, and stops when idle.'),
     h('div', { class: 'line' }, h('span', { class: 'dot' + (needs ? ' strong' : '') }), h('span', {}, needs ? plural(needs, 'strong overlap needs', 'strong overlaps need') + ' a look' : 'Nothing needs you')),
-    ui.lost ? h('div', { class: 'line' }, h('span', { class: 'dot off' }), h('span', {}, 'This page can’t reach orch ui' + (ui.lastOk ? ' since ' + clock(ui.lastOk.toISOString()) : ''))) : null,
-    h('p', { class: 'faint' }, ui.lastOk ? 'Updated ' + stamp(ui.lastOk.toISOString()) : ''),
+    ui.lost ? h('div', { class: 'line' }, h('span', { class: 'dot off' }), h('span', {}, 'This page can’t reach orch ui' + (ui.lastOk ? ' since ' + clock(ui.lastOk) : ''))) : null,
+    h('p', { class: 'faint' }, ui.lastOk ? 'Updated ' + stamp(ui.lastOk) : ''),
     needs ? h('button', { type: 'button', class: 'btn sm', onclick: () => { closeLayers(); go('#/') } }, 'Show them') : null].filter(Boolean))
 }
 function togglePop () {
@@ -1596,9 +1619,9 @@ function openHelp () {
 }
 
 // ------------------------------------------------------------------------------- the demo tour
-function drawTour () {
+function drawTour (route = ui.route) {
   const tour = $('tour')
-  const d = ui.demo
+  const d = route && route.name === 'demo' ? ui.demo : null
   const root = document.documentElement
   if (!d) {
     tour.hidden = true

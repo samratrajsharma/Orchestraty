@@ -277,10 +277,12 @@ def test_the_coordinator_runs_the_check_and_both_sessions_hear(state, project, c
     assert cli.main(["together", "on"]) == 2                               # not watched yet
     config.watch(state, str(repo / ".git"))
     assert cli.main(["together", "on"]) == 2                               # no command yet
-    assert cli.main(["together", "set", f'"{sys.executable}" check.py', "--timeout", "60"]) == 0
+    command = f'"{sys.executable}" check.py ' + "x" * 130
+    label = command[:119] + "~"
+    assert cli.main(["together", "set", command, "--timeout", "60"]) == 0
     assert cli.main(["together", "on"]) == 0
     assert together.settings(config.load(state), str(repo / ".git")) == {
-        "on": True, "command": f'"{sys.executable}" check.py', "timeout": 60}
+        "on": True, "command": command, "timeout": 60}
     c = two_sessions(state, project)
     try:
         wait_for(c)
@@ -291,7 +293,7 @@ def test_the_coordinator_runs_the_check_and_both_sessions_hear(state, project, c
             text = note["text"]
             assert text.startswith("Orchestraty: each passes alone, your working copy and that of another Claude "
                                    f"Code session (worktree {other}"), text
-            assert f'together `"{sys.executable}" check.py` fails with TypeError.' in text
+            assert f"together `{label}` fails with TypeError." in text
             assert "takes 1 positional" not in text                         # the merged code's words stay out
             # the hook hands it over with a next step: the slot's earlier notes first, then this one
             for _ in range(3):
@@ -303,7 +305,7 @@ def test_the_coordinator_runs_the_check_and_both_sessions_hear(state, project, c
                 note = c.record.note(note["id"])
             assert note["state"] == "written"
         shown = status.render(status.collect(state))
-        assert f'  together check: on, `"{sys.executable}" check.py`\n' in shown
+        assert f"  together check: on, `{command}`\n" in shown
         assert "    A and B: each passes alone; together it fails: TypeError: charge() takes 1 positional" in shown
         data, text = tools.call(state, str(wb), "status", {})              # an agent's view: the error's name only
         assert "    A and B: each passes alone; together it fails: TypeError\n" in text + "\n"
@@ -344,15 +346,31 @@ def test_the_note_never_quotes_what_the_merged_code_printed(state, project):
     assert "fails with AssertionError." in text
 
 
-def test_git_in_the_command_finds_no_repository_around_the_state_folder(tmp_path, project, git):
+@pytest.mark.parametrize("state_folder", ["state", f"st{os.pathsep}ate"], ids=["ordinary", "separator"])
+def test_git_in_the_command_finds_no_repository_around_the_state_folder(tmp_path, project, git, state_folder):
     """The state folder can be inside a repository (a home folder kept in git): git, run by the
     check's command in its folder, must find no repository there, as if outside every one."""
     repo, wa, wb, base = project
     outer = tmp_path / "home-in-git"
     outer.mkdir()
     git(outer, "init", "-q")
-    state = State(str(outer / "state"))
+    state = State(str(outer / state_folder))
     r = together.run_check(state, job(repo, wa, wb, base, command="git rev-parse --show-toplevel"))
     for ran in (r["alone"]["A"], r["alone"]["B"], r["together"]):
-        assert ran["exit_code"] == 128, ran                    # git: not a git repository
+        assert ran["exit_code"] == 128, ran                    # no repository was discovered
     assert r["result"] == "fails alone"
+
+
+def test_a_check_command_can_create_its_own_repository_with_a_separator_in_the_state_path(tmp_path, project, git):
+    repo, wa, wb, base = project
+    outer = tmp_path / "home-in-git"
+    outer.mkdir()
+    git(outer, "init", "-q")
+    state = State(str(outer / f"st{os.pathsep}ate"))
+    command = "git init -q && git rev-parse --show-toplevel"
+    r = together.run_check(state, job(repo, wa, wb, base, command=command))
+    assert r["result"] == "passes together", r
+    for ran in (r["alone"]["A"], r["alone"]["B"], r["together"]):
+        top = Path(ran["last_lines"][-1])
+        assert top.parent.parent.resolve() == Path(together.folder(state)).resolve()
+        assert top.name.startswith("run-")

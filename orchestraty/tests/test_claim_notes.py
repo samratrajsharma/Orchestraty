@@ -13,6 +13,7 @@ from helpers import ag, patch_event, run_hook, spool_event
 from orchestraty import claims, cli, config, status
 from orchestraty.coordinator import main as cmain
 from orchestraty.delivery import slots
+from orchestraty.mcp import tools
 from orchestraty.paths import State
 
 BROKEN = "def charge(amount):\n    return amount\n"
@@ -77,7 +78,7 @@ def pre_edit(hook_script, sid, top, path):
 
 
 def until(cl):
-    return time.strftime("%H:%M", time.localtime(cl["expires"] / 1e9))
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(cl["expires"] / 1e9))
 
 
 def claim_notes(c, sid):
@@ -190,9 +191,61 @@ def test_an_edit_in_a_hard_claimed_folder_asks_before_any_other_note_there(state
         first = json.loads(pre_edit(hook_script, "B", tops["B"], tops["B"] / "pkg" / "x.py"))["hookSpecificOutput"]
         assert first["permissionDecision"] == "ask" and f"hard claim #{area['id']}" in first["permissionDecisionReason"]
         second = json.loads(pre_edit(hook_script, "B", tops["B"], tops["B"] / "pkg" / "x.py"))["hookSpecificOutput"]
-        assert "permissionDecision" not in second and f"(claim #{mine['id']})" in second["additionalContext"]
+        assert second["permissionDecision"] == "ask"
+        assert f"(claim #{mine['id']})" in second["additionalContext"]
         settle(c)
         assert [n["state"] for n in claim_notes(c, "B")] == ["delivered", "delivered"]
+    finally:
+        c.close()
+
+
+@pytest.mark.parametrize("target,path,retry", [
+    ("a.py", "a.py", "a.py"),
+    ("pkg", "pkg/x.py", "pkg/deep/new.py"),
+])
+def test_every_edit_covered_by_a_hard_claim_asks_until_release(state, repo, git, tmp_path, hook_script,
+                                                             target, path, retry):
+    c, tops = start(state, repo, git, tmp_path)
+    try:
+        (tops["A"] / "pkg").mkdir()
+        cl = claim(state, c, target, "--hard", cwd=tops["A"])
+        for name in (path, path, retry):
+            raw = pre_edit(hook_script, "B", tops["B"], tops["B"] / name)
+            assert raw, "Each covered edit must get a prompt, even between coordinator passes"
+            assert json.loads(raw)["hookSpecificOutput"]["permissionDecision"] == "ask"
+        settle(c)
+        assert [n["state"] for n in claim_notes(c, "B")] == ["delivered"]
+        assert pre_edit(hook_script, "B", tops["B"], tops["B"] / "b.py") == b""
+        claims.append_release(state, str(repo / ".git"), claim_id=cl["id"])
+        settle(c)
+        assert pre_edit(hook_script, "B", tops["B"], tops["B"] / path) == b""
+    finally:
+        c.close()
+
+
+def test_a_hard_file_claim_asks_when_a_soft_note_is_already_waiting(state, repo, git, tmp_path, hook_script):
+    c, tops = start(state, repo, git, tmp_path)
+    try:
+        tools.call(state, str(tops["A"]), "claim", {"target": "a.py", "minutes": 5})
+        settle(c)
+        [soft] = c.record.claims()
+        target = tops["B"] / "a.py"
+        slot = Path(slots.edit_slot(state, "B", str(target)))
+        waiting = json.loads(slot.read_bytes())["hookSpecificOutput"]
+        assert "permissionDecision" not in waiting
+        assert f"(claim #{soft['id']})" in waiting["additionalContext"]
+
+        tools.call(state, str(tops["A"]), "claim", {"target": "a.py::charge", "hard": True, "minutes": 5})
+        settle(c)
+        _, hard = c.record.claims()
+        for attempt in range(3):
+            check, _ = tools.call(state, str(tops["B"]), "check_before_edit", {"path": "a.py"})
+            assert any(item["claim"] == hard["id"] and item["hard"] for item in check["claimed"])
+            out = json.loads(pre_edit(hook_script, "B", tops["B"], target))["hookSpecificOutput"]
+            assert out["permissionDecision"] == "ask"
+            assert f"hard claim #{hard['id']}" in out["permissionDecisionReason"]
+            if attempt == 0:
+                assert waiting["additionalContext"] in out["additionalContext"]
     finally:
         c.close()
 
@@ -275,6 +328,32 @@ def test_a_claim_that_ends_takes_back_its_notes(state, repo, git, tmp_path, hook
         settle(c)
         assert not slots.waiting(slots.edit_slot(state, "B", str(tops["B"] / "b.py")))
         assert [n["state"] for n in claim_notes(c, "B")] == ["withdrawn", "withdrawn"]
+    finally:
+        c.close()
+
+
+def test_a_waiting_steer_denial_stands_and_the_hard_claim_asks_at_the_next_try(state, repo, git, tmp_path,
+                                                                               hook_script):
+    c, tops = start(state, repo, git, tmp_path, steer=True)
+    try:
+        changed = tops["A"] / "a.py"
+        changed.write_text(BROKEN, encoding="utf-8")
+        spool_event(state.root, "A", "PostToolUse", tops["A"], tool_name="Edit", file_path=str(changed))
+        settle(c)
+        target = tops["B"] / "b.py"
+        slot = Path(slots.edit_slot(state, "B", str(target)))
+        waiting = slot.read_bytes()
+        steer = json.loads(waiting)["hookSpecificOutput"]
+        assert steer["permissionDecision"] == "deny"
+
+        hard = claim(state, c, "b.py", "--hard", cwd=tops["A"])
+        assert slot.read_bytes() == waiting
+        # the breaking change's denial is not softened into a question the user could wave through
+        stopped = json.loads(pre_edit(hook_script, "B", tops["B"], target))["hookSpecificOutput"]
+        assert stopped == steer
+        retry = json.loads(pre_edit(hook_script, "B", tops["B"], target))["hookSpecificOutput"]
+        assert retry["permissionDecision"] == "ask"
+        assert f"hard claim #{hard['id']}" in retry["permissionDecisionReason"]
     finally:
         c.close()
 

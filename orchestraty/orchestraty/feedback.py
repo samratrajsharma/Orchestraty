@@ -15,7 +15,6 @@ import time
 
 from orchestraty import status
 from orchestraty.capture.hook import append
-from orchestraty.coordinator.lock import is_fresh
 from orchestraty.coordinator.record import Record
 from orchestraty.delivery.notes import printable
 
@@ -44,7 +43,7 @@ def _local(iso):
 
 
 def coordinator_running(state, now=None):
-    return is_fresh(state.alive, status.STALE_SECONDS, time.time() if now is None else now)
+    return status._coordinator(state, time.time() if now is None else now)["running"]
 
 
 # ------------------------------------------------------------------------------- the spool
