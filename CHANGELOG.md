@@ -37,6 +37,7 @@ Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestr
 - `orch handoff`'s packet for a session that shared its folder with another lists as not committed only the files that session changed, not the other's; a `--task` of several lines is kept as one line, so it no longer breaks the packet's Markdown with a heading or a code block of its own.
 - An O7 note names what the other session declared or claimed: a claim on the folder `pkg/` is no longer told as a claim on the file `pkg/x.py` you declared in it, nor a declared file as the one function in it you named. `orch status --json` gives such an item as `named` in the finding's `detail`.
 - On Windows, input redirected from NUL (`< NUL`) no longer counts as a terminal: `orch init`, `orch claim`, `orch feedback` and the other commands that ask say there is no terminal to ask in, instead of asking and reading the end of the input.
+- `orch handoff --out FILE` refuses a FILE that exists before it runs `--tests`, which can take minutes, not after.
 
 ## 0.1.5 (23 November 2026)
 

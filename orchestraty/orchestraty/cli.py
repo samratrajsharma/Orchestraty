@@ -895,6 +895,9 @@ def cmd_release(args):
 def cmd_handoff(args):
     from orchestraty import handoff
     state = State()
+    out = os.path.abspath(args.out) if args.out else None
+    if out and os.path.exists(out):                     # before the tests, which can take minutes
+        return _refuse("handoff", f"{out} exists already: name a file that does not")
     try:
         session = handoff.pick_session(state, args.session, os.getcwd())
         if args.tests:
@@ -902,8 +905,7 @@ def cmd_handoff(args):
         packet = handoff.build(state, session, task=args.task, tests=args.tests, timeout=args.timeout)
     except handoff.Refused as exc:
         return _refuse("handoff", exc)
-    out = os.path.abspath(args.out) if args.out else None
-    if out and os.path.exists(out):
+    if out and os.path.exists(out):                     # made while the tests ran
         return _refuse("handoff", f"{out} exists already: name a file that does not")
     packet_id, md = handoff.save(state, packet)
     if out:

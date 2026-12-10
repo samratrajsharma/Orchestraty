@@ -185,6 +185,21 @@ def test_tests_run_in_the_worktree_with_a_time_limit_and_out_writes_a_copy(state
     assert packet["tests"]["seconds"] < 30 and "started" in packet["tests"]["last_lines"]
 
 
+def test_an_out_file_that_exists_is_refused_before_the_tests_run(state, two, tmp_path, capsys, monkeypatch):
+    c, wa, wb = two
+    monkeypatch.chdir(wa)
+    ran = tmp_path / "ran"
+    script = tmp_path / "t.py"
+    script.write_text(f"open({str(ran)!r}, 'w').close()\n", encoding="utf-8")
+    copy = tmp_path / "packet.md"
+    copy.write_text("mine\n", encoding="utf-8")
+    assert cli.main(["handoff", "--tests", f'"{sys.executable}" "{script}"', "--out", str(copy)]) == 2
+    captured = capsys.readouterr()
+    assert f"{copy} exists already" in captured.err and "Running" not in captured.out
+    assert not ran.exists() and copy.read_text(encoding="utf-8") == "mine\n"
+    assert not os.path.exists(handoff.folder(state))                        # and no packet made
+
+
 class Terminal(io.StringIO):
     def isatty(self):
         return True
