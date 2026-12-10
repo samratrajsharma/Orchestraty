@@ -1295,7 +1295,12 @@ def cmd_coordinator(args):
     from orchestraty.coordinator import main as coordinator
     state = State()
     if args.action == "run":
-        return coordinator.run(state)
+        code = coordinator.run(state)
+        if code == coordinator.ALREADY_RUNNING:
+            pid = _coordinator_info(state).get("pid")
+            print("orch coordinator: another coordinator is running" + (f" (pid {pid})" if isinstance(pid, int) else "")
+                  + "; orch coordinator stop stops it.", file=sys.stderr)
+        return code
     stopped = stop_coordinator(state, args.wait)
     if stopped is None:
         print("The coordinator is not running.")
@@ -1307,10 +1312,32 @@ def cmd_coordinator(args):
     return 1
 
 
+def _coordinator_info(state):
+    """What the running coordinator wrote to its info file: {} when there is none to read."""
+    try:
+        with open(state.info, "r", encoding="utf-8") as fh:
+            info = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return info if isinstance(info, dict) else {}
+
+
+def _wait(text):
+    try:
+        value = float(text)
+    except ValueError:
+        value = -1.0
+    if not 0 <= value <= 3600:                           # nan and inf too
+        raise argparse.ArgumentTypeError("a number of seconds, from 0 to 3600")
+    return value
+
+
 def stop_coordinator(state, wait=10.0):
     """Ask the coordinator to stop and wait until it has: True when it stopped, False when it
     did not in time, None when none was running. The next agent event starts one again."""
     from orchestraty.coordinator.lock import Lock, touch
+    if not os.path.isdir(state.root):                    # no state folder, so no coordinator: none is made
+        return None
     lock = Lock(state.lock)
     if lock.acquire():
         lock.release()
@@ -1729,7 +1756,8 @@ def build_parser():
                                       description="Hooks start the coordinator when needed; these are for "
                                                   "debugging.")
     coordinator.add_argument("action", choices=["run", "stop"])
-    coordinator.add_argument("--wait", type=float, default=10.0, help="seconds to wait for a stop (default 10)")
+    coordinator.add_argument("--wait", type=_wait, default=10.0, metavar="SECONDS",
+                             help="seconds to wait for a stop, from 0 to 3600 (default 10)")
     coordinator.set_defaults(handler=cmd_coordinator)
     return parser
 
