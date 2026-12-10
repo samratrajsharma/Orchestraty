@@ -28,7 +28,7 @@ from orchestraty.adapters.claude import post_tool_output, pre_tool_output, stop_
 MAX_NOTE = 1200
 MAX_VALUE = 120
 MAX_ITEMS = 6
-COVERAGE = "Static calls only; dynamic calls are not analysed."
+COVERAGE = "Static calls inside functions only; calls at module level and dynamic calls are not analysed."
 TS_COVERAGE = ("TypeScript, heuristic: calls not resolved; a use is a file that imports it and names it, which "
                "is all the evidence there is.")
 
@@ -190,8 +190,18 @@ def describe(session):
 
 
 def _cap(text):
+    """The note, cut to MAX_NOTE characters at a word, keeping the coverage sentence it ends with:
+    what the analysis covers must reach the agent whatever the length of the list before it."""
     text = "Orchestraty: " + text
-    return text if len(text) <= MAX_NOTE else text[:MAX_NOTE - 1] + "~"
+    if len(text) <= MAX_NOTE:
+        return text
+    tail = next((" " + c for c in (COVERAGE, TS_COVERAGE) if text.endswith(" " + c)), "")
+    room = MAX_NOTE - len(tail) - 1
+    head = text[:len(text) - len(tail)][:room]
+    cut = head.rfind(" ")
+    if cut > room // 2:
+        head = head[:cut]
+    return head.rstrip(" ;,:") + "~" + tail
 
 
 def both_forms(reasons):
@@ -378,7 +388,7 @@ def claimed(claim, claimer, before_edit=True, ask=None):
     it has changed that already (before_edit=False). `ask`, for a hard claim: True when this
     edit waits for the user's answer, False when the agent cannot be made to wait."""
     who = _who(claimer)
-    until = time.strftime("%H:%M", time.localtime(claim["expires"] / 1e9))
+    until = time.strftime("%Y-%m-%d %H:%M", time.localtime(claim["expires"] / 1e9))   # a claim can last into tomorrow
     number = int(claim["id"])
     how = "hard claim" if claim["hard"] else "claim"
     what = f"{who} has claimed {reserved(claim)} until {until} ({how} #{number})."

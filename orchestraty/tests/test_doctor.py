@@ -334,9 +334,12 @@ def test_a_state_folder_where_files_cannot_be_deleted_says_so(state_root, monkey
         return real_remove(path, *args, **kwargs)
     monkeypatch.setattr(os, "remove", denied)
     check = doctor.state_check(State(), {})
-    assert check.kind == "fix" and check.text.endswith("files cannot be deleted in it (PermissionError)")
+    assert check.kind == "fix" and check.text.endswith(f"files in {state_root} cannot be deleted (PermissionError)")
     assert "delete" in check.fix
     assert len(os.listdir(state_root)) == 2                          # the probe file stayed
+    files = set(os.listdir(state_root))
+    assert doctor.state_check(State(), {}) == check
+    assert set(os.listdir(state_root)) == files                      # the same probe establishes the failure again
     monkeypatch.setattr(os, "remove", real_remove)
     assert doctor.state_check(State(), {}).kind == "ok"
     assert os.listdir(state_root) == [".orch-doctor-notes"]          # gone now, and nothing else

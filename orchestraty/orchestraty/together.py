@@ -152,11 +152,14 @@ def unpack(tree, cwd, common_dir, scratch, dest):
 
 # ------------------------------------------------------------------------------- one check
 def command_env(scratch):
-    """The environment the user's command runs in: no git variable, and git looks for no
-    repository above the check's folder. The state folder can be inside one (a home folder kept
-    in git), and a command such as git stash or pre-commit must not act on that."""
+    """Strip inherited Git variables and stop discovery above the check's scratch folder."""
     env = usercommand.environment()
-    env["GIT_CEILING_DIRECTORIES"] = scratch
+    if os.pathsep in scratch:
+        # Git splits the ceiling at the separator, so stop discovery with a gitfile in the parent.
+        with open(os.path.join(scratch, ".git"), "w", encoding="ascii") as stop:
+            stop.write("gitdir: no-repository\n")
+    else:
+        env["GIT_CEILING_DIRECTORIES"] = scratch
     return env
 
 
@@ -188,11 +191,12 @@ def run_check(state, job, done=None):
         if conflicts:
             out.update(result="conflict", conflicts=conflicts)
             return out
+        env = command_env(scratch)
         for name, which in ((a, snaps[a][1]), (b, snaps[b][1]), ("together", tree)):
             dest = os.path.join(scratch, "run-" + ("together" if name == "together" else hashlib.sha1(
                 name.encode("utf-8")).hexdigest()[:8]))
             unpack(which, job["worktrees"][a], job["common_dir"], scratch, dest)
-            ran = usercommand.run(job["command"], dest, job["timeout"], env=command_env(scratch))
+            ran = usercommand.run(job["command"], dest, job["timeout"], env=env)
             ran.pop("command", None)
             if name == "together":
                 out["together"] = ran

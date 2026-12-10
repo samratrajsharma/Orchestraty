@@ -35,13 +35,32 @@ def _fnv1a64(text):
     return "%016x" % h
 
 
+def long_path(path):
+    """On Windows, a path written with 8.3 short names (it holds a "~") in its long form, as Windows
+    sees one file under both: the part of it that exists is expanded, the rest kept. Else the path."""
+    if os.name != "nt" or "~" not in path:
+        return path
+    import ctypes
+    buf = ctypes.create_unicode_buffer(32768)
+    head, tail = path, ""
+    while head:
+        n = ctypes.windll.kernel32.GetLongPathNameW(head, buf, 32768)
+        if 0 < n < 32768:
+            return os.path.join(buf.value, tail) if tail else buf.value
+        parent, name = os.path.split(head)
+        if parent == head or not name:
+            break
+        head, tail = parent, (os.path.join(name, tail) if tail else name)
+    return path
+
+
 def file_key(path):
     """A short file name for an absolute path: the end of the path, escaped ("_" as "__",
     anything outside letters, digits, "-" and "." as "_<hex>_"), then a 64-bit hash of the
     whole path. The path is normalised and its separators unified, and where the file system
     ignores case (Windows, macOS) so does the key. Short, because a slot's full path must stay
     under Windows' 260-character limit."""
-    p = os.path.normpath(path).replace("\\", "/")
+    p = os.path.normpath(long_path(path)).replace("\\", "/")
     if sys.platform in ("win32", "darwin"):
         p = p.lower()
     tail = "".join(c if c in _SAFE else ("__" if c == "_" else "_%x_" % ord(c)) for c in p[-TAIL:])
@@ -110,11 +129,10 @@ def write(path, data):
     return True
 
 
-def withdraw(path):
-    """Take a waiting slot back. True when withdrawn; False when the hook took it first. On
-    Windows a file another process holds open cannot be renamed: the hook taking it, which
-    deletes it a moment later, or a scanner reading a new file; so a held file is tried again,
-    WITHDRAW_TRIES times in all, and only a file gone counts as taken."""
+def withdraw(path, pending=None):
+    """Take a waiting slot back. True when withdrawn, False when it was already taken or held.
+    Retry a rename of a file another process holds open on Windows. With a pending list, leave
+    the renamed file available while the record commits and append both paths to the list."""
     gone = "%s.%d.withdrawn" % (path, os.getpid())
     for attempt in range(WITHDRAW_TRIES):
         try:
@@ -126,7 +144,10 @@ def withdraw(path):
             if attempt == WITHDRAW_TRIES - 1:
                 return False
             time.sleep(0.02 * (attempt + 1))
-    os.remove(gone)
+    if pending is None:
+        os.remove(gone)
+    else:
+        pending.append((path, gone))
     return True
 
 

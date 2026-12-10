@@ -30,8 +30,8 @@ Orchestraty: another Claude Code session (worktree refunds, branch feat-refunds)
 of charge in shop/payments.py: parameter currency can no longer be passed by position. The change is
 in that worktree, so your copy does not show it yet; both meet when merged. shop/checkout.py uses it:
 checkout (line 11). Check these uses before you change this file: passing the arguments by name works
-with both forms; otherwise agree with that session if the old form must stay. Static calls only;
-dynamic calls are not analysed.
+with both forms; otherwise agree with that session if the old form must stay. Static calls inside
+functions only; calls at module level and dynamic calls are not analysed.
 ```
 
 Every note is filled in from a template with names, files and lines; no model writes it, and nothing another session wrote ever reaches it. A session hears about each finding once. The same file changed in two sessions is a weak overlap: no one is told, and it shows only in `orch status`.

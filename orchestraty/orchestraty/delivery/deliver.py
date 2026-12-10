@@ -69,9 +69,11 @@ teammate's branch uses (an O3 or O4 that is not latent, its receiver a team sess
 plain git (a worktree an agent has left), ``push/<worktree key>.txt`` holds one line the git
 pre-push hook prints.
 """
+import json
 import os
 import shutil
 import time
+from contextlib import contextmanager
 
 from orchestraty import adapters, claims, sessionkinds
 from orchestraty.delivery import notes as templates
@@ -122,6 +124,35 @@ class Deliverer:
         self.record = record
         self.log = log
         self.now_ns = now_ns
+        self._withdrawals = None
+        self._forgotten_folders = None
+
+    @contextmanager
+    def keep_slots_on_failure(self):
+        """Keep withdrawn slots and their folders recoverable until the record commits."""
+        outer, outer_folders = self._withdrawals, self._forgotten_folders
+        withdrawn, folders = [], set()
+        self._withdrawals, self._forgotten_folders = withdrawn, folders
+        try:
+            yield
+        except BaseException:
+            for path, parked in reversed(withdrawn):
+                os.rename(parked, path)
+            raise
+        else:
+            if outer is not None:
+                outer.extend(withdrawn)
+                outer_folders.update(folders)
+            else:
+                for _, parked in withdrawn:
+                    try:
+                        os.remove(parked)
+                    except OSError:
+                        self.log.warning("Could not remove a withdrawn note slot at %s", parked)
+                for folder in folders:
+                    shutil.rmtree(folder, ignore_errors=True)
+        finally:
+            self._withdrawals, self._forgotten_folders = outer, outer_folders
 
     def _named(self, sessions, sid):
         """A session as a note names it: a teammate's branch with who works on it (from its
@@ -262,6 +293,37 @@ class Deliverer:
                 made += 1
         return made
 
+    def write_claim_prompts(self, repo_id, active, sessions):
+        """Keep the permission prompts readable after the one-time notes have been taken."""
+        prompts = {}
+        for claim in active:
+            if not claim["hard"]:
+                continue
+            scope = "area" if claim["kind"] == "area" else "edit"
+            for sid, kind, _, text in self.plan_claim(claim, sessions):
+                if kind == "edit" and adapters.asks(sessions[sid]["agent"]):
+                    path = os.path.join(sessions[sid]["worktree"], *claims.path_of(claim).split("/"))
+                    key = scope + "/" + slots.file_key(path)
+                    prompts.setdefault(sid, []).append(f'{key}\t{claim["expires"]}\t{json.dumps(text)}\n')
+        for sid, session in sessions.items():
+            if session["repo_id"] != repo_id or session["state"] != "live" or not adapters.asks(session["agent"]):
+                continue
+            path = os.path.join(slots.folder(self.state, sid), "hard-claims")
+            try:
+                with open(path, "rb") as fh:
+                    previous = fh.read()
+            except FileNotFoundError:
+                previous = None
+            if sid not in prompts and previous is None:
+                continue
+            data = "".join(prompts.get(sid, ())).encode("ascii")
+            if data != previous:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                tmp = path + ".tmp"
+                with open(tmp, "wb") as fh:
+                    fh.write(data)
+                os.replace(tmp, path)
+
     def add_claim(self, claim, sessions, changed=None):
         """Make the notes a claim that holds calls for (not again for one already made, nor for a
         session that took one of them)."""
@@ -382,17 +444,21 @@ class Deliverer:
         for note in taken:
             for other in self.record.notes(finding_key=note["finding_key"], session_id=note["session_id"],
                                            states=("pending", "written")):
-                if other["state"] == "written" and slots.withdraw(_abs(self.state, other["slot"])):
+                if other["state"] == "written" and slots.withdraw(_abs(self.state, other["slot"]), self._withdrawals):
                     self.record.unwrite_slot(other["slot"])
-                self.record.set_note_state(other["id"], "delivered", ts)
+                self.record.set_note_state(other["id"], "delivered")
 
     def forget_session(self, session_id):
         """A session ended: take back its waiting notes and remove its folder."""
         for note in self.record.notes(session_id=session_id, states=("pending", "written")):
             if note["state"] == "written":
-                slots.withdraw(_abs(self.state, note["slot"]))
+                slots.withdraw(_abs(self.state, note["slot"]), self._withdrawals)
             self.record.set_note_state(note["id"], "withdrawn", self.now_ns())
-        shutil.rmtree(slots.folder(self.state, session_id), ignore_errors=True)
+        folder = slots.folder(self.state, session_id)
+        if self._forgotten_folders is None:
+            shutil.rmtree(folder, ignore_errors=True)
+        else:
+            self._forgotten_folders.add(folder)
 
     def fill(self, steer=False):
         """Write every free slot that has notes waiting, in the form its session's agent

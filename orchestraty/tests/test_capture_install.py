@@ -434,3 +434,12 @@ def test_orch_init_and_doctor_with_a_state_folder_named_in_japanese(settings, tm
     assert "日本" in out.decode("utf-8") and sorted(read(settings)["hooks"]) == sorted(ins.EVENTS)
     code, out, err = run_piped(monkeypatch, ["doctor", "--no-index"])
     assert code in (0, 1) and b"Traceback" not in err and "日本" in out.decode("utf-8")
+
+
+@pytest.mark.parametrize("hooks", [["x"], "x", {"Stop": "x"}, {"Stop": {"hooks": []}}])
+def test_hooks_that_are_not_an_object_of_lists_are_refused_before_anything_is_written(tmp_path, hooks):
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"hooks": hooks}), encoding="utf-8")
+    with pytest.raises(ins.Refused, match="fix it first"):
+        ins.load_settings(str(settings))
+    assert json.loads(settings.read_text(encoding="utf-8")) == {"hooks": hooks}

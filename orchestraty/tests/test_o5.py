@@ -136,6 +136,15 @@ def test_a_route_under_a_computed_prefix_makes_no_o5(state, two):
     assert findings(c, "O2")                                               # both changed old_user all the same
 
 
+def test_a_route_changed_to_a_computed_path_makes_no_o5(state, two):
+    c, wa, wb = two
+    edit(state, c, "A", wa, "app/items.py", "@router.get('/{iid}')", "@router.get(make_path('/{iid}'))")
+    edit(state, c, "B", wb, "app/items.py", "@router.get('/{iid}')", "@router.get('/{iid}/details')")
+    [change] = c.livemap.routes("A").changes
+    assert change.route["confidence"] == "exact" and change.to["confidence"] == "heuristic"
+    assert not findings(c, "O5")
+
+
 def test_a_file_that_does_not_parse_keeps_its_routes(state, two):
     c, wa, wb = two
     edit(state, c, "A", wa, "app/users.py", "@router.get('/{uid}')", "@router.post('/{uid}')")
