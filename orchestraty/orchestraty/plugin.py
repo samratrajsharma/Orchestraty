@@ -51,20 +51,22 @@ _RUN = '[ -x "$p" ] && [ -f "$s/hooks/hook.py" ] && exec "$p" -S -I "$s/hooks/ho
 
 
 # plugin.txt as an editor may leave it: a last line with no newline is read, and a CR (a file saved
-# with Windows line ends) is not taken as part of the path or the word.
-_CR = "\r"
+# with Windows line ends) is not taken as part of the path or the word. An interpreter's path ends in
+# a letter or a digit (python.exe, python3.12), so one other character at its end is dropped: a CR
+# written into the command itself would be lost where the shell ignores CRs (Git Bash's igncr).
+_TAIL = "[!0-9A-Za-z]"
 
 
 def command(event):
     """The plugin's shell command for one event."""
     return (STATE_SH + '{ IFS= read -r p || [ -n "$p" ]; } 2>/dev/null <"$s/hooks/plugin.txt" && '
-            f'p=${{p%"{_CR}"}} && ' + _RUN % event)
+            f'p=${{p%{_TAIL}}} && ' + _RUN % event)
 
 
 def wake_command():
     """The asynchronous Stop hook's command: the wake waiter, only while the switch says wake."""
     return (STATE_SH + '{ IFS= read -r p; IFS= read -r w || [ -n "$w" ]; } 2>/dev/null <"$s/hooks/plugin.txt" && '
-            f'p=${{p%"{_CR}"}} && [ "${{w%"{_CR}"}}" = wake ] && ' + _RUN % "Wake")
+            f'p=${{p%{_TAIL}}} && [ "${{w%{_TAIL}}}" = wake ] && ' + _RUN % "Wake")
 
 
 def hooks_file(modules):
