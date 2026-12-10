@@ -178,10 +178,13 @@ def test_cloud_fetch_argv_unchanged(state_root, repo, git, tmp_path, monkeypatch
         "git", "-c", "log.showSignature=false", "-c", "core.fsmonitor=false", "-c", "core.longpaths=true",
         "-c", "core.hooksPath=" + os.path.join(shadow.path, "no-hooks"), "-c", "core.askPass=",
         "-c", "credential.interactive=never", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30",
-        "fetch", "--no-tags", "--prune", "--no-recurse-submodules", "--quiet", os.path.normpath(str(origin)),
+        "fetch", "--no-tags", "--prune", "--no-recurse-submodules", "--quiet", remote.SOURCE,
         "+HEAD:refs/orch/origin/HEAD", "+refs/heads/claude/*:refs/orch/origin/claude/*",
         "+refs/heads/codex/*:refs/orch/origin/codex/*", "+refs/heads/copilot/*:refs/orch/origin/copilot/*"]
     assert kwargs["cwd"] == shadow.path and kwargs["stdin"] == subprocess.DEVNULL
+    n = int(kwargs["env"]["GIT_CONFIG_COUNT"]) - 1                     # the URL goes through git's environment
+    assert (kwargs["env"][f"GIT_CONFIG_KEY_{n}"], kwargs["env"][f"GIT_CONFIG_VALUE_{n}"]) == (
+        f"remote.{remote.SOURCE}.url", os.path.normpath(str(origin)))
     env = kwargs["env"]
     assert {k: env[k] for k in ("GIT_TERMINAL_PROMPT", "GIT_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE",
                                 "GCM_INTERACTIVE", "GIT_ALLOW_PROTOCOL", "GIT_OPTIONAL_LOCKS", "GIT_SSH_COMMAND")} == {

@@ -85,7 +85,7 @@ def test_team_sessions_get_no_notes(world):
     assert planned[0][3] == (
         "Orchestraty: charge in a.py, which you changed (new required parameter tax), is used in c.py by teammate asha (branch "
         "feat/refunds): use (line 5). Orchestraty on their machine tells their sessions once your change is pushed; if "
-        "the old form must stay, mention it to your user. Static calls only; dynamic calls are not analysed.")
+        "the old form must stay, mention it to your user. Static calls inside functions only; calls at module level and dynamic calls are not analysed.")
     for rule in ("O2", "O5", "O7"):
         f = Finding(f"{rule}|a.py::charge|B1|{T}", rule, "medium", ("B1", T), symbol="a.py::charge", file="a.py",
                     detail={"how": {}, "changes": {}})
