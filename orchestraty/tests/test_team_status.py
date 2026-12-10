@@ -82,7 +82,8 @@ def test_status_team_block_when_on(state, with_policy, repo, capsys):
     assert (t["sent"]["ok"], t["sent"]["seq"], t["sent"]["sessions"], t["sent"]["error"]) == (True, 42, 3, "")
     text = status.render(status.collect(state))
     assert "withheld in the last 24 h: 3 (github-token in a branch name; deny-path in a file path)" in text
-    assert re.search(r"your record: sent \d\d:\d\d \(seq 42, 3 sessions\); next with your next push", text)
+    assert re.search(r"your record: sent \d{4}-\d\d-\d\d \d\d:\d\d \(seq 42, 3 sessions\); next with your next push",
+                     text)
     assert cli.main(["team", "off"]) == 0
     assert "team" not in the_repo(state)
 
