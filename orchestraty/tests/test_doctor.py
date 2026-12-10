@@ -81,6 +81,19 @@ def test_after_orch_init_every_check_passes(state_root, tmp_path, git, monkeypat
     assert cli.main(["doctor", "--no-index"]) == 1
 
 
+def test_doctor_checks_the_hooks_init_put_in_another_codex_home_or_antigravity_folder(state_root, tmp_path):
+    codex_home, ag_folder = tmp_path / "codex-other", tmp_path / "ag-other"
+    assert cli.main(["init", "--agent", "codex", "--codex-home", str(codex_home), "--yes", "--no-git-hooks"]) == 0
+    assert cli.main(["init", "--agent", "antigravity", "--antigravity-config", str(ag_folder), "--yes",
+                     "--no-git-hooks"]) == 0
+    code, out = run_doctor(tmp_path, index=False)
+    assert f"ok    Codex: hooks in {codex_home / 'hooks.json'}" in out
+    assert f"ok    Antigravity: hooks in {ag_folder / 'hooks.json'}" in out
+    assert "no agent has Orchestraty's hooks" not in out
+    (codex_home / "hooks.json").write_text("{}", encoding="utf-8")       # taken out by hand: doctor says so
+    assert f"note  Codex: no Orchestraty hooks in {codex_home / 'hooks.json'}" in run_doctor(tmp_path, index=False)[1]
+
+
 def test_a_coordinator_that_does_not_start(state_root, tmp_path):
     """launch.txt's import path leads to an orchestraty that exits at once (ahead of any installed one)."""
     broken = tmp_path / "broken" / "orchestraty"
