@@ -1386,7 +1386,9 @@ def cmd_restore(args):
         changed, saved = hooks.uninstall(state, path)
     except hooks.Refused as exc:
         return _refuse("restore", exc)
-    if changed:
+    if changed and not os.path.exists(path):
+        print(f"Deleted {path}, which orch init made and which held nothing else. Backup: {saved}")
+    elif changed:
         print(f"Removed Orchestraty's hooks from {path}. Backup: {saved}")
     elif not switched:
         print(f"No Orchestraty hooks in {path}; nothing changed.")
@@ -1447,7 +1449,9 @@ def _restore_agent(args):
         changed, saved = hooks.uninstall_agent(state, adapter, path)
     except hooks.Refused as exc:
         return _refuse("restore", exc)
-    if changed:
+    if changed and not os.path.exists(path):
+        print(f"Deleted {path}, which orch init made and which held nothing else. Backup: {saved}")
+    elif changed:
         print(f"Removed Orchestraty's hooks from {path}; other hooks there are kept. Backup: {saved}")
     else:
         print(f"No Orchestraty hooks in {path}; nothing changed.")

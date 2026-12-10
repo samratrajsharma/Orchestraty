@@ -532,3 +532,53 @@ def test_a_push_line_whose_folder_is_gone_comes_out_too(scene, git, capsys):
     assert cli.main(["uninstall", "--yes"]) == 0
     assert f"git: take the push line out of the hooks of {scene['repo']}" in capsys.readouterr().out
     assert "core.hookspath" not in git(scene["repo"], "config", "--local", "--list").lower()
+
+
+def test_restore_deletes_a_file_orch_init_made_and_keeps_one_that_was_there(repo, git, monkeypatch, capsys):
+    """A settings file orch init made holds nothing but its hooks: orch restore deletes it (in a
+    worktree, nothing is left untracked) where it left {}. One that was there before stays."""
+    monkeypatch.chdir(repo)
+    user = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "settings.json"
+    codex_hooks = Path(os.environ["CODEX_HOME"]) / "hooks.json"
+    project = (repo / ".claude" / "settings.local.json", repo / ".agents" / "hooks.json")
+    for argv in (["init", "--yes", "--no-git-hooks"], ["init", "--yes", "--project", "--no-git-hooks"],
+                 ["init", "--yes", "--agent", "codex", "--no-git-hooks"],
+                 ["init", "--yes", "--agent", "antigravity", "--project", "--no-git-hooks"]):
+        assert cli.main(argv) == 0, argv
+    assert all(p.exists() for p in (user, codex_hooks) + project)
+    capsys.readouterr()
+    for argv in (["restore", "--yes"], ["restore", "--yes", "--project"], ["restore", "--yes", "--agent", "codex"],
+                 ["restore", "--yes", "--agent", "antigravity", "--project"]):
+        assert cli.main(argv) == 0, argv
+    out = capsys.readouterr().out
+    assert out.count("which orch init made and which held nothing else") == 4, out
+    assert not any(p.exists() for p in (user, codex_hooks) + project)
+    assert not (repo / ".claude").exists() and not (repo / ".agents").exists()
+    assert git(repo, "status", "--porcelain", "--untracked-files=all") == ""
+    user.write_text("{}\n", encoding="utf-8")                                # the user's own, before orch init
+    assert cli.main(["init", "--yes", "--no-git-hooks"]) == 0
+    assert cli.main(["restore", "--yes"]) == 0
+    assert user.read_text(encoding="utf-8") == "{}\n"
+
+
+def test_uninstall_deletes_an_empty_file_an_earlier_restore_left(repo, git, monkeypatch, capsys):
+    """An earlier orch restore left {} in files orch init made: orch uninstall deletes them. A {}
+    the user makes after orch restore deleted the file is the user's, and stays."""
+    from orchestraty.capture import install as hooks
+    monkeypatch.chdir(repo)
+    state = State()
+    user = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "settings.json"
+    project = repo / ".claude" / "settings.local.json"
+    assert cli.main(["init", "--yes", "--no-git-hooks"]) == 0
+    assert cli.main(["init", "--yes", "--project", "--no-git-hooks"]) == 0
+    for path in (user, project):                                             # as orch restore did before
+        hooks.backup(state, str(path), "uninstall")
+        path.write_text("{}\n", encoding="utf-8")
+    assert uninstall.run(state, keep_state=True, assume_yes=True, out=lambda line: None) == 0
+    assert not user.exists() and not project.exists() and not (repo / ".claude").exists()
+    assert git(repo, "status", "--porcelain", "--untracked-files=all") == ""
+    assert cli.main(["init", "--yes", "--no-git-hooks"]) == 0
+    assert cli.main(["restore", "--yes"]) == 0 and not user.exists()
+    user.write_text("{}\n", encoding="utf-8")                                # the user's own now
+    assert uninstall.run(state, keep_state=True, assume_yes=True, out=lambda line: None) == 0
+    assert user.read_text(encoding="utf-8") == "{}\n"

@@ -15,7 +15,8 @@ it looks at:
   Orchestraty's entries is what it was before ``orch init`` first changed it, the copy from
   then is put back as it was, byte for byte. When it changed since, the copy is put back only
   if the user says so (never with ``--yes``); else only Orchestraty's entries come out. A file
-  ``orch init`` created that holds nothing else is deleted.
+  ``orch init`` created that holds nothing else is deleted, as is one an earlier ``orch restore``
+  left empty.
 * **.git/info/exclude**: the lines ``orch init --project`` added for a workspace's Claude Code
   settings file or Antigravity hooks file, every one since the first ``orch init``. When nothing
   else in the file changed, the copy from before is put back byte for byte; a file ``orch init``
@@ -212,6 +213,30 @@ def _parse(data):
     return json.loads(data.decode("utf-8-sig") or "{}")
 
 
+def made_by_init(state, path, kind):
+    """Whether orch init made the file at `path`: no copy of it from before an orch init first
+    changed it is in the backups (a file that was there is copied before orch init changes it)."""
+    return original(state, path, kind) is None
+
+
+def emptied_by_restore(state, path, kind):
+    """Whether the {} at `path` is what an earlier orch restore left, which wrote it where it now
+    deletes the file: the newest copy was taken by that restore and held Orchestraty's entries and
+    nothing else. A file deleted since has a newer copy, taken before the deletion ("delete")."""
+    copies = [(folder, reason) for folder, source, reason in backups(state) if _same(source, path)]
+    if not copies or copies[-1][1] != "uninstall":
+        return False
+    try:
+        with open(os.path.join(copies[-1][0], hooks.BACKUP_NAME), "rb") as fh:
+            parsed = _parse(fh.read())
+    except (OSError, ValueError):
+        return False
+    if not isinstance(parsed, dict):
+        return False
+    wanted = cleaned(kind, parsed, state)
+    return not wanted and wanted != tidied(kind, parsed)
+
+
 def agent_step(state, path, kind):
     """The step for one agent config file, or None when it holds nothing of Orchestraty's."""
     if not os.path.exists(path):
@@ -226,6 +251,9 @@ def agent_step(state, path, kind):
         return Step("note", f"{title}: {exc}; take Orchestraty's entries out of it yourself", path, None, None)
     wanted = cleaned(kind, current, state)
     if wanted == tidied(kind, current):
+        if not current and emptied_by_restore(state, path, kind):
+            return Step("delete", f"{title}: delete {path}, which orch init made and an earlier orch restore left "
+                                  "empty", path, None, None)
         return None
     others = ADAPTERS[kind].other_states(current, state.hook_script)
     if others:
@@ -404,7 +432,7 @@ def do(state, step, ask, keep_backups, runner=subprocess.run):
         return f"Took Orchestraty's entries out of {step.path}."
     if step.kind == "delete":
         if keep_backups:
-            hooks.backup(state, step.path, "uninstall")
+            hooks.backup(state, step.path, "delete")
         os.remove(step.path)
         _remove_empty(os.path.dirname(step.path))
         return f"Deleted {step.path}."

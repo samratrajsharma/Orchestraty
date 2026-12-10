@@ -289,16 +289,39 @@ def install_for_plugin(state, path, python, wake=False):
     return changed, saved
 
 
+def _put_without_ours(state, path, wanted, kind):
+    """Write the file without Orchestraty's entries, after a copy goes into the backups; or, when
+    nothing else is left in a file orch init made, delete it (and the .claude or .agents folder
+    that held it, if that is left empty), as orch uninstall does, instead of leaving a file of {}
+    behind, untracked in a worktree. Returns the backup folder."""
+    from orchestraty import uninstall as everything
+    if wanted or not everything.made_by_init(state, path, kind):
+        saved = backup(state, path, "uninstall")
+        _write_atomic(path, _dump(wanted))
+        return saved
+    saved = backup(state, path, "delete")
+    try:
+        os.remove(path)
+    except OSError as exc:
+        raise Refused(f"cannot delete {path} ({type(exc).__name__}): it may be read-only, or open in another "
+                      "program; it was left as it was") from exc
+    if os.path.basename(os.path.dirname(path)) in (".claude", ".agents"):
+        try:
+            os.rmdir(os.path.dirname(path))            # only when empty
+        except OSError:
+            pass
+    return saved
+
+
 def uninstall(state, path):
-    """Remove our entries from the settings file at `path`. Returns (changed, backup folder)."""
+    """Remove our entries from the settings file at `path`, or the file orch init made when that
+    leaves nothing in it. Returns (changed, backup folder)."""
     check_settings_file(path)
     current = load_settings(path)
     wanted = without_orchestraty(current, state.hook_script, state.mod)
     if wanted == current:
         return False, None
-    saved = backup(state, path, "uninstall")
-    _write_atomic(path, _dump(wanted))
-    return True, saved
+    return True, _put_without_ours(state, path, wanted, AGENT)
 
 
 def install_agent(state, adapter, path, python):
@@ -324,15 +347,14 @@ def install_agent(state, adapter, path, python):
 
 def uninstall_agent(state, adapter, path):
     """Take an agent's entries out of its config file (its adapter's ``without_orchestraty``: also
-    those of another state folder). Returns (changed, backup folder or None)."""
+    those of another state folder), or the file orch init made when that leaves nothing in it.
+    Returns (changed, backup folder or None)."""
     check_settings_file(path)
     current = load_settings(path)
     wanted = adapter.without_orchestraty(current, state.hook_script)
     if not os.path.exists(path) or wanted == current:
         return False, None
-    saved = backup(state, path, "uninstall")
-    _write_atomic(path, _dump(wanted))
-    return True, saved
+    return True, _put_without_ours(state, path, wanted, adapter.NAME)
 
 
 def restore_backup(state, path, adapter=claude):

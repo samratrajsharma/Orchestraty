@@ -187,7 +187,7 @@ def test_a_workspace_hooks_file_is_shown_kept_out_of_git_and_never_committed(sta
     assert exclude.read_text(encoding="utf-8").splitlines().count("/.agents/hooks.json") == 1   # added once
 
     assert cli.main(["restore", "--agent", "antigravity", "--project", "--yes"]) == 0
-    assert read(repo / ".agents" / "hooks.json") == {}
+    assert not (repo / ".agents").exists()                             # orch init made it: no {} is left
 
 
 def test_a_workspace_file_git_already_tracks_is_left_to_the_person(state, repo, git, capsys, monkeypatch):

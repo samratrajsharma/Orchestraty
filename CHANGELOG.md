@@ -46,6 +46,7 @@ Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestr
 - Notes keep the letters and digits of any script in the names they give: a file, function or worktree named `größe.py`, `合計` or `नमस्ते` was shown with each such letter made `?`, so the agent could not find it. Control, direction and space characters, symbols and markup are still left out.
 - `orch doctor` run while a hook was starting the coordinator took that coordinator for the one it started itself, stopped it, and could wait some 30 seconds more for its own, which had found the lock taken. It stops only the coordinator it started, and leaves one a hook started meanwhile running.
 - `orch init` with a state folder it cannot use, a file in its place or a folder it cannot write, says so and exits 2 before changing anything, where it ended with a traceback; a new copy of the mod that cannot be made leaves the one it had in place, where that one was deleted first.
+- `orch restore` deletes a settings or hooks file `orch init` made once nothing but Orchestraty's entries was in it (and its `.claude` or `.agents` folder, when left empty), for every agent and with `--project`, where it left a file of `{}`, untracked in a worktree; `orch uninstall` deletes such a `{}` an earlier `orch restore` left.
 
 ## 0.1.5 (23 November 2026)
 
