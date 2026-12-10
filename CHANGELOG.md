@@ -43,6 +43,7 @@ Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestr
 - `orch label --why`, `orch missed` and `orch feedback`'s comment say so when your words are cut to their limit (500, 2000 and 4000 characters), and how long they were; they were cut without a word.
 - `orch init` says that the push line looks at the worktree, whose changed functions still have callers on their old form, not at the commits being pushed; it said "when this push leaves callers ... behind".
 - `orch status --json` and `<state>/status.json` give the moment they describe as `as_of`, and `docs/status-json.md` says that the file's `seconds_since_last_event` counts to when it was written, not to when it is read; it called the file the same object, counted to the moment of the call.
+- Notes keep the letters and digits of any script in the names they give: a file, function or worktree named `größe.py`, `合計` or `नमस्ते` was shown with each such letter made `?`, so the agent could not find it. Control, direction and space characters, symbols and markup are still left out.
 
 ## 0.1.5 (23 November 2026)
 

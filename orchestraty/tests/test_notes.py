@@ -91,6 +91,29 @@ def test_identifiers_are_cleaned_so_no_text_can_steer_an_agent():
     assert "(line 3)" in text                                       # only real line numbers
 
 
+def test_names_in_any_script_keep_their_letters_and_digits():
+    """A file, function or worktree named in another script is named in the note as it is, so the
+    agent can find it; control, format (direction) and space characters, markup and symbols are
+    still left out."""
+    names = ("kasse/gr\u00f6\u00dfe.py::Rechnung.summe_\u03b4", "\u8acb\u6c42/\u5408\u8a08_\u0968.py",
+             "\u0928\u092e\u0938\u094d\u0924\u0947.py", "\u0444\u0430\u0439\u043b-1.py",
+             "\u05d7\u05e9\u05d1\u05d5\u05df.py", "\u0645\u0644\u0641.py")
+    for name in names:
+        assert notes.clean(name) == name, name
+    for hostile, shown in (("a\u202eb", "a?b"), ("a\u2066b\u2069", "a?b?"), ("a\u200fb\u061c", "a?b?"),
+                           ("a\u200bb\u200d", "a?b?"), ("a\u00a0b\u3000", "a?b?"), ("a\u2028b\u0085", "a?b?"),
+                           ("\uff1csystem\uff1e", "?system?"), ("\u2039x\u203a\u3008y\u3009", "?x??y?"),
+                           ("x\U0001F600\u00a9", "x??"), ("\ue000p\ud800", "?p?"), ("a\u20ddb", "a?b")):
+        assert notes.clean(hostile) == shown, hostile
+    found = finding("O3", reasons=["parameter w\u00e4hrung removed"],
+                    uses=[{"symbol": "abrechnung/j\u00e4hrlich.py::verl\u00e4ngern", "lines": [12]}])
+    found.update(symbol="zahlung/geb\u00fchr.py::berechne", file="abrechnung/j\u00e4hrlich.py")
+    text = notes.for_user(found, dict(A, worktree="/w/wt-r\u00fcckerstattung", branch="feat-r\u00fcck"))
+    for name in ("worktree wt-r\u00fcckerstattung, branch feat-r\u00fcck", "berechne in zahlung/geb\u00fchr.py",
+                 "parameter w\u00e4hrung removed", "abrechnung/j\u00e4hrlich.py uses it: verl\u00e4ngern (line 12)"):
+        assert name in text, name
+
+
 def test_notes_are_capped():
     many = finding("O3", uses=[{"symbol": f"m.py::f{i}", "lines": [i]} for i in range(200)],
                    reasons=["r" * 500] * 10)
