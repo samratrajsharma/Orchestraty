@@ -519,11 +519,21 @@ def _say_left(chain):
               + ("; the push line does not run while that pre-push is there" if "pre-push" in left else "") + ".")
 
 
+def _folder_of(path):
+    """The folder orch watch and orch unwatch look in for `path`: a file's own folder."""
+    return os.path.dirname(path) if os.path.isfile(path) else path
+
+
 def _watch_here(state, path, quiet_outside=False):
-    """Watch the repository holding `path`. Returns an exit code."""
+    """Watch the repository holding `path` (a folder, or a file in it). Returns an exit code."""
     from orchestraty import config, gitio
+    from orchestraty.coordinator.record import repo_name
+    if not os.path.exists(path):
+        print(f"orch watch: {path} does not exist", file=sys.stderr)
+        return 2
+    a_file = os.path.isfile(path)
     try:
-        info = gitio.worktree_info(path)
+        info = gitio.worktree_info(_folder_of(path))
     except gitio.GitError as exc:
         if not gitio.missing():
             print(f"Not watched: {exc}", file=sys.stderr)
@@ -537,6 +547,10 @@ def _watch_here(state, path, quiet_outside=False):
     if info is None:
         if quiet_outside:                          # orch init outside a repository: tracking said what is followed
             return 0
+        if a_file:
+            print(f"orch watch: {path} is a file outside any git repository: name the folder to follow",
+                  file=sys.stderr)
+            return 2
         from orchestraty.livemap import snapshots
         ok, why = snapshots.can_follow(path, state.root)
         if not ok:
@@ -549,7 +563,7 @@ def _watch_here(state, path, quiet_outside=False):
               "state folder; nothing is written into it." if added else f"Already watching {name}.")
         return 0
     added = config.watch(state, info["common_dir"], former_folder=info["top"])
-    name = os.path.basename(info["top"])
+    name = repo_name(info["common_dir"])                 # the repository's, not the worktree's
     print(f"Watching {name} ({info['common_dir']})." if added else f"Already watching {name}.")
     return 0
 
@@ -562,8 +576,9 @@ def cmd_unwatch(args):
     from orchestraty import config, gitio
     state = State()
     path = os.path.abspath(args.path or os.getcwd())
+    folder = _folder_of(path)
     try:
-        info = gitio.worktree_info(path)
+        info = gitio.worktree_info(folder)
     except (gitio.GitError, gitio.UntrustedRepositoryError) as exc:
         return _refuse("unwatch", exc)
     common_dir = info["common_dir"] if info else path
@@ -574,7 +589,7 @@ def cmd_unwatch(args):
     if info:
         from orchestraty.capture import githooks
         try:
-            if githooks.uninstall(path):
+            if githooks.uninstall(folder):
                 print("Took the push line out of this repository's git hooks.")
         except gitio.GitError as exc:
             print(f"Could not take the push line out of the git hooks: {exc}", file=sys.stderr)
@@ -1540,11 +1555,11 @@ def build_parser():
 
     watch = commands.add_parser("watch", help="compare the sessions of this repository",
                                 description="Watch a repository: its sessions are recorded and compared.")
-    watch.add_argument("path", nargs="?", help="a folder inside the repository (default: here)")
+    watch.add_argument("path", nargs="?", help="a folder or file inside the repository (default: here)")
     watch.set_defaults(handler=cmd_watch)
     unwatch = commands.add_parser("unwatch", help="stop watching this repository",
                                   description="Stop watching a repository.")
-    unwatch.add_argument("path", nargs="?", help="a folder inside the repository (default: here)")
+    unwatch.add_argument("path", nargs="?", help="a folder or file inside the repository (default: here)")
     unwatch.set_defaults(handler=cmd_unwatch)
 
     status = commands.add_parser("status", help="the sessions on each watched repository",
