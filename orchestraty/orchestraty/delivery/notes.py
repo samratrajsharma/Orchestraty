@@ -416,7 +416,7 @@ def planned_overlap(finding, me, other):
     theirs = "claimed" if how.get(other["id"]) == "claimed" else "declared"
     if team:
         ends = (d.get("until") or {}).get(other["id"])
-        until = f", until {time.strftime('%H:%M', time.localtime(ends / 1e9))}" if isinstance(ends, int) else ""
+        until = f", until {time.strftime('%Y-%m-%d %H:%M', time.localtime(ends / 1e9))}" if isinstance(ends, int) else ""
         return _cap(f"{_who(other)} has {theirs} {what} on their machine{until}, which you have {mine} too (rule O7). "
                     "Across machines a claim only informs: agree with your user before either of you goes on; nothing "
                     "is held back.")
@@ -429,8 +429,8 @@ def team_claimed(claim, teammate, before_edit=True, shared_at=None):
     or with its next step when it has changed that already (before_edit=False). Across machines
     a claim only informs, whatever its kind: no number, nothing to release, never an ask.
     `shared_at`: when their record that holds it was sealed (seconds)."""
-    until = time.strftime("%H:%M", time.localtime(claim["until"] / 1e9))
-    shared = (f" (shared through git at {time.strftime('%H:%M', time.localtime(shared_at))})"
+    until = time.strftime("%Y-%m-%d %H:%M", time.localtime(claim["until"] / 1e9))      # it can last into tomorrow
+    shared = (f" (shared through git at {time.strftime('%Y-%m-%d %H:%M', time.localtime(shared_at))})"
               if isinstance(shared_at, (int, float)) and shared_at else "")
     head = f"{describe(teammate)} has claimed {reserved(claim, team=True)} until {until}, on their machine{shared}."
     if before_edit:
