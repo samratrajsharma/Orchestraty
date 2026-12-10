@@ -12,7 +12,7 @@ These are the rules Orchestraty is built by: what it does, what it will not beco
 
 **Facts first, no model on the hot path.** Nothing in Orchestraty calls a language model. Every note is filled in from a template with facts from git and the code graph, and cites the file, function, line and other session it is about. The same changes always give the same note.
 
-**Precision over recall.** A wrong note costs more than a missed one. A use counts only when the call resolves to the changed function, never by its name alone, and only when the change can break it, judged by how each call passes its arguments. A note about a changed or removed function says what its analysis does not cover ("Static calls only; dynamic calls are not analysed"). Where the evidence is weaker, as for TypeScript, where calls are not resolved, a finding is never strong, and its note says it is heuristic.
+**Precision over recall.** A wrong note costs more than a missed one. A use counts only when the call resolves to the changed function, never by its name alone, and only when the change can break it, judged by how each call passes its arguments. A note about a changed or removed function says what its analysis does not cover ("Static calls inside functions only; calls at module level and dynamic calls are not analysed"). Where the evidence is weaker, as for TypeScript, where calls are not resolved, a finding is never strong, and its note says it is heuristic.
 
 **Thin surfaces, thick core.** All the detecting happens in one place: one background process per user, the only writer of the local record. `orch status`, the Claude Code mod, the editor extension and the MCP tools all show what it found; none of them detects anything itself.
 

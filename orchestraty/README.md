@@ -144,7 +144,7 @@ When the rules flag a medium or strong overlap between two live sessions in work
 
 - **snapshots** each session's working copy, its tracked files and the untracked files git does not ignore, as a commit whose parent is the session's base commit, written into a scratch object store in the state folder. git runs with `GIT_OBJECT_DIRECTORY` set to the scratch store, `GIT_ALTERNATE_OBJECT_DIRECTORIES` to the repository's objects and `GIT_INDEX_FILE` to a temporary index, so your index, refs and objects stay as they were: a test checks them byte for byte;
 - **merges** the two snapshots with `git merge-tree --write-tree` (git 2.38 or later); a text conflict is reported as one, and nothing runs;
-- **runs** your command, with its time limit (`--timeout`, 120 seconds by default) and no `GIT_` variable, on the merged tree and on each snapshot alone, each checked out into a folder of its own outside every repository (git there finds no repository, even when the state folder is inside one: `GIT_CEILING_DIRECTORIES` stops it at the check's folder; git splits that variable at `;` on Windows and `:` elsewhere, so this does not hold for a state folder whose path has one), so "fails together" is told apart from "already fails alone";
+- **runs** your command, with its time limit (`--timeout`, 120 seconds by default) and no inherited `GIT_` variables, on the merged tree and on each snapshot alone, each checked out into a folder of its own outside every repository (git there finds no enclosing repository, even when the state folder is inside one or its path contains `;` on Windows or `:` elsewhere), so "fails together" is told apart from "already fails alone";
 - **records** the exit codes and the last lines of output, in `<state>/together/results.json`, which `orch status` shows.
 
 When each passes alone and they fail together, both sessions get one note with their next step: "each passes alone, your working copy and that of another Claude Code session (...); together `<command>` fails with TypeError at tests/test_a.py::test_x". The note names only the error and the test or file:line from the line of output that says the most; that line is the merged code's own output, which may hold another session's words, so `orch status` shows it to you and no note or MCP tool quotes it. The scratch store and the folders are removed when a check ends; what an interrupted check left is removed by the coordinator's housekeeping.
@@ -166,6 +166,8 @@ A file with a syntax error its base commit does not have, as one caught mid-edit
 Tested with the fixtures in `tests/` and TypeScript 5.9.3, which `tests/fixtures/ts/package-lock.json` pins and CI installs with `npm ci`, on Windows and Linux; not yet tested on a real project. Not read: the exports of JavaScript files (they are read for their imports only), a `tsconfig.json` other than the one at the worktree's top (a monorepo's packages get the fallback), and an `extends` that names a package, for aliases (the compiler still reads it).
 
 ## The stable JSON interface
+
+`orch status` shows times in the system's local time zone, and `orch ui` uses the browser's local time zone. JSON timestamps use UTC.
 
 For other tools, `orch status --json` ([docs/status-json.md](docs/status-json.md)) and `orch events --json` ([docs/events-json.md](docs/events-json.md)) each carry a `schema` number. Within one schema number, fields are only added: none is removed, renamed or changes its type or meaning.
 
@@ -276,7 +278,8 @@ denies `.env`, `.env.*`, `*.env`, `.envrc`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, 
 identifies writers. Access to the records follows the repository's Git permissions. A
 public repository needs `visibility: public` and `public_sync: true`. For supported HTTPS
 or SSH remotes, the anonymous-read check can keep sync off when the policy says private
-and the remote is readable without credentials. Records are unsigned. Someone with push
+and the remote is readable without credentials. It asks over HTTPS with no credentials and
+none of your git settings, and knows the Azure Repos and GitLab SSH forms. Records are unsigned. Someone with push
 access can try to write a record under another person's name. See [SECURITY.md](../SECURITY.md#between-teammates).
 
 ### What a teammate sees
@@ -337,20 +340,36 @@ coordinator starts. It reads teammates' records at startup and about every two m
 the coordinator runs. `orch team push` sends the record by hand and retries the custom ref.
 
 A device normally writes to `refs/orchestraty/<handle>/<device>`. A plain clone or fetch
-does not bring those custom refs. If the host hides or refuses them, the writer can use the
-`orchestraty/records` branch. This is an ordinary Git branch that contains record files
-only. The next changed record tries the custom ref again. Readers check both places and
-use the newest sequence. The fallback branch is compacted after it grows past 100 commits
-by default. Old records can age out. See the team data under `team.sessions` and `team.fetch`
-in the [status JSON reference](docs/status-json.md).
+does not bring those custom refs. After a custom-ref push, the writer fetches the ref back
+through the remote's fetch URL. If the host refuses the ref, or accepts it but hides it from
+readers, the record goes to the `orchestraty/records` branch. This is an ordinary Git branch
+that contains record files only. The next changed record tries the custom ref again. Readers
+check both places and use the newest sequence. The fallback branch is compacted after it grows
+past 100 commits by default, which needs force pushes on that branch. Old records can age out.
+See the team data under `team.sessions` and `team.fetch` in the [status JSON reference](docs/status-json.md).
 
-The record push uses the credentials available to the background Git process. If those
-credentials need a password prompt or a touch, the push can fail. A credential helper or
-`core.sshCommand` set only in the working repository's config is unavailable to that
-process. Status and doctor show the result of the last push and read. Team sync has been
-tested with local bare repositories.
+If the remote refuses the records branch too, `orch team log` and `orch doctor` say so and how
+to allow pushes to `orchestraty/records`. A failed connection keeps the record where it was:
+it goes again after 30 seconds, then after a minute, two, and so on, at most once an hour.
+
+The record push uses the credentials available to the background Git process, including
+any user name or token in the remote's URL. If those credentials need a password prompt or
+a touch, the push can fail. A credential helper or `core.sshCommand` set only in the working
+repository's config is unavailable to that process. Status, doctor, `orch team log` and
+Orchestraty's own files never show a URL's user name, token or query string. Team sync has
+been tested with local bare repositories and with GitHub.
+
+### Other git hosts
+
+Team sync needs nothing on the host besides the repository's remote. For GitLab.com,
+Bitbucket Cloud, Azure DevOps, Gitea and Forgejo, [docs/git-hosts.md](docs/git-hosts.md)
+lists their URL forms, the branch permissions `orchestraty/records` needs, their `[skip ci]`
+support, and how to check a host with a throwaway repository.
 
 ### Keep record pushes out of CI
+
+Record commits carry `[skip ci]`, which GitLab CI/CD, Bitbucket Pipelines, Azure Pipelines,
+Gitea Actions and Forgejo Actions honour for ordinary push workflows.
 
 For a GitHub Actions workflow that runs on branch pushes, add this rule to its `push` trigger.
 The exclusion applies to ordinary record pushes and to compaction pushes.
@@ -419,7 +438,7 @@ Checked with `claude plugin validate --strict` (Claude Code 2.1.309). Installed 
 
 ## Where state lives
 
-One folder per user and environment, never inside a repository: `%USERPROFILE%\.orchestraty` on Windows, `$XDG_STATE_HOME/orchestraty` (by default `~/.local/state/orchestraty`) elsewhere. `ORCH_HOME` overrides it; after changing it, run `orch init` again (for each agent): it moves the hooks to the new folder. Before you delete the old folder, also run `orch init` in each repository it watched, which moves the push line to the new folder (or `orch unwatch` there; `orch doctor` in such a repository says so); otherwise each `git push` there prints Python's "can't open file" for the old folder's hook script. Windows and each WSL distribution have their own folder.
+One folder per user and environment, never inside a repository: `%USERPROFILE%\.orchestraty` on Windows, `$XDG_STATE_HOME/orchestraty` (by default `~/.local/state/orchestraty`) elsewhere. `ORCH_HOME` overrides it; after changing it, run `orch init` again (for each agent): it moves the hooks to the new folder. When `orch init` finds the previous state folder in the installed hooks, it updates the push lines that still use that folder and carries those watched repositories into the new state. `--no-git-hooks` skips the push-line move. Keep the previous folder until the move finishes. If a repository still points to it, run `orch init` there to move its push line or `orch unwatch` there to remove it. `orch doctor` in that repository can check the path. Windows and each WSL distribution have their own folder.
 
 ## Rules
 

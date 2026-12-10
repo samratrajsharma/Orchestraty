@@ -51,12 +51,17 @@ PRUNE_TIMEOUT = 600              # seconds pruning the shadow's objects may take
 PUSHED = ("new", "fast-forward", "forced", "up to date")        # PushResult kinds where the remote has our tip
 MAX_BACKOFF_SECONDS = 3600
 PROTOCOLS = "file:git:http:https:ssh"
+_NO_HEAD = re.compile(r"couldn't find remote ref HEAD", re.I)
+SOURCE = "orchestraty-source"    # the remote a fetch names: its URL is set in that git's environment only
 # git's words for an object the shadow lacks. Not "Could not read from remote repository": that is
 # git's line for any remote it cannot reach (an ssh failure, a missing path), and remaking the
 # shadow then would throw away everything fetched, while offline.
 _BROKEN = re.compile(r"could not read(?! from remote repository)|bad object|missing (?:blob|tree|commit)|"
                      r"unable to read|not a valid object|invalid object|corrupt", re.I)
-_USERINFO = re.compile(r"(?<=://)[^/@\s]+@")
+_USERINFO = re.compile(r"(?<=://)[^/?#\s]+@")
+_SCP_USERINFO = re.compile(r"(?<![\w@:/\\.%+-])[\w.%+-]+@(?=[A-Za-z0-9][A-Za-z0-9.-]*:)")
+_HTTP_SCHEME = re.compile(r"https?://", re.I)
+_HTTP_TAIL = re.compile(r"(https?://[^?#\s'\"<>]+)[?#][^\s'\"<>]*", re.I)
 _SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 _DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -85,9 +90,9 @@ def parse_push(returncode, stdout, stderr, dst):
             continue
         reason = summary[summary.rfind("(") + 1:-1] if summary.endswith(")") else ""
         if flag in _PUSH_FLAGS:
-            return PushResult(_PUSH_FLAGS[flag], "" if flag != "-" else reason)
+            return PushResult(_PUSH_FLAGS[flag], "" if flag != "-" else safe_url(reason))
         if flag == "!":
-            return PushResult("stale" if reason == "stale info" else "refused", reason or summary.strip("[]"))
+            return PushResult("stale" if reason == "stale info" else "refused", safe_url(reason or summary.strip("[]")))
     if returncode == 0:
         return PushResult("failed", "git said nothing about " + dst)
     return PushResult("failed", _clean_error(stderr) if stderr.strip() else f"git exited with {returncode}")
@@ -164,8 +169,19 @@ def broken_error(text):
 
 
 def safe_url(url):
-    """A URL fit to show: without a user name or token."""
-    return _USERINFO.sub("", url)
+    """Remove URL user information and HTTP query strings and fragments from text."""
+    return _SCP_USERINFO.sub("", _HTTP_TAIL.sub(r"\1", _USERINFO.sub("", url)))
+
+
+def _http_without_credentials(url):
+    """An HTTP or HTTPS URL without user information, query or fragment: what the anonymous-read
+    probe asks. Fetches and pushes use the URL as configured."""
+    scheme = _HTTP_SCHEME.match(url)
+    if scheme is None:
+        return url
+    rest = re.split(r"[?#]", url[scheme.end():], maxsplit=1)[0]
+    authority, slash, path = rest.partition("/")
+    return scheme[0] + authority.rsplit("@", 1)[-1] + slash + path
 
 
 def _clean_error(text):
@@ -208,7 +224,9 @@ def push_url(common_dir, name):
 
 
 def _absolute(url, common_dir, name):
-    """A remote's URL, a relative local path made absolute from the main worktree."""
+    """A remote's URL as git uses it, a relative local path made absolute from the main worktree.
+    Credentials in an http(s) URL stay: git needs them to reach the remote. What is shown or kept
+    goes through safe_url."""
     if url.startswith("-"):
         raise RemoteError(f"the URL of {name} starts with '-'")
     first = url.replace("\\", "/").split("/", 1)[0]
@@ -217,6 +235,21 @@ def _absolute(url, common_dir, name):
         top = os.path.dirname(common_dir) if os.path.basename(common_dir) == ".git" else common_dir
         url = os.path.normpath(os.path.join(top, url))
     return url
+
+
+def with_url(env, url, name=SOURCE):
+    """`env` with remote.<name>.url set to `url` through git's environment config, after the
+    GIT_CONFIG_COUNT entries it may already hold. The URL, and a token in it, then stays off the
+    command line, which other programs on this computer can read."""
+    env = dict(env)
+    try:
+        count = max(0, int(env.get("GIT_CONFIG_COUNT", "0")))
+    except ValueError:
+        count = 0
+    env[f"GIT_CONFIG_KEY_{count}"] = f"remote.{name}.url"
+    env[f"GIT_CONFIG_VALUE_{count}"] = url
+    env["GIT_CONFIG_COUNT"] = str(count + 1)
+    return env
 
 
 def fetch_env(environ=None, ssh_configured=False):
@@ -296,7 +329,6 @@ class Shadow:
                 os.remove(self.broken_path)
             except FileNotFoundError:
                 pass
-
     def _options(self):
         """git's options for a command that talks to a remote: no hooks, no askpass program, no
         credential prompt, and a transfer that stalls is given up."""
@@ -304,28 +336,45 @@ class Shadow:
                 "-c", "core.hooksPath=" + os.path.join(self.path, "no-hooks"), "-c", "core.askPass=",
                 "-c", "credential.interactive=never", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30"]
 
-    def _fetch(self, url, remote, patterns, ssh_configured, timeout):
-        self.ensure()
-        refspecs = [f"+HEAD:{REF_ROOT}/{remote}/HEAD"] + [f"+refs/heads/{p}:{REF_ROOT}/{remote}/{p}" for p in patterns]
-        argv = ["git"] + self._options() + ["fetch", "--no-tags", "--prune", "--no-recurse-submodules", "--quiet",
-                                            url] + refspecs
-        self._run_fetch(argv, None, ssh_configured, timeout, remote)
-
-    def _run_fetch(self, argv, stdin_text, ssh_configured, timeout, remote):
-        """Run a fetch; raises RemoteError with git's reason, or ShadowBroken."""
-        extra = {"stdin": subprocess.DEVNULL} if stdin_text is None else {"input": stdin_text.encode("utf-8")}
+    def _network(self, args, env, timeout, remote, data=None):
+        """A git command that reaches the remote, from the shadow: no prompt, no hooks, a timeout.
+        The remote is SOURCE, its URL set in `env` (with_url), so a token in it is on no command line."""
+        extra = {"stdin": subprocess.DEVNULL} if data is None else {"input": data.encode("utf-8")}
         try:
-            proc = subprocess.run(argv, cwd=self.path, env=fetch_env(ssh_configured=ssh_configured),
-                                  capture_output=True, timeout=timeout, creationflags=_NO_WINDOW, **extra)
+            return subprocess.run(["git"] + self._options() + args, cwd=self.path, env=env, capture_output=True,
+                                  timeout=timeout, creationflags=_NO_WINDOW, **extra)
         except subprocess.TimeoutExpired:
             raise RemoteError(f"no answer from {remote} within {timeout} seconds") from None
         except OSError as exc:
             raise RemoteError(f"git could not start: {type(exc).__name__}") from None
+
+    def _failed(self, proc):
+        """Raise for a fetch git ended with an error: ShadowBroken when an object is missing here."""
+        err = proc.stderr.decode("utf-8", "replace")
+        if broken_error(err) and not self.broken():
+            raise ShadowBroken(_clean_error(err))
+        raise RemoteError(_clean_error(err))
+
+    def _fetch(self, url, remote, patterns, ssh_configured, timeout):
+        self.ensure()
+        branches = [f"+refs/heads/{p}:{REF_ROOT}/{remote}/{p}" for p in patterns]
+        env = with_url(fetch_env(ssh_configured=ssh_configured), url)
+        proc = self._network(["fetch", "--no-tags", "--prune", "--no-recurse-submodules", "--quiet", SOURCE,
+                              f"+HEAD:{REF_ROOT}/{remote}/HEAD"] + branches, env, timeout, remote)
+        if proc.returncode != 0 and _NO_HEAD.search(proc.stderr.decode("utf-8", "replace")):
+            # The remote's HEAD names a branch it does not have (a bare repository made with another
+            # default): its main, else master, else its only branch stands for the default branch.
+            listed = self._network(["ls-remote", "--heads", SOURCE], env, timeout, remote)
+            heads = [line.partition("\trefs/heads/")[2] for line in listed.stdout.decode("utf-8", "replace").splitlines()]
+            heads = [h for h in heads if h]
+            default = next((h for h in ("main", "master") if h in heads), heads[0] if len(heads) == 1 else "")
+            if listed.returncode != 0 or not default:
+                raise RemoteError(f"{remote}'s HEAD names a branch it does not have; set it to its default branch "
+                                  "there (git symbolic-ref HEAD refs/heads/<branch> in that repository)")
+            proc = self._network(["fetch", "--no-tags", "--prune", "--no-recurse-submodules", "--quiet", SOURCE,
+                                  f"+refs/heads/{default}:{REF_ROOT}/{remote}/HEAD"] + branches, env, timeout, remote)
         if proc.returncode != 0:
-            err = proc.stderr.decode("utf-8", "replace")
-            if broken_error(err) and not self.broken():
-                raise ShadowBroken(_clean_error(err))
-            raise RemoteError(_clean_error(err))
+            self._failed(proc)
 
     def fetch_refspecs(self, url, refspecs, timeout=FETCH_TIMEOUT, ssh_configured=False):
         """Fetch `refspecs` from `url` in one connection, with the cloud fetch's options, the
@@ -334,27 +383,24 @@ class Shadow:
         fails the whole fetch. Pruning touches only these refspecs' destinations. Raises
         RemoteError with git's reason, or ShadowBroken."""
         self.ensure()
-        argv = ["git"] + self._options() + ["fetch", "--stdin", "--no-tags", "--prune", "--no-recurse-submodules",
-                                            "--quiet", url]
-        self._run_fetch(argv, "".join(r + "\n" for r in refspecs), ssh_configured, timeout, safe_url(url))
+        env = with_url(fetch_env(ssh_configured=ssh_configured), url)
+        proc = self._network(["fetch", "--stdin", "--no-tags", "--prune", "--no-recurse-submodules", "--quiet",
+                              SOURCE], env, timeout, safe_url(url), data="".join(r + "\n" for r in refspecs))
+        if proc.returncode != 0:
+            self._failed(proc)
 
     def push(self, url, src, dst, expected, timeout=PUSH_TIMEOUT, ssh_configured=False):
         """Push `src` (a commit or a ref of the shadow) to the ref `dst` on `url`, only if the
         remote's `dst` is still `expected` ("" for not there yet): a forced update with a
         lease. It never prompts and runs no hook, follows no tag and pushes no submodule, whatever
         the user's git config says. Returns a PushResult."""
-        argv = ["git"] + self._options() + ["-c", "push.gpgSign=false", "-c", "push.useForceIfIncludes=false",
-                                            "push", "--porcelain", "--no-verify", "--no-follow-tags",
-                                            "--no-recurse-submodules", f"--force-with-lease={dst}:{expected}", url,
-                                            f"{src}:{dst}"]
+        args = ["-c", "push.gpgSign=false", "-c", "push.useForceIfIncludes=false", "push", "--porcelain",
+                "--no-verify", "--no-follow-tags", "--no-recurse-submodules", f"--force-with-lease={dst}:{expected}",
+                SOURCE, f"{src}:{dst}"]
         try:
-            proc = subprocess.run(argv, cwd=self.path, env=fetch_env(ssh_configured=ssh_configured),
-                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
-                                  creationflags=_NO_WINDOW)
-        except subprocess.TimeoutExpired:
-            return PushResult("failed", f"no answer within {timeout} seconds")
-        except OSError as exc:
-            return PushResult("failed", f"git could not start: {type(exc).__name__}")
+            proc = self._network(args, with_url(fetch_env(ssh_configured=ssh_configured), url), timeout, "the remote")
+        except RemoteError as exc:
+            return PushResult("failed", str(exc))
         return parse_push(proc.returncode, proc.stdout.decode("utf-8", "replace"),
                           proc.stderr.decode("utf-8", "replace"), dst)
 
@@ -461,7 +507,7 @@ class Shadow:
         old = self.status()
         failures = 0 if ok else int(old.get("failures") or 0) + 1
         wait = interval_seconds if ok else min(interval_seconds * 2 ** failures, MAX_BACKOFF_SECONDS)
-        data = {"remote": remote, "url": safe_url(url), "at": now, "ok": ok, "error": "" if ok else error,
+        data = {"remote": remote, "url": safe_url(url), "at": now, "ok": ok, "error": "" if ok else safe_url(error),
                 "failures": failures, "next": now + wait, "last_ok": now if ok else old.get("last_ok"),
                 "branches": branches if ok else old.get("branches", 0)}
         self._write_status(data)

@@ -62,7 +62,7 @@ def scene(state, repo):
 
 
 def hhmm(ns):
-    return time.strftime("%H:%M", time.localtime(ns / NS))
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(ns / NS))
 
 
 def iso(ns):

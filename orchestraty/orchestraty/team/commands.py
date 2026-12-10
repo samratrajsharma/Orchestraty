@@ -647,9 +647,12 @@ def log(state, args, confirm):
         print(f"{commit[:12]}  seq {seq}  written {time.strftime('%Y-%m-%d %H:%M', time.gmtime(int(when)))} UTC{mark}")
     kept = teamfile.read(shadow).get("push") or {}
     if kept:
-        state_ = "pushed" if kept.get("ok") else f"failed: {kept.get('error')}"
+        problem = store.branch_push_problem(kept)
+        state_ = problem[0] if problem else ("pushed" if kept.get("ok") else f"failed: {kept.get('error')}")
         print(f"last push from this machine: {state_} at "
               f"{time.strftime('%Y-%m-%d %H:%M', time.gmtime(int(kept.get('at') or 0)))} UTC")
+        if problem:
+            print(f"To fix it, {problem[1]}.")
     if os.path.exists(state.record):
         rec = Record(state.record, readonly=True)
         try:

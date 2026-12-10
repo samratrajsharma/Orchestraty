@@ -296,7 +296,8 @@ def same_route(a, b, routes):
         return
     for key in sorted(set(ra.touched) & set(rb.touched)):
         (ca, route_a), (cb, route_b) = ra.touched[key], rb.touched[key]
-        if route_a["confidence"] != EXACT or route_b["confidence"] != EXACT:
+        changed_routes = (ca.route, ca.to, cb.route, cb.to)
+        if any(route["confidence"] != EXACT for route in changed_routes if route is not None):
             continue
         _, method, pattern = key
         yield Finding(f"O5|{method} {pattern.replace('|', '%7C')}|{a}|{b}", "O5", STRONG, (a, b),

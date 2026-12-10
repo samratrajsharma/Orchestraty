@@ -11,7 +11,7 @@ ASHA = {"id": "team-3fa94c2b1d0e", "agent": "team", "branch": "origin/feat/refun
         "own": False}
 MINE = {"id": "team-0b1d77c2e4aa", "agent": "team", "branch": "origin/feat/x", "worktree": "", "people": [], "own": True}
 B1 = {"id": "B1", "agent": "claude", "branch": "feat/b", "worktree": "/w/wt-b1"}
-COVERAGE = "Static calls only; dynamic calls are not analysed."
+COVERAGE = "Static calls inside functions only; calls at module level and dynamic calls are not analysed."
 
 
 def o3(changer, receiver, evidence="commits", reasons=("parameter currency removed",), rule="O3"):
@@ -65,7 +65,7 @@ def test_for_both_same_route_and_planned_overlap():
     until = 1_795_008_000 * 1_000_000_000
     o7 = {"rule": "O7", "symbol": "", "file": "billing", "sessions": ["B1", ASHA["id"]],
           "detail": {"what": "billing", "how": {"B1": "declared", ASHA["id"]: "claimed"}, "until": {ASHA["id"]: until}}}
-    at = time.strftime("%H:%M", time.localtime(until / 1e9))
+    at = time.strftime("%Y-%m-%d %H:%M", time.localtime(until / 1e9))
     assert notes.planned_overlap(o7, "B1", ASHA) == (
         f"Orchestraty: teammate asha (branch feat/refunds) has claimed billing on their machine, until {at}, which you "
         "have declared too (rule O7). Across machines a claim only informs: agree with your user before either of you "
@@ -74,8 +74,8 @@ def test_for_both_same_route_and_planned_overlap():
 
 def test_team_claimed_before_and_after_an_edit():
     claim = {"kind": "area", "target": "billing", "file": "", "hard": 1, "until": 1_795_008_000 * 1_000_000_000}
-    until = time.strftime("%H:%M", time.localtime(1_795_008_000))
-    shared = time.strftime("%H:%M", time.localtime(1_795_004_400))
+    until = time.strftime("%Y-%m-%d %H:%M", time.localtime(1_795_008_000))
+    shared = time.strftime("%Y-%m-%d %H:%M", time.localtime(1_795_004_400))
     assert notes.team_claimed(claim, ASHA, shared_at=1_795_004_400) == (
         f"Orchestraty: teammate asha (branch feat/refunds) has claimed the folder billing/ until {until}, on their "
         f"machine (shared through git at {shared}). Across machines a claim only informs, whatever its kind: leave it "

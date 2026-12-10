@@ -7,10 +7,9 @@ installed hook commands receive session and edit events on stdin. The coordinato
 run on the wall clock and poll the team remote every minute. The run checks discovery
 within 120 seconds of the push and note delivery through all three installed hooks. It also
 checks recovery after a failed fetch and retirement after a merge that leaves the feature
-branch on the remote. --notes-only skips the outage and merge. --remote runs it against a real
-host instead: a throwaway repository you own, reached with your own git credentials. Its main
-branch is replaced and its other branches and records are deleted first, and the merge is a
-squash merge, as a host's squash button leaves it.
+branch on the remote. --notes-only skips the outage and merge. --remote takes an empty, private
+throwaway repository that you own and can already reach with Git. The script seeds its default
+branch and uses a local squash merge to test that the work is retired.
 """
 import argparse
 import json
@@ -21,6 +20,7 @@ import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from real_day import agent_event
 from smoke import (A_PY, A_PY_KEYWORD_ONLY, B_PY, NO_WINDOW, Session, SmokeError, Steps,
@@ -42,7 +42,8 @@ people:
 
 
 def git(cwd, env, *args):
-    return run(["git", "-c", "init.defaultBranch=main", "-c", "core.autocrlf=false", *args],
+    return run(["git", "-c", "init.defaultBranch=main", "-c", "core.autocrlf=false", "-c", "commit.gpgsign=false",
+                "-c", "core.hooksPath=" + env["ORCH_HOME"] + "/no-git-hooks", *args],
                env, cwd=cwd, timeout=30).stdout.decode("utf-8").strip()
 
 
@@ -64,9 +65,11 @@ class Machine:
                         APPDATA=str(folder / "appdata"), LOCALAPPDATA=str(folder / "localappdata"),
                         XDG_CONFIG_HOME=str(folder / "config"), XDG_STATE_HOME=str(folder / "state"),
                         TEMP=str(folder), TMP=str(folder), TMPDIR=str(folder))
-        if real_host:                             # the system git config holds the user's credential helper
+        if real_host:
             del self.env["GIT_CONFIG_NOSYSTEM"]
             self.env["GIT_ALLOW_PROTOCOL"] = "file:https:ssh"
+            self.env["GIT_CONFIG_GLOBAL"] = os.environ.get("GIT_CONFIG_GLOBAL", str(Path.home() / ".gitconfig"))
+            self.env["GCM_INTERACTIVE"] = "never"
         self.state = Path(self.env["ORCH_HOME"])
         self.command = [sys.executable, "-m", "orchestraty"]
 
@@ -77,7 +80,7 @@ class Machine:
         return run(self.command + list(args), self.env, cwd=self.repo, timeout=15, check=check).stdout
 
     def install(self, remote, branch):
-        git(self.folder, self.env, "clone", "-q", remote, self.repo)
+        git(self.folder, self.env, "clone", "-q", "--", remote, self.repo)
         identify(self.repo, self.env, self.person)
         self.git("checkout", "-q", "-b", branch)
         self.orch("init", "--agent", "claude", "--project", "--yes", "--no-git-hooks", "--no-mod")
@@ -121,24 +124,31 @@ class Machine:
 
 def seed_remote(folder, env, url=None):
     seed = folder / "seed"
-    seed.mkdir()
-    git(seed, env, "init", "-q")
+    if url:
+        if git(folder, env, "ls-remote", "--refs", "--", url):
+            raise SmokeError("--remote needs an empty private repository")
+        git(folder, env, "clone", "-q", "--", url, seed)
+        if git(seed, env, "for-each-ref", "--count=1", "--format=%(refname)"):
+            raise SmokeError("--remote needs an empty private repository")
+    else:
+        seed.mkdir()
+        git(seed, env, "init", "-q")
+    default_ref = git(seed, env, "symbolic-ref", "HEAD")
     identify(seed, env, "alice")
     for path, content in (("a.py", A_PY), ("b.py", B_PY), (".orchestraty/policy.yml", POLICY),
                           (".orchestraty/people.yml", PEOPLE)):
         write(seed / path, content)
     git(seed, env, "add", "-A")
     git(seed, env, "commit", "-q", "-m", "charge and its caller")
-    if url:                                       # a real host: clear an earlier run, push the seed as main
-        listed = [line.partition("\t")[2] for line in git(seed, env, "ls-remote", url).splitlines()]
-        stale = [ref for ref in listed if ref.startswith(("refs/heads/", "refs/orchestraty/")) and ref != "refs/heads/main"]
-        if stale:
-            git(seed, env, "push", "-q", url, *(":" + ref for ref in stale))
-        git(seed, env, "push", "-q", "--force", url, "HEAD:refs/heads/main")
-        return url
+    if url:
+        git(seed, env, "push", "-q", "--", url, f"HEAD:{default_ref}")
+        advertised = git(seed, env, "ls-remote", "--symref", "--", url, "HEAD").splitlines()
+        if f"ref: {default_ref}\tHEAD" not in advertised:
+            raise SmokeError(f"the remote did not advertise {default_ref} as its default branch after seeding it")
+        return url, default_ref
     remote = folder / "remote.git"
     git(folder, env, "clone", "-q", "--bare", seed.as_uri(), remote)
-    return remote.as_uri()
+    return remote.as_uri(), default_ref
 
 
 def commit_edit(alice, session, content, message):
@@ -157,6 +167,11 @@ def teammate(repo):
 def shows_tip(repo, tip):
     row = teammate(repo)
     return row if row.get("team", {}).get("tip") == tip else None
+
+
+def sent_after(machine, seq):
+    sent = machine.status().get("team", {}).get("sent") or {}
+    return sent if sent.get("ok") and sent["seq"] > seq else None
 
 
 def merged(repo):
@@ -211,8 +226,9 @@ def next_notes(bob, callers, steps):
 
 def play(folder, steps, notes_only=False, url=None):
     with steps("one remote and two clones with their own team settings and hooks"):
-        alice, bob = Machine(folder / "alice", "alice", bool(url)), Machine(folder / "bob", "bob", bool(url))
-        remote = seed_remote(folder, alice.env, url)
+        real_host = bool(url and not url.startswith("file://"))
+        alice, bob = Machine(folder / "alice", "alice", real_host), Machine(folder / "bob", "bob", real_host)
+        remote, default_ref = seed_remote(folder, alice.env, url)
         a = alice.install(remote, BRANCH)
         b = bob.install(remote, "feat/pay")
         for agent in ("codex", "antigravity"):
@@ -238,6 +254,7 @@ def play(folder, steps, notes_only=False, url=None):
             elapsed = time.monotonic() - started
             if branch["agent"] != "team" or branch["team"]["people"] != ["alice"]:
                 raise SmokeError(f"status did not show alice as a teammate: {branch}")
+            first = alice.wait("the first record to be sent", lambda: sent_after(alice, 0), started)
             steps.say(f"     alice's branch shown after {elapsed:.2f} s; her record went to the "
                       + {"ref": "custom ref", "branch": "orchestraty/records branch"}.get(
                           alice.status()["team"].get("store"), "unknown store"))
@@ -253,7 +270,6 @@ def play(folder, steps, notes_only=False, url=None):
             b.end()
             return
         with steps("bob loses access to the remote"):
-            previous_seq = alice.status()["team"]["sent"]["seq"]
             bob.git("remote", "set-url", "origin", (folder / "offline.git").as_uri())
 
             def failed_fetch():
@@ -266,11 +282,7 @@ def play(folder, steps, notes_only=False, url=None):
                                    "adjust the charge")
             alice.git("push", "-q", "origin", BRANCH)
 
-            def sent_next_record():
-                sent = alice.status()["team"]["sent"] or {}
-                return sent.get("ok") and sent["seq"] > previous_seq
-
-            alice.wait("the next record to be sent", sent_next_record)
+            alice.wait("the next record to be sent", lambda: sent_after(alice, first["seq"]))
             before_reconnecting = bob.status()
             if shows_tip(before_reconnecting, next_tip):
                 raise SmokeError("bob saw the next push while the remote was offline")
@@ -284,13 +296,12 @@ def play(folder, steps, notes_only=False, url=None):
             bob.wait("the next push in orch status", lambda: shows_tip(bob.status(), next_tip),
                      started, RECOVERY_SECONDS)
             steps.say(f"     bob saw alice's next push after reconnecting ({time.monotonic() - started:.2f} s)")
-        with steps("a merge into main retires the team session"):
-            if url:                               # one new commit on main, sharing no history with the branch
-                alice.git("fetch", "-q", "origin", "main")
-                alice.git("checkout", "-q", "-B", "squash", "origin/main")
-                alice.git("merge", "-q", "--squash", BRANCH)
-                alice.git("commit", "-q", "-m", "make currency keyword-only (squashed)")
-            alice.git("push", "-q", "origin", "HEAD:refs/heads/main")
+        with steps(f"a squash into {default_ref.removeprefix('refs/heads/')} retires the team session"):
+            alice.git("fetch", "-q", "origin", default_ref)
+            alice.git("checkout", "-q", "-B", "squash", "FETCH_HEAD")
+            alice.git("merge", "-q", "--squash", BRANCH)
+            alice.git("commit", "-q", "-m", "make currency keyword-only (squashed)")
+            alice.git("push", "-q", "origin", f"HEAD:{default_ref}")
             bob.wait("the merged branch to disappear", lambda: merged(bob.status()))
             there = git(folder, alice.env, "ls-remote", remote, f"refs/heads/{BRANCH}").partition("\t")[0]
             if there != next_tip:
@@ -300,11 +311,25 @@ def play(folder, steps, notes_only=False, url=None):
         b.end()
 
 
+def remote_argument(url):
+    """Keep credentials out of HTTPS URLs passed to the runner and its logs."""
+    if url.lower().startswith(("http://", "https://")):
+        try:
+            parsed = urlsplit(url)
+            if (parsed.scheme == "https" and parsed.hostname and parsed.username is None
+                    and not (parsed.query or parsed.fragment)):
+                return url
+        except ValueError:
+            pass
+        raise argparse.ArgumentTypeError("use an HTTPS clone URL without user information, queries or fragments")
+    return url
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Run two local clones through team sync.")
     parser.add_argument("--keep", action="store_true", help="keep the temporary folder and print its path")
     parser.add_argument("--notes-only", action="store_true", help="skip the outage and merge checks")
-    parser.add_argument("--remote", metavar="URL", help="an empty repository on a real host to run against")
+    parser.add_argument("--remote", metavar="URL", type=remote_argument, help="an empty private repository to run against")
     args = parser.parse_args(argv)
     folder = Path(tempfile.mkdtemp(prefix="orch-two-")).resolve()
     steps = Steps(say=lambda line: print(line, flush=True))

@@ -68,3 +68,22 @@ def test_no_console_and_a_closed_stream_are_left_alone():
     closed = piped()
     closed.close()
     safe_output(((None, "replace"), (closed, "replace")))     # pythonw has no stdout; neither raises
+
+
+def test_a_relative_orch_home_is_refused(monkeypatch, capsys, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ORCH_HOME", "relstate")
+    assert main(["status"]) == 2
+    err = capsys.readouterr().err
+    assert "ORCH_HOME is 'relstate', a relative path" in err and os.path.abspath("relstate") in err
+    assert not (tmp_path / "relstate").exists()
+    monkeypatch.setenv("ORCH_HOME", "~/orch-state-x")               # ~ is expanded, so it is absolute
+    from orchestraty import paths
+    assert paths.relative_override() == ""
+
+
+def test_days_runs_from_one_to_ten_years(capsys):
+    for bad in ("0", "3651", "99999999999", "x"):
+        with pytest.raises(SystemExit):
+            main(["stats", "--days", bad])
+        assert "from 1 to 3650" in capsys.readouterr().err

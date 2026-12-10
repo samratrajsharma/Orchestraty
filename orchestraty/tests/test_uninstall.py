@@ -283,6 +283,64 @@ def test_a_step_that_fails_keeps_the_state_folder(scene, monkeypatch, capsys):
     assert s["state"].is_dir() and s["claude"].read_text(encoding="utf-8") == CLAUDE_BEFORE
 
 
+@pytest.mark.parametrize("agent", ["codex", "all"])
+def test_init_in_a_new_state_moves_push_hooks_outside_the_current_repository(
+        tmp_path, state_root, repo, git, monkeypatch, capsys, agent):
+    from orchestraty.capture import githooks
+
+    old = tmp_path / "old state"
+    original = repo / ".git" / "hooks" / "pre-push"
+    original.write_text(PRE_PUSH, encoding="utf-8")
+    original.chmod(0o755)
+    monkeypatch.setenv("ORCH_HOME", str(old))
+    monkeypatch.chdir(repo)
+    assert cli.main(["init", "--agent", agent, "--yes"]) == 0
+
+    monkeypatch.chdir(tmp_path / "cwd")
+    monkeypatch.setenv("ORCH_HOME", str(state_root))
+    assert cli.main(["init", "--agent", agent, "--yes"]) == 0
+    target = tmp_path / "target.git"
+    git(tmp_path, "init", "-q", "--bare", str(target))
+    Path(State(str(old)).hook_script).unlink()
+    assert githooks.missing_script(str(repo)) is None
+    assert Path(githooks.hook_script(str(repo))).samefile(state_root / "hooks" / "hook.py")
+    assert read(state_root / "config.json")["repos"] == [os.path.normpath(str(repo / ".git"))]
+    assert "Moved the push line" in capsys.readouterr().out
+    git(repo, "-c", "protocol.file.allow=always", "push", str(target), "main")
+
+    assert cli.main(["uninstall", "--yes"]) == 0
+    assert "git: take the push line out" in capsys.readouterr().out
+    assert not githooks.installed(str(repo))
+    assert original.read_text(encoding="utf-8") == PRE_PUSH
+
+
+@pytest.mark.parametrize("leave_hook", ["skip-git-hooks", "different-owner"])
+def test_state_move_leaves_a_push_hook_outside_its_scope(
+        tmp_path, state_root, repo, monkeypatch, capsys, leave_hook):
+    from orchestraty.capture import githooks
+
+    old = tmp_path / "old state"
+    monkeypatch.setenv("ORCH_HOME", str(old))
+    monkeypatch.chdir(repo)
+    assert cli.main(["init", "--agent", "codex", "--yes"]) == 0
+    chain = Path(githooks.chain_folder(str(repo))) / "pre-push"
+    flags = []
+    if leave_hook == "skip-git-hooks":
+        flags = ["--no-git-hooks"]
+    else:
+        other_script = State(str(tmp_path / "different state")).hook_script
+        githooks.install(str(repo), sys.executable, other_script)
+    before = chain.read_bytes()
+
+    monkeypatch.chdir(tmp_path / "cwd")
+    monkeypatch.setenv("ORCH_HOME", str(state_root))
+    capsys.readouterr()
+    assert cli.main(["init", "--agent", "codex", "--yes", *flags]) == 0
+    assert chain.read_bytes() == before
+    assert read(state_root / "config.json")["repos"] == []
+    assert "Moved the push line" not in capsys.readouterr().out
+
+
 def test_the_hooks_of_another_state_folder_come_out_too(tmp_path, state_root, repo, monkeypatch, capsys):
     settings = tmp_path / "claude-config" / "settings.json"
     settings.parent.mkdir()

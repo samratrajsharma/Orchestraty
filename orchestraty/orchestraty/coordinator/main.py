@@ -196,7 +196,7 @@ class Coordinator:
         lines = self.reader.poll()
         if lines or self.reader.changed:
             try:
-                with self.record.transaction():
+                with self.deliverer.keep_slots_on_failure(), self.record.transaction():
                     for agent, _path, raw in lines:
                         self.handle_line(agent, raw)
                     self.record.save_positions(self.reader.take_changes())
@@ -382,9 +382,11 @@ class Coordinator:
                     waiting = ((old["rule"] in ("O3", "O4") and graph_ready.get(old["receiver"]) is False)
                                or (old["rule"] == "O6" and base_ready.get(old["changer"]) is False)
                                or (old["rule"] == "O5" and any(routes_ready.get(s) is False for s in old["sessions"])))
-                    if not waiting:
-                        self.record.resolve_finding(old["key"], now)
-                        self.deliverer.withdraw(old["key"])
+                    # An index rebuild can only preserve a finding between live participants.
+                    if waiting and all(sid in views for sid in old["sessions"]):
+                        continue
+                    self.record.resolve_finding(old["key"], now)
+                    self.deliverer.withdraw(old["key"])
                 for f in found:
                     if self.record.put_finding(repo_id, f, now):
                         self.new_findings.append(f)
@@ -395,11 +397,17 @@ class Coordinator:
                     cause = max((self.sessions[s]["last_seen"] for s in f.sessions if s in self.sessions), default=now)
                     self.deliverer.add(f.as_dict(), self.sessions, cause, wake=self.cfg["wake"])
                 changed = {sid: list(views[sid].files) for sid in ids}
-                for c in self.record.claims(active_at=now, repo_id=repo_id):
+                active = self.record.claims(active_at=now, repo_id=repo_id)
+                for c in active:
                     self.deliverer.add_claim(c, self.sessions, changed)
                 for sid in sorted(team_ids):                    # teammates' claims: they only inform
                     for item in self.record.team_planned(active_at=now, session_id=sid):
                         self.deliverer.add_team_claim(item, self.sessions, changed)
+            try:
+                self.deliverer.write_claim_prompts(repo_id, active, self.sessions)
+            except OSError:
+                self._dirty_repos.add(repo_id)
+                raise
             self._together_jobs(repo_id, found)
             self._push_dirty = True
         return self.new_findings
@@ -566,6 +574,8 @@ class Coordinator:
         looks the same as last time (the same files, of the same size and time) is looked at
         less often, up to every LEVEL0_MAX_SECONDS; one that changed, every level0_seconds."""
         start, done = time.monotonic(), 0
+        busy = {os.path.normcase(s["worktree"]) for s in self.sessions.values()
+                if s["state"] == "live" and s["worktree"] and s["agent"] not in NO_NOTES}
         while self._tree_queue:
             in_turn, key, repo_id, tree, is_main, main_head = self._tree_queue[0]   # in_turn 0: due now
             if in_turn and budget is not None and done >= LEVEL0_MIN_PER_PASS \
@@ -574,16 +584,20 @@ class Coordinator:
             self._tree_queue.pop(0)
             done += 1
             seen = self._trees.get(key)
-            print_ = self._scan_tree(repo_id, tree, is_main, main_head, ())
+            print_ = self._scan_tree(repo_id, tree, is_main, main_head, busy)
             step = self.cfg["level0_seconds"]
             if seen is not None and print_ is not None and print_ == seen["print"]:
                 step = min(LEVEL0_MAX_SECONDS, max(step, seen["every"] * 2))
             self._trees[key] = {"repo": repo_id, "print": print_, "every": step, "next": time.monotonic() + step}
 
+    @staticmethod
+    def _plain_git_id(key):
+        return "git-" + hashlib.sha1(key.encode("utf-8", "surrogateescape")).hexdigest()[:12]
+
     def _scan_tree(self, repo_id, tree, is_main, main_head, busy):
         """Look at one worktree; returns what it looked like (None when git could not say)."""
         path = tree["path"]
-        sid = "git-" + hashlib.sha1(os.path.normcase(path).encode("utf-8", "surrogateescape")).hexdigest()[:12]
+        sid = self._plain_git_id(os.path.normcase(path))
         existing = self.sessions.get(sid)
         if os.path.normcase(path) in busy:
             if existing:
@@ -891,34 +905,53 @@ class Coordinator:
     def handle_line(self, agent, raw):
         """handle() one spool line in a savepoint of its own. A line that cannot be recorded is
         set aside (a bad line, logged) and only what it wrote is undone, so the other lines read
-        with it are kept; a session it made is forgotten too. The record failing itself (disk
-        full, a damaged file), or memory running out, fails the whole step instead, whose lines
-        are then read again."""
+        with it are kept and the session keeps its earlier state. If the record itself fails
+        (disk full, a damaged file) or memory runs out, the whole step is read again."""
         known = set(self.sessions)
+        sid, before = None, None
         try:
-            with self.record.savepoint():
-                self.handle(agent, raw)
+            with self.deliverer.keep_slots_on_failure(), self.record.savepoint():
+                try:
+                    line = json.loads(raw)
+                except ValueError:
+                    self.bad_lines += 1
+                    return
+                if isinstance(line, dict) and isinstance(line.get("session_id"), str):
+                    sid = line["session_id"]
+                    before = self.livemap.views.get(sid)
+                self.handle(agent, line)
         except Exception as exc:
             if _record_failed(exc):
                 raise
             self.bad_lines += 1
             self.log.exception("a spool line of %s was set aside: it could not be recorded", agent)
-            for sid in set(self.sessions) - known:
-                del self.sessions[sid]
-                self.livemap.forget(sid)
+            for new_sid in set(self.sessions) - known:
+                del self.sessions[new_sid]
+                self.livemap.forget(new_sid)
+            if sid in known:
+                saved = self.record.session(sid)
+                if saved is None:
+                    self.sessions.pop(sid, None)
+                    self.livemap.forget(sid)
+                else:
+                    session = self.sessions[sid]
+                    session.update(saved)
+                    if self.livemap.views.get(sid) is not before:
+                        self.livemap.forget(sid)
+                        if before is not None:
+                            self._track(session)
 
-    def handle(self, agent, raw):
-        try:
-            line = json.loads(raw)
-        except ValueError:
-            self.bad_lines += 1
-            return
+    def handle(self, agent, line):
         if not isinstance(line, dict) or not _storable(line):
             self.bad_lines += 1
             return
         ts = line.get("ts")
         if not isinstance(ts, int) or isinstance(ts, bool):
             ts = self.now_ns()
+        elif not -(2**63) <= ts < 2**63:
+            self.bad_lines += 1
+            self.log.warning("A spool line has a timestamp outside the record's range")
+            return
         if agent == feedback.SPOOL_AGENT:
             if line.get("event") == "declare":
                 self.handle_declaration(line, ts)
@@ -950,8 +983,9 @@ class Coordinator:
         if session is None:
             connections.record_event(self.record, agent, ts, issue)
             return
+        moved = False
         if event != "SessionEnd":
-            issue = self._follow(session, line, event, ts)
+            issue, moved = self._follow(session, line, event, ts)
         connections.record_event(self.record, agent, ts, issue)
         row = {c: line.get(c) if isinstance(line.get(c), str) else None
                for c in ("session_id", "tool_name", "tool_use_id", "cwd", "file_path")}
@@ -961,6 +995,9 @@ class Coordinator:
             self._took(session, line, ts)
         self.apply(session, event, line, ts)
         self.record.put_session(session)
+        if moved:
+            # Keep earlier edits in the old view if any of the writes above rejects this line.
+            self.livemap.forget(sid)
         if session["state"] != "live":
             self.livemap.forget(sid)
             self.deliverer.forget_session(sid)
@@ -969,6 +1006,11 @@ class Coordinator:
             self._ended_hooked(session)
             return
         if sid not in self.livemap.sessions:
+            if session["agent"] not in NO_NOTES and session["worktree"]:
+                key = os.path.normcase(session["worktree"])
+                plain = self.sessions.get(self._plain_git_id(key))
+                if plain:
+                    self._end(plain, "a hooked session works here")
             self._track(session)
         self.livemap.note_event(session, event, line)
 
@@ -1062,9 +1104,9 @@ class Coordinator:
         self._status_dirty = True
 
     def _follow(self, session, line, event, ts):
-        """Move to a watched worktree named by an edit, tool directory or changed session directory."""
+        """Follow an edit or directory change into a watched worktree. Return (issue, moved)."""
         if session["agent"] == LEVEL0_AGENT:
-            return None
+            return None, False
         cwd = _absolute(line.get("cwd"))
         worktree = session["worktree"]
         is_folder = snapshots.is_snapshot(session["base_commit"])
@@ -1075,20 +1117,19 @@ class Coordinator:
         for folder in targets:
             if (_inside(folder, worktree) and not _nested(folder, worktree)
                     and not (is_folder and os.path.lexists(os.path.join(worktree, ".git")) and not gitio.missing())):
-                return None
+                return None, False
             why, _, info = self._judge(folder)
             if info is not None:
                 self._move(session, info, cwd, ts)
-                return None
+                return None, True
             if why in ("git_error", "untrusted", "excluded", "not watched"):
                 issue = issue or why
-        return issue
+        return issue, False
 
     def _move(self, session, info, cwd, ts):
-        """Retire the old view and notes before the current event is attributed to its target worktree."""
+        """Record the change of worktree and withdraw the notes for the previous one."""
         self.log.info("session %s moved from %s to %s", session["id"][:8], session["worktree"], info["top"])
         self._ended_hooked(session)
-        self.livemap.forget(session["id"])
         self.deliverer.forget_session(session["id"])
         old_repo = session["repo_id"]
         rid = self.record.repo_id(info["common_dir"])

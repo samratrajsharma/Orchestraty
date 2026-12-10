@@ -386,10 +386,22 @@ def _fnv1a64(text):
     return "%016x" % h
 
 
+def long_path(path):
+    """On Windows, a path written with 8.3 short names (it holds a "~") in its long form, as Windows
+    sees one file under both: os.path.realpath asks the file system (for a file not there yet, its
+    folder; links on the way are followed too). Else the path."""
+    if os.name != "nt" or "~" not in path:
+        return path
+    try:
+        return os.path.realpath(path)
+    except (OSError, ValueError):
+        return path
+
+
 def file_key(path):
     """The slot key of an absolute path: the same as orchestraty.delivery.slots.file_key (a
     test compares them), written again here because the hook imports nothing of ours."""
-    p = os.path.normpath(path).replace("\\", "/")
+    p = os.path.normpath(long_path(path)).replace("\\", "/")
     if sys.platform in ("win32", "darwin"):
         p = p.lower()
     tail = "".join(c if c in _KEY_SAFE else ("__" if c == "_" else "_%x_" % ord(c)) for c in p[-KEY_TAIL:])
@@ -501,6 +513,60 @@ def area_note(folder, areas, path, suffix):
             return note
         above, parent = parent, os.path.dirname(parent)
     return None
+
+
+def claim_prompt(root, session, raw, agent, note):
+    """Add the active claim's question while keeping any one-time note's context."""
+    try:
+        path = os.path.join(root, "notes", session.decode("ascii"), "hard-claims")
+        with open(path, "rb") as fh:
+            prompts = fh.read().splitlines()
+    except OSError:
+        return note
+    paths = edit_files(raw, agent)
+    if not paths:
+        return note
+    now = time.time_ns()
+    active = {}
+    for line in prompts:
+        fields = line.split(b"\t", 2)
+        if len(fields) == 3 and fields[1].isdigit() and int(fields[1]) > now:
+            key, _, reason = fields
+            active.setdefault(key, reason)
+
+    reason = None
+    for path in paths:
+        reason = active.get(("edit/" + file_key(path)).encode("ascii"))
+        above, parent = path, os.path.dirname(path)
+        while not reason and parent and parent != above:
+            reason = active.get(("area/" + file_key(parent)).encode("ascii"))
+            above, parent = parent, os.path.dirname(parent)
+        if reason:
+            break
+    return claim_output(note, reason)
+
+
+def claim_output(note, reason):
+    """Use the pre-encoded JSON string from the claim file, keeping any edit context. A steering
+    denial waiting in the slot stands as it is: the edit stops, and the claim asks at the next try."""
+    raw = plain(note) if note else b""
+    detail = members(raw, members(raw, 0).get(b"hookSpecificOutput"))
+    decision = string_at(note, detail.get(b"permissionDecision"))
+    if decision == b'"deny"' or (not reason and decision != b'"ask"'):
+        return note
+    start = detail.get(b"additionalContext")
+    end = value_end(raw, start) if start is not None and raw[start:start + 1] == b'"' else -1
+    context = note[start:end] if end >= 0 else None
+    output = b'{"hookSpecificOutput":{"hookEventName":"PreToolUse"'
+    if reason:
+        if not context:
+            context = reason
+        elif decision != b'"ask"':
+            context = reason[:-1] + b"\\n\\n" + context[1:]
+        output += b',"permissionDecision":"ask","permissionDecisionReason":' + reason
+    if context:
+        output += b',"additionalContext":' + context
+    return output + b'}}'
 
 
 def take_note(root, raw, event, session, agent=b"claude"):
@@ -939,10 +1005,13 @@ def record(root, agent, event, argv):
         raw = sys.stdin.buffer.read()
         if event == b"Wake":
             return wait_for_wake(root, agent, raw), None
-        note, kind, first = take_note(root, raw, event, session_of(raw, agent), agent)
+        session = session_of(raw, agent)
+        note, kind, first = take_note(root, raw, event, session, agent)
+        if event == b"PreToolUse" and session != b"nosession":
+            note = claim_prompt(root, session, raw, agent, note)
         name, line = event_line(raw, agent, event, time.time_ns(), os.getpid(), first)
         path = os.path.join(folder, name)
-        if note:
+        if kind:
             line = line[:-2] + b',"took":"' + kind + b'"}\n'
         append(path, line)
         start_coordinator(root, time.time())

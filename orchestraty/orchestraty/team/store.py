@@ -9,8 +9,8 @@ commit makes no new commit. A replacement keeps only already shared history. A c
 ``team_compact_commits`` commits, or one whose root is 30 days old, starts again from a root.
 
 **The push** goes to ``refs/orchestraty/<person>/<device>`` on the team remote, as a connection of
-its own that never prompts, with a lease on the value the last team fetch read there: it can
-only replace what this device last saw. There is no push before a team fetch has read the remote.
+its own that never prompts, with a lease on a value this device fetched or pushed. There is no push
+before a team fetch has read the remote. After a push, the writer checks that readers can fetch the ref.
 A remote value this device never wrote means another machine writes as this device (a copied
 state folder): the outbox then stops until ``orch team device --new`` gives one of them its own.
 
@@ -48,7 +48,7 @@ COMPACT_COMMITS = 100
 COMPACT_DAYS = 30
 DAY = 86400
 
-Sent = namedtuple("Sent", "kind detail")      # kind: pushed, unchanged, stale, refused, failed or held
+Sent = namedtuple("Sent", "kind detail accepted", defaults=("",))  # accepted tip when a ref push could not be confirmed
 
 
 class Busy(Exception):
@@ -77,6 +77,17 @@ def locked(shadow, wait=LOCK_WAIT):
 
 def clash_message(device):
     return f"another machine writes as device {device}: run orch team device --new on one of them"
+
+
+def branch_push_problem(pushed):
+    """The message and fix for a refused records-branch push, if one was kept."""
+    if not pushed.get("branch_refused") or pushed.get("ok"):
+        return None
+    message = f"the remote refused the push to {BRANCH_NAME}"
+    if pushed.get("error"):
+        message += f" ({pushed['error']})"
+    fix = f"allow pushes to {BRANCH_NAME} on the team remote, then run orch team push"
+    return message, fix + ". Allow force pushes on that branch if compaction is blocked"
 
 
 def refspecs(remote_name, names=()):
@@ -458,11 +469,11 @@ class Outbox:
         except ValueError:
             return False
 
-    def push(self, url, now=None, ssh_configured=False):
+    def push(self, url, now=None, ssh_configured=False, read_url=None):
         """Push the outbox's tip to the remote with a lease. Returns a Sent: pushed, unchanged
         (the remote had it), stale (the remote's ref was not what the last fetch read: tried once
-        more after reading it again), refused (the remote said no), failed (no answer about the
-        ref) or held (no push now: no team fetch yet, or another machine writes as this device)."""
+        more after reading it again), refused (the remote rejects or hides the ref), failed (no answer
+        about the ref) or held (no team fetch yet, or another machine writes as this device)."""
         kept = teamfile.read(self.shadow)
         if not (kept.get("fetch") or {}).get("last_ok"):
             return Sent("held", "no team fetch has read the remote yet")
@@ -471,16 +482,17 @@ class Outbox:
         tip = self.tip()
         if not tip:
             return Sent("unchanged", "nothing written yet")
-        expected = self.remote_tip()
+        accepted = kept.get("last_ref_pushed")
+        expected = self.remote_tip() or (accepted if grammar.sha(accepted) else "")
         for _ in range(2):
             result = self.shadow.push(url, self.ref, self.dst, expected, ssh_configured=ssh_configured)
             if result.kind in ("new", "fast-forward", "forced", "up to date"):
-                self._pushed(tip)
-                return Sent("pushed" if result.kind != "up to date" else "unchanged", "")
+                kind = "unchanged" if result.kind == "up to date" else "pushed"
+                return self._pushed(tip, kind, read_url or url, ssh_configured)
             if result.kind != "stale":
                 return Sent("refused" if result.kind == "refused" else "failed", result.detail)
             if not self._fetch_own(url, ssh_configured):
-                return Sent("stale", result.detail)
+                return Sent("failed", "the record ref could not be read after a stale lease")
             try:
                 self.parent()
             except Clash as exc:
@@ -492,10 +504,18 @@ class Outbox:
         return Sent("stale", result.detail)
 
     # plumbing
-    def _pushed(self, tip):
-        """The remote has `tip` now: the lease of the next push is on it."""
-        self._out(["update-ref", self.seen, tip])
-        teamfile.update(self.shadow, store="ref", last_pushed=tip, last_ref_pushed=tip)
+    def _pushed(self, tip, kind, url, ssh_configured):
+        """Check the pushed ref from the reader's side and remember the accepted tip."""
+        read = self._fetch_own(url, ssh_configured)
+        seen = self.remote_tip() if read else ""
+        if seen == tip:
+            teamfile.update(self.shadow, store="ref", last_pushed=tip, last_ref_pushed=tip)
+            return Sent(kind, "")
+        if not read:
+            return Sent("failed", "the pushed record ref could not be read", tip)
+        if not seen:
+            return Sent("refused", "the pushed record ref was not advertised", tip)
+        return Sent("stale", "the record ref changed after the push", tip)
 
     def _fetch_own(self, url, ssh_configured):
         try:

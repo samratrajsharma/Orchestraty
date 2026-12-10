@@ -107,7 +107,7 @@ def test_bob_hears_who_uses_what_he_changed_on_alices_branch(team):  # noqa: F81
         "Orchestraty: charge in pkg/billing.py, which you changed (new required parameter tax), is used in "
         "pkg/invoices.py by teammate alice (branch feat/invoices): invoice (line 5). Orchestraty on their machine tells "
         "their sessions once your change is pushed; if the old form must stay, mention it to your user. Static calls "
-        "only; dynamic calls are not analysed.")
+        "inside functions only; calls at module level and dynamic calls are not analysed.")
     push = Path(bob.state.root) / "push" / (slots.file_key(worktree_of(bob, "B1")) + ".txt")
     assert push.read_text(encoding="utf-8") == (
         "orchestraty: 1 caller(s) of charge still use its old form (refund); it is also used on 1 teammate's branch "
