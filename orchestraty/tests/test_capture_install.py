@@ -152,7 +152,8 @@ def test_a_bom_is_accepted(state, settings):
     settings.parent.mkdir(parents=True)
     settings.write_bytes(b"\xef\xbb\xbf" + json.dumps({"model": "x"}).encode())
     ins.install(state, str(settings), sys.executable)
-    assert read(settings)["model"] == "x"
+    assert settings.read_bytes().startswith(b"\xef\xbb\xbf")                 # kept, as the file had it
+    assert json.loads(settings.read_text(encoding="utf-8-sig"))["model"] == "x"
 
 
 def test_a_linked_settings_file_or_folder_is_refused(state, tmp_path):
@@ -308,6 +309,45 @@ def test_orch_init_again_for_another_agent_says_what_it_changed(state, capsys):
     assert "nothing changed" not in out and f"Replaced the hook script in {state.hook_script}" in out
     assert cli.main(["init", "--yes", "--agent", "codex", "--no-git-hooks"]) == 0
     assert "nothing changed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("bom, newline, indent", [(b"\xef\xbb\xbf", b"\r\n", b"    "), (b"", b"\r\n", b"\t"),
+                                                  (b"\xef\xbb\xbf", b"\n", b"   ")])
+def test_init_and_restore_keep_the_files_line_ends_indentation_and_bom(settings, state, bom, newline, indent):
+    """orch init and orch restore write the user's file as it was written: its byte order mark,
+    its line ends and the indentation it uses; restored, it is what it was, byte for byte."""
+    nl, ind = newline.decode(), indent.decode()
+    before = bom + (f'{{{nl}{ind}"model": "x",{nl}{ind}"env": {{{nl}{ind}{ind}"A": "1"{nl}{ind}}}{nl}}}{nl}'
+                    .encode("utf-8"))
+    settings.parent.mkdir(parents=True)
+    settings.write_bytes(before)
+    assert cli.main(["init", "--yes", "--no-git-hooks"]) == 0
+    written = settings.read_bytes()
+    assert written.startswith(bom + b"{" + newline + indent + b'"') and b"hooks" in written
+    body = written[len(bom):]
+    if newline == b"\r\n":
+        assert body.count(b"\n") == body.count(b"\r\n")                       # no bare LF
+    else:
+        assert b"\r" not in body
+    lines = body.decode("utf-8").splitlines()
+    assert all(len(line) - len(line.lstrip(" \t")) == 0 or line.startswith(ind) for line in lines)
+    assert all(line[:len(line) - len(line.lstrip(" \t"))].replace(ind, "") == "" for line in lines), lines[:5]
+    assert cli.main(["restore", "--yes"]) == 0
+    assert settings.read_bytes() == before
+
+
+def test_a_codex_file_keeps_its_line_ends_and_indentation_too(state, capsys):
+    from pathlib import Path as P
+    hooks_json = P(os.environ["CODEX_HOME"]) / "hooks.json"
+    hooks_json.parent.mkdir(parents=True)
+    before = b'{\r\n    "hooks": {\r\n        "Stop": [\r\n            {"hooks": [{"type": "command", "command": "x"}]}\r\n        ]\r\n    }\r\n}\r\n'
+    hooks_json.write_bytes(before)
+    assert cli.main(["init", "--yes", "--agent", "codex", "--no-git-hooks"]) == 0
+    written = hooks_json.read_bytes()
+    assert written.count(b"\n") == written.count(b"\r\n") and written.startswith(b'{\r\n    "hooks": {\r\n        "')
+    assert cli.main(["restore", "--yes", "--agent", "codex"]) == 0
+    assert json.loads(hooks_json.read_bytes()) == json.loads(before)
+    assert hooks_json.read_bytes().count(b"\n") == hooks_json.read_bytes().count(b"\r\n")
 
 
 def test_orch_init_says_which_sessions_the_hooks_run_in(tmp_path, capsys):

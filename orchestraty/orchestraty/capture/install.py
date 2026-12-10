@@ -140,8 +140,27 @@ def _write_atomic(path, data):
         pass
 
 
-def _dump(settings):
-    return (json.dumps(settings, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+_BOM = b"\xef\xbb\xbf"
+
+
+def _dump(settings, like=None):
+    """The settings as a file's bytes, written as `like` (the file's bytes now, None for a new
+    file) is: its byte order mark, its line ends (CRLF or LF), the indentation it uses (a tab,
+    or so many spaces; two where it shows none) and whether it ends with a line end."""
+    like = like or b""
+    bom = like.startswith(_BOM)
+    body = like[len(_BOM):] if bom else like
+    newline = "\r\n" if b"\r\n" in body else "\n"
+    seen = re.search(rb"\n([ \t]+)\S", body)
+    indent = 2 if not seen else ("\t" if seen.group(1).startswith(b"\t") else len(seen.group(1)))
+    text = json.dumps(settings, indent=indent, ensure_ascii=False).replace("\n", newline)
+    end = newline if not body.strip() or body.endswith(b"\n") else ""
+    return (_BOM if bom else b"") + (text + end).encode("utf-8")
+
+
+def _put(path, wanted):
+    """Write the settings at `path` whole, as the file there is written (see _dump)."""
+    _write_atomic(path, _dump(wanted, _read(path)))
 
 
 def backup(state, path, reason):
@@ -300,7 +319,7 @@ def install(state, path, python, wake=False, mod=False):
         return switched, None
     saved = backup(state, path, "install")
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    _write_atomic(path, _dump(wanted))
+    _put(path, wanted)
     return True, saved
 
 
@@ -319,7 +338,7 @@ def install_for_plugin(state, path, python, wake=False):
     changed, saved = False, None
     if wanted != current:
         saved = backup(state, path, "install")
-        _write_atomic(path, _dump(wanted))
+        _put(path, wanted)
         changed = True
     if plugin.read_switch(state) != (python, bool(wake)):
         plugin.write_switch(state, python, wake)
@@ -335,7 +354,7 @@ def _put_without_ours(state, path, wanted, kind):
     from orchestraty import uninstall as everything
     if wanted or not everything.made_by_init(state, path, kind):
         saved = backup(state, path, "uninstall")
-        _write_atomic(path, _dump(wanted))
+        _put(path, wanted)
         return saved
     saved = backup(state, path, "delete")
     try:
@@ -379,7 +398,7 @@ def install_agent(state, adapter, path, python):
         return False, None
     saved = backup(state, path, "install")
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    _write_atomic(path, _dump(wanted))
+    _put(path, wanted)
     return True, saved
 
 
@@ -424,4 +443,4 @@ def _without_others(data, adapter, script):
     others = adapter.other_states(parsed, script) if isinstance(parsed, dict) else []
     if not others:
         return data, []
-    return _dump(adapter.without_others(parsed, script)), others
+    return _dump(adapter.without_others(parsed, script), data), others

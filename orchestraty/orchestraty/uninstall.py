@@ -425,10 +425,10 @@ def do(state, step, ask, keep_backups, runner=subprocess.run):
         if ask(f"Put back {step.path} as it was before orch init? The changes made to it since then are lost."):
             _write(state, step.path, data, keep_backups)
             return f"Put back {step.path} from {folder}."
-        _write(state, step.path, hooks._dump(step.data), keep_backups)
+        _write(state, step.path, hooks._dump(step.data, hooks._read(step.path)), keep_backups)
         return f"Took Orchestraty's entries out of {step.path}; its other changes since orch init stay."
     if step.kind == "write":
-        _write(state, step.path, hooks._dump(step.data), keep_backups)
+        _write(state, step.path, hooks._dump(step.data, hooks._read(step.path)), keep_backups)
         return f"Took Orchestraty's entries out of {step.path}."
     if step.kind == "delete":
         if keep_backups:
