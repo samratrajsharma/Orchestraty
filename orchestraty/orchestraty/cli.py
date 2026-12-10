@@ -494,10 +494,10 @@ def _git_chain_here(state, python, assume_yes):
     if why:
         print(f"No git hooks changed: {why}.")
         return
-    print("The push line: before each push, git prints one line when this push leaves callers of a")
-    print("changed function behind. It sets core.hooksPath in this repository's own git config to a")
-    print("folder inside .git; the hooks you have, and ones added to that folder later, keep running,")
-    print("and their exit codes still decide.")
+    print("The push line: before each push, git prints one line when a function changed in that worktree")
+    print("still has callers on its old form; it looks at the worktree, not at the commits being pushed.")
+    print("It sets core.hooksPath in this repository's own git config to a folder inside .git; the hooks")
+    print("you have, and ones added to that folder later, keep running, and their exit codes still decide.")
     if not confirm("Add it?", assume_yes):
         print("No git hooks changed (orch init --no-git-hooks skips this question).")
         return
