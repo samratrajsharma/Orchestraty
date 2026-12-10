@@ -42,6 +42,7 @@ Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestr
 - `orch resume`'s dry run and its question before starting show the one line a `.cmd` or `.bat` agent gets on Windows as it is, however long the state folder's path, not as `<the packet: N characters>`.
 - `orch label --why`, `orch missed` and `orch feedback`'s comment say so when your words are cut to their limit (500, 2000 and 4000 characters), and how long they were; they were cut without a word.
 - `orch init` says that the push line looks at the worktree, whose changed functions still have callers on their old form, not at the commits being pushed; it said "when this push leaves callers ... behind".
+- `orch status --json` and `<state>/status.json` give the moment they describe as `as_of`, and `docs/status-json.md` says that the file's `seconds_since_last_event` counts to when it was written, not to when it is read; it called the file the same object, counted to the moment of the call.
 
 ## 0.1.5 (23 November 2026)
 

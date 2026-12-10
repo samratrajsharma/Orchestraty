@@ -30,8 +30,9 @@ def record_sessions(state, repo, *events):
 
 
 def test_nothing_watched_and_no_coordinator(state):
-    data = status.collect(state)
-    assert data == {"schema": 1, "coordinator": {"running": False}, "repositories": [], "unwatched": []}
+    data = status.collect(state, now=1796896800)                    # 2026-12-10 10:00 UTC
+    assert data == {"schema": 1, "as_of": "2026-12-10T10:00:00Z", "coordinator": {"running": False},
+                    "repositories": [], "unwatched": []}
     text = status.render(data)
     assert "not running" in text and "No repository is watched" in text
 

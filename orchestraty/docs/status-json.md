@@ -7,7 +7,7 @@ orch status --json          # live sessions, overlaps that are not latent
 orch status --json --all    # also ended sessions and latent overlaps
 ```
 
-The same object is in `<state>/status.json`, which the coordinator keeps current (at most once a second) for the Claude Code mod. The MCP tool `status` gives one repository of it (see [below](#the-mcp-tool-status)).
+The same object is in `<state>/status.json`, which the coordinator writes again whenever something changes (at most once a second) for the Claude Code mod. Its `as_of` is when it was written, and its `seconds_since_last_event` count to then: a reader works out the time since `last_event` for its own moment. The MCP tool `status` gives one repository of it (see [below](#the-mcp-tool-status)).
 
 ## Schema 1
 
@@ -22,6 +22,7 @@ Times are UTC, as `YYYY-MM-DDTHH:MM:SSZ`. Paths of files in a repository are rel
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `schema` | integer | `1` |
+| `as_of` | string (time) | The moment this object describes: the moment of the call for `orch status --json`; in `<state>/status.json`, when the coordinator wrote it. |
 | `coordinator` | object | Whether the coordinator runs. See [coordinator](#coordinator). |
 | `repositories` | array | One object per watched repository, in the order they were watched. See [repository](#repository). |
 | `unwatched` | array | Repositories Orchestraty does not watch that agent sessions work in now, so their sessions are not compared. Only while the coordinator runs; else empty. See [unwatched](#unwatched). |
@@ -67,7 +68,7 @@ A session is an agent session with hooks, or a plain-git one: a worktree with ch
 | `note` | string | Why it is in its state: `""`, `plain git`, `ended`, `ended: <the agent's reason>`, `timed out`, `clean` (a plain-git worktree with nothing changed any more) or `a hooked session works here`; for a cloud branch, `merged into the default branch`, `the branch is gone`, `remote branches off` or `not watched`. |
 | `started` | string (time) | When it was first seen. |
 | `last_event` | string (time) | Its last event; for plain git, the last time its changes were read. |
-| `seconds_since_last_event` | integer | From `last_event` to the moment of the call. |
+| `seconds_since_last_event` | integer | From `last_event` to `as_of`: the moment of the call, or when `status.json` was written. |
 | `changes` | object | What it has changed since `base_commit`. See [changes](#changes). |
 | `declared` | array | What it says it is about to change (the MCP tool `declare`): the declarations that still hold, for live sessions; `[]` otherwise. See [declared](#declared). |
 | `claims` | array | What it has reserved (`orch claim`, the MCP tool `claim`): its claims that still hold, oldest first, for live sessions; `[]` otherwise. See [claims](#claims). |

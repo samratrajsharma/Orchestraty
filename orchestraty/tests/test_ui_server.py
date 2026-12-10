@@ -421,9 +421,11 @@ def test_an_unchanged_answer_gets_a_304(srv, state, tmp_path):
 
 
 def test_a_status_that_only_grew_older_keeps_its_etag():
-    payload = {"schema": 1, "repositories": [{"sessions": [{"id": "A", "last_event": "x", "seconds_since_last_event": 3}]}]}
+    payload = {"schema": 1, "as_of": "2026-12-10T10:00:00Z",
+               "repositories": [{"sessions": [{"id": "A", "last_event": "x", "seconds_since_last_event": 3}]}]}
     older = json.loads(json.dumps(payload))
     older["repositories"][0]["sessions"][0]["seconds_since_last_event"] = 4
+    older["as_of"] = "2026-12-10T10:00:01Z"
     newer = json.loads(json.dumps(payload))
     newer["repositories"][0]["sessions"][0]["last_event"] = "y"
 

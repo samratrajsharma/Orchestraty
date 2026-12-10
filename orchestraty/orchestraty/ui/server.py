@@ -77,7 +77,7 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
 JSON_TYPE = "application/json; charset=utf-8"
 TEXT_TYPE = "text/plain; charset=utf-8"
 MAX_BODY = 4096
-VOLATILE = ("seconds_since_last_event",)          # left out of ETags: the page works them out
+VOLATILE = ("seconds_since_last_event", "as_of")  # left out of ETags: they change with the clock alone
 SWITCHES = ("steer", "wake", "track")
 
 NO_HOST = "Forbidden: this server answers only to 127.0.0.1 and localhost on its own port."
