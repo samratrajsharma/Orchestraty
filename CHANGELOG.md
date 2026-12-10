@@ -39,6 +39,7 @@ Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestr
 - On Windows, input redirected from NUL (`< NUL`) no longer counts as a terminal: `orch init`, `orch claim`, `orch feedback` and the other commands that ask say there is no terminal to ask in, instead of asking and reading the end of the input.
 - `orch handoff --out FILE` refuses a FILE that exists before it runs `--tests`, which can take minutes, not after.
 - `orch stats --summary --out FILE` and `orch feedback --out FILE` refuse a FILE that exists, as `orch handoff --out` does, before showing anything or asking for a comment; they saved over it without a word.
+- `orch resume`'s dry run and its question before starting show the one line a `.cmd` or `.bat` agent gets on Windows as it is, however long the state folder's path, not as `<the packet: N characters>`.
 
 ## 0.1.5 (23 November 2026)
 

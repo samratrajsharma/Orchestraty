@@ -269,3 +269,28 @@ def test_resume_starts_the_agent_in_a_new_worktree_with_the_packet(state, two, g
     got = json.loads(record.read_text(encoding="utf-8"))
     assert got["argv"] == [] and got["stdin"].replace("\r\n", "\n") == Path(handoff.load(state, packet_id)[1]).read_text(
         encoding="utf-8")
+
+
+def test_a_one_line_first_message_is_shown_as_it_is(tmp_path):
+    """A .cmd or .bat agent on Windows gets one line naming the packet's file, which the dry run
+    and the question before starting show whole, however long the state folder's path."""
+    md = str(tmp_path / ("state-" + "x" * 150) / "handoffs" / "abc123.md")
+    pointer = resume._pointer(md)
+    assert len(pointer) > 200 and "\n" not in pointer
+    p = {"cwd": str(tmp_path), "worktree": str(tmp_path / "wt-abc123"), "command": None, "missing": "",
+         "git": ["git", "worktree", "add", "-b", "feat-abc123", str(tmp_path / "wt-abc123"), "f" * 40],
+         "agent": ["C:\\tools\\claude.cmd", pointer]}
+    lines = resume.describe(p, md, 5000)
+    assert f'  C:\\tools\\claude.cmd "{pointer}"' in lines and not any("<the packet" in x for x in lines)
+    p["agent"][-1] = "# Handoff: finish it\n\nYou are taking over work"                 # the packet itself
+    assert f"  C:\\tools\\claude.cmd <the packet: 46 characters of {md}>" in resume.describe(p, md, 46)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a .cmd agent gets one line on Windows only")
+def test_resume_shows_a_cmd_agents_first_message(state, two, tmp_path, capsys, monkeypatch):
+    c, wa, wb = two
+    packet_id = made_packet(state, capsys, monkeypatch, wa)
+    monkeypatch.setattr(resume, "which", lambda name: f"C:\\tools\\{name}.cmd")
+    assert cli.main(["resume", packet_id, "--agent", "claude", "--dry-run"]) == 0
+    md = handoff.load(state, packet_id)[1]
+    assert f'C:\\tools\\claude.cmd "{resume._pointer(md)}"' in capsys.readouterr().out
