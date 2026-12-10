@@ -599,6 +599,10 @@ class Coordinator:
             if not chosen["on"]:
                 self._end_cloud(mine.values(), "remote branches off")
                 continue
+            elsewhere = [s for s in mine.values() if _cloud_name(common_dir, chosen["remote"], s) is None]
+            if elsewhere:                                   # orch remote on --remote <another>: at once, fetched or not
+                self._end_cloud(elsewhere, "another remote is followed now")
+                mine = {sid: s for sid, s in mine.items() if s not in elsewhere}
             shadow = remote.Shadow(self.state, common_dir)
             if key in self.cloud.fetched:                   # a fetch finished: what failed to read may read now
                 self.cloud.fetched.discard(key)
@@ -661,7 +665,9 @@ class Coordinator:
                     self.livemap.move_cloud(sid, b["tip"])
             for sid, s in mine.items():
                 if sid not in seen and sid in self.sessions and s["state"] == "live":
-                    self._end(s, "the branch is gone")
+                    name = _cloud_name(common_dir, chosen["remote"], s)
+                    self._end(s, "no branch pattern matches it now" if name is not None
+                              and not remote.matches(name, chosen["patterns"]) else "the branch is gone")
 
     def _end_cloud(self, sessions, why):
         sessions = [s for s in sessions if s["state"] == "live"]
@@ -1262,6 +1268,16 @@ def _hold_off(state, seconds=HOLD_OFF_SECONDS):
         os.utime(state.spawned, (later, later))
     except OSError:
         pass
+
+
+def _cloud_name(common_dir, remote_name, session):
+    """The branch a cloud session follows on the remote `remote_name`, or None when it is a
+    branch of another remote."""
+    prefix = remote_name + "/"
+    if not session["branch"].startswith(prefix):
+        return None
+    name = session["branch"][len(prefix):]
+    return name if cloud_session_id(common_dir, remote_name, name) == session["id"] else None
 
 
 def _end_hold_off(state):

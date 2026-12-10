@@ -65,7 +65,7 @@ A session is an agent session with hooks, or a plain-git one: a worktree with ch
 | `base_guessed` | boolean | It was first seen after it started, so `base_commit` is the commit at that time. |
 | `state` | string | `live` or `ended`. |
 | `turn` | string | For a live session with hooks: `working` (from a prompt to the end of the turn) or `idle`. Otherwise `""`. |
-| `note` | string | Why it is in its state: `""`, `plain git`, `ended`, `ended: <the agent's reason>`, `timed out`, `clean` (a plain-git worktree with nothing changed any more) or `a hooked session works here`; for a cloud branch, `merged into the default branch`, `the branch is gone`, `remote branches off` or `not watched`. |
+| `note` | string | Why it is in its state: `""`, `plain git`, `ended`, `ended: <the agent's reason>`, `timed out`, `clean` (a plain-git worktree with nothing changed any more) or `a hooked session works here`; for a cloud branch, `merged into the default branch`, `the branch is gone`, `no branch pattern matches it now`, `another remote is followed now`, `remote branches off` or `not watched`. |
 | `started` | string (time) | When it was first seen. |
 | `last_event` | string (time) | Its last event; for plain git, the last time its changes were read. |
 | `seconds_since_last_event` | integer | From `last_event` to `as_of`: the moment of the call, or when `status.json` was written. |
