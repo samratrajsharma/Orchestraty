@@ -26,11 +26,43 @@ def _scope_line(args):
     return "They run in every Claude Code session of this user, in every folder and worktree."
 
 
+def _console(fd):
+    """Whether the terminal `fd` is a console a person types in. On Windows isatty() is true of
+    any character device, the NUL device too: input redirected from NUL (< NUL) ends at once,
+    and only a console has a console mode to read."""
+    if os.name != "nt":
+        return True
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    try:
+        handle = msvcrt.get_osfhandle(fd)
+    except OSError:
+        return False
+    mode = wintypes.DWORD()
+    return bool(ctypes.windll.kernel32.GetConsoleMode(wintypes.HANDLE(handle), ctypes.byref(mode)))
+
+
+def terminal_input():
+    """Whether standard input is a terminal a person can type answers in."""
+    stdin = sys.stdin
+    try:
+        if not (stdin and stdin.isatty()):
+            return False
+    except (ValueError, OSError):                      # closed
+        return False
+    try:
+        fd = stdin.fileno()
+    except (AttributeError, ValueError, OSError):      # no file behind it: its isatty() is all there is
+        return True
+    return _console(fd)
+
+
 def confirm(question, assume_yes):
     """True when the person agrees. Without a terminal to ask in, only --yes agrees."""
     if assume_yes:
         return True
-    if not (sys.stdin and sys.stdin.isatty()):
+    if not terminal_input():
         print("No terminal to ask in: run again with --yes to go ahead.")
         return False
     try:
@@ -674,7 +706,7 @@ def _same_folder(a, b):
 def _pick_session(sessions, top):
     """The session the person picks among several working in one worktree; asked in the terminal."""
     ids = ", ".join(s["id"][:8] for s in sessions)
-    if not (sys.stdin and sys.stdin.isatty()):
+    if not terminal_input():
         raise ValueError(f"{len(sessions)} live sessions work in {top}: pass --session, one of {ids}")
     print(f"{len(sessions)} live sessions work in {top}:")
     for n, s in enumerate(sessions, 1):
@@ -1004,7 +1036,7 @@ def cmd_feedback(args):
     from orchestraty import stats
     comment = args.comment
     if comment is None:
-        if sys.stdin and sys.stdin.isatty():
+        if terminal_input():
             comment = _typed_comment()
         else:
             print("No terminal to type a comment in: --comment \"...\" adds one.", file=sys.stderr)
