@@ -60,6 +60,7 @@ Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestr
 - Building the package no longer prints setuptools' three "Package would be ignored" warnings for the mod's and the dashboard's data folders: the build is told that `package-data` names every data file. The sdist and the wheel hold the same files as before.
 - `orchestraty.helper.Orchestraty()` never raises, as documented: a `cwd` or `state` that is not a folder path (None, a number, a null character) made it raise TypeError or ValueError; such a session now answers None to every call. Its docs say that an agent's name keeps only ASCII letters, digits, `-` and `_`, 32 characters in all.
 - `engine/README.md` says that the engine's MCP server needs the `mcp` package, which no extra installs (it named an `mcp` extra there is not), and that the engine's command-line tools keep their cache in `~/.orchestraty/cache` (or `--data-dir`), not in `.orch_cache`.
+- A spool line cut off half-way (a hook killed while it wrote, a full disk) no longer takes the next event with it: the next hook's line, appended to the cut-off one, is read, and only the cut-off part is dropped.
 
 ## 0.1.5 (23 November 2026)
 
