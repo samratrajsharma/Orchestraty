@@ -332,6 +332,7 @@ def test_the_plan_says_when_the_line_it_shows_is_written_in_short_form(tmp_path,
     written = read(home / "hooks.json")["hooks"]["Stop"][0]["hooks"][0]["command"]
     assert json.dumps(written) in out or "short 8.3 form" in out           # the line shown, or a word that it changes
     assert ("short 8.3 form" in out) == (os.name == "nt")
+    (home / "hooks.json").write_text("{}\n", encoding="utf-8")              # so that the next plan shows the line
     assert cli.main(["init", "--agent", "codex", "--yes", "--no-git-hooks"]) == 0
     out = capsys.readouterr().out
     assert json.dumps(written) in out and "short 8.3 form" not in out       # the script is there: the line is the one

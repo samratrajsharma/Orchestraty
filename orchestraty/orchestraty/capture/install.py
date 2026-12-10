@@ -23,8 +23,9 @@ from orchestraty import plugin
 from orchestraty.adapters import claude
 from orchestraty.adapters.claude import (AGENT, EDIT_MATCHER, EVENTS, MATCHERS, MOD_SOURCE, PLUGIN_DIRS,  # noqa: F401
                                          TIMEOUT_SECONDS, WAKE_TIMEOUT_SECONDS, hook_block, hook_entry,
-                                         install_mod, merged_settings, mod_in, other_states, settings_path,
-                                         wake_entry, with_mod, without_mod, without_orchestraty, without_ours)
+                                         install_mod, merged_settings, mod_current, mod_in, other_states,
+                                         settings_path, wake_entry, with_mod, without_mod, without_orchestraty,
+                                         without_ours)
 
 HOOK_SOURCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hook.py")
 BACKUP_NAME = "settings.json"
@@ -213,11 +214,30 @@ def _mod(state):
                       "can write") from exc
 
 
+def _read(path):
+    try:
+        with open(path, "rb") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def script_state(state):
+    """How the hook script in the state folder stands: "missing", "other" (another version's,
+    or changed) or "same" (this version's)."""
+    there = _read(state.hook_script)
+    if there is None:
+        return "missing"
+    return "same" if there == _read(HOOK_SOURCE) else "other"
+
+
 def install_script(state):
-    """Copy the hook script into the state folder; returns its path."""
+    """Copy the hook script into the state folder, unless this version's is there; returns its path."""
     os.makedirs(state.hooks, exist_ok=True)
     with open(HOOK_SOURCE, "rb") as fh:
-        _write_atomic(state.hook_script, fh.read())
+        data = fh.read()
+    if _read(state.hook_script) != data:
+        _write_atomic(state.hook_script, data)
     return state.hook_script
 
 
@@ -239,10 +259,27 @@ def launch_lines(python=None):
     return [python or sys.executable, os.pathsep.join(unique)]
 
 
+def _launch_bytes(python=None):
+    return ("\n".join(launch_lines(python)) + "\n").encode("utf-8")
+
+
+def launch_current(state, python=None):
+    """Whether launch.txt already says what write_launch would write."""
+    return _read(state.launch) == _launch_bytes(python)
+
+
 def write_launch(state, python=None):
     os.makedirs(state.hooks, exist_ok=True)
-    _write_atomic(state.launch, ("\n".join(launch_lines(python)) + "\n").encode("utf-8"))
+    data = _launch_bytes(python)
+    if _read(state.launch) != data:
+        _write_atomic(state.launch, data)
     return state.launch
+
+
+def planned_settings(state, current, python, wake=False, mod=False):
+    """The Claude Code settings `install` writes, worked out without writing anything."""
+    wanted = merged_settings(current, python, state.hook_script, wake)
+    return with_mod(wanted, state.mod) if mod else without_mod(wanted, state.mod)
 
 
 def install(state, path, python, wake=False, mod=False):
@@ -256,8 +293,9 @@ def install(state, path, python, wake=False, mod=False):
     script = install_script(state)
     write_launch(state)
     switched = plugin.remove_switch(state)
-    wanted = merged_settings(current, python, script, wake)
-    wanted = with_mod(wanted, _mod(state)) if mod else without_mod(wanted, state.mod)
+    if mod:
+        _mod(state)
+    wanted = planned_settings(state, current, python, wake, mod)
     if os.path.exists(path) and wanted == current:
         return switched, None
     saved = backup(state, path, "install")

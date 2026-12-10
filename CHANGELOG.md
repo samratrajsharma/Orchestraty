@@ -49,6 +49,7 @@ Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestr
 - `orch restore` deletes a settings or hooks file `orch init` made once nothing but Orchestraty's entries was in it (and its `.claude` or `.agents` folder, when left empty), for every agent and with `--project`, where it left a file of `{}`, untracked in a worktree; `orch uninstall` deletes such a `{}` an earlier `orch restore` left.
 - `orch coordinator run` while another runs says so, with its process id, instead of exiting 3 without a word; `orch coordinator stop` makes no state folder to say none is running; `--wait` takes 0 to 3600 seconds, not a negative number.
 - `orch watch` and `orch unwatch` given a file act on the repository holding it, where watch said "cannot be followed: it is not a folder" and unwatch that it was not watched; a path that is not there is said to be missing. `orch watch` in a linked worktree names the repository, not the worktree.
+- `orch init` run again lists only what it will change (a hook script or copy of the mod of another version to replace, entries to add, a file to back up) and then says what it changed: it listed hooks to add and a backup to take that it would not, and said "nothing changed" after it had replaced the hook script. With nothing to change, it says so and asks nothing.
 
 ## 0.1.5 (23 November 2026)
 

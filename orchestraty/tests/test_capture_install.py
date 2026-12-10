@@ -235,6 +235,8 @@ def test_orch_init_refuses_a_file_where_the_state_folder_goes(settings, state_ro
 def test_orch_init_keeps_the_mod_it_has_when_a_new_copy_cannot_be_made(settings, state, monkeypatch, capsys):
     assert cli.main(["init", "--yes"]) == 0
     register = os.path.join(state.mod, "hooks", "register.js")
+    with open(register, "ab") as fh:
+        fh.write(b"// an earlier version's copy\n")                   # so this init makes a new one
     before = open(register, "rb").read()
 
     def cannot(src, dst, *args, **kwargs):
@@ -269,6 +271,43 @@ def test_orch_init_yes_installs_and_reports(settings, state, capsys):
     assert "Installed in" in capsys.readouterr().out
     assert cli.main(["init", "--yes"]) == 0
     assert "Already installed" in capsys.readouterr().out
+
+
+def test_orch_init_again_lists_only_what_it_changes_and_says_what_it_changed(settings, state, capsys):
+    assert cli.main(["init", "--yes", "--no-git-hooks"]) == 0
+    capsys.readouterr()
+    with open(state.hook_script, "ab") as fh:
+        fh.write(b"# another version's\n")                     # as after an upgrade
+    assert cli.main(["init", "--yes", "--no-git-hooks"]) == 0
+    out = capsys.readouterr().out
+    plan = out.split("They run in", 1)[0]
+    assert f"replace the hook script at {state.hook_script}, another version's, with this one's" in plan
+    for unmade in ("add hooks for", "load Orchestraty's Claude Code mod", "is copied to"):
+        assert unmade not in plan, (unmade, plan)
+    assert "nothing changed" not in out and f"Replaced the hook script in {state.hook_script}" in out
+    assert open(state.hook_script, "rb").read() == open(ins.HOOK_SOURCE, "rb").read()
+    before = settings.read_bytes()
+    assert cli.main(["init", "--yes", "--no-git-hooks"]) == 0
+    out = capsys.readouterr().out
+    assert "orch init will:" not in out and f"Already installed in {settings}; nothing changed." in out
+    assert settings.read_bytes() == before
+    assert cli.main(["init", "--yes", "--no-git-hooks", "--no-mod"]) == 0          # a real change: the mod goes
+    out = capsys.readouterr().out
+    assert f"take Orchestraty's Claude Code mod out of {settings}" in out and "is copied to" in out
+    assert not ins.mod_in(read(settings), state.mod)
+
+
+def test_orch_init_again_for_another_agent_says_what_it_changed(state, capsys):
+    assert cli.main(["init", "--yes", "--agent", "codex", "--no-git-hooks"]) == 0
+    capsys.readouterr()
+    with open(state.hook_script, "ab") as fh:
+        fh.write(b"# another version's\n")
+    assert cli.main(["init", "--yes", "--agent", "codex", "--no-git-hooks"]) == 0
+    out = capsys.readouterr().out
+    assert "add hooks for" not in out and "is copied to" not in out
+    assert "nothing changed" not in out and f"Replaced the hook script in {state.hook_script}" in out
+    assert cli.main(["init", "--yes", "--agent", "codex", "--no-git-hooks"]) == 0
+    assert "nothing changed" in capsys.readouterr().out
 
 
 def test_orch_init_says_which_sessions_the_hooks_run_in(tmp_path, capsys):

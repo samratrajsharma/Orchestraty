@@ -251,11 +251,43 @@ def mod_in(settings, mod_dir):
     return any(_same(d, mod_dir) for d in _plugin_dirs(env)[1])
 
 
+def _mod_files(folder):
+    """{posix path: full path} of the mod's files in `folder`, as install_mod copies them."""
+    out = {}
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if d != "__pycache__"]
+        for name in files:
+            if not name.endswith(".test.ts"):
+                full = os.path.join(root, name)
+                out[os.path.relpath(full, folder).replace(os.sep, "/")] = full
+    return out
+
+
+def mod_current(state):
+    """Whether the state folder's copy of the mod is this version's, file for file."""
+    if not os.path.isdir(state.mod):
+        return False
+    ours, there = _mod_files(MOD_SOURCE), _mod_files(state.mod)
+    if set(ours) != set(there):
+        return False
+    try:
+        for rel, full in ours.items():
+            with open(full, "rb") as a, open(there[rel], "rb") as b:
+                if a.read() != b.read():
+                    return False
+    except OSError:
+        return False
+    return True
+
+
 def install_mod(state):
-    """Copy the mod into the state folder, replacing an older copy only once the new one is
-    made whole beside it, so a copy that fails leaves the older one in place; returns its folder."""
+    """Copy the mod into the state folder, unless this version's copy is there, replacing an
+    older copy only once the new one is made whole beside it, so a copy that fails leaves the
+    older one in place; returns its folder."""
     from orchestraty import gitio
     target = state.mod
+    if mod_current(state):
+        return target
     fresh, old = target + ".orch-tmp", target + ".orch-old"
     for leftover in (fresh, old):              # of a copy that stopped half-way
         if os.path.isdir(leftover):
