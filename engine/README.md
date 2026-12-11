@@ -32,6 +32,18 @@ python -m pytest -q
 
 Only pytest is needed. The engine ships in the `orchestraty` distribution (its `pyproject.toml` is at the repository's top); from there, `pip install -e ".[treesitter]"` adds the other languages.
 
+## Time the first index
+
+```
+python benchmarks/index_bench.py make /tmp/synth      # about 200,000 files, with git fast-import
+python benchmarks/index_bench.py time /tmp/synth --repeat 3
+python benchmarks/index_bench.py profile /tmp/synth
+```
+
+`make` writes a synthetic repository, one commit and nothing checked out: Python modules that import and call each other's functions across packages and services, TypeScript components that import their siblings, and JSON files. `time` runs the first index of its HEAD (`build_index_at`, nothing cached) over the 20,000 files the engine reads, and times each stage: listing the files, reading their blobs, decoding, parsing Python, parsing TypeScript and building the graph. `profile` shows cProfile's top entries for the same index.
+
+`benchmarks/identity.py` checks that two engines index a repository identically. `dump REPO OUT` writes every field of every parsed file and symbol (call sites with their argument shapes, body, signature and module hashes) and every node and edge of the graph with its evidence, lines and argument shapes, in the order the engine made them; `compare BEFORE AFTER` finds the first record that differs. Both scripts take `--engine DIR`, the folder that holds the `orch_engine` to run, so an engine from before a change is run by the same script as the one after it.
+
 ## Settings
 
 | Variable | Default | Purpose |
