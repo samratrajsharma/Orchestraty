@@ -11,11 +11,12 @@ and calling them, with a class and its methods; 20% are TypeScript components
 (services/svcNNN/web/compNNN.ts) importing their siblings; 20% are JSON
 (services/svcNNN/config/cfgNNN.json), which the engine lists and leaves out.
 
-``time`` indexes HEAD the way the first index does (orch_engine.pipeline.build_index_at): the
+``time`` runs the first index of HEAD (orch_engine.pipeline.build_index_at, nothing cached): the
 commit's files are listed, their blobs read from git's objects, decoded, parsed and bound into
 the code graph. The engine reads at most ``--cap`` files of a commit, the first in path order.
-Each stage is timed; with ``--repeat``, the best of the runs is shown. ``profile`` runs the
-parsing and graph stages under cProfile and shows the top entries.
+Each stage is the time spent in the functions build_index_at calls for it; with ``--repeat``,
+the best of the runs is shown. ``profile`` runs the first index under cProfile and shows the
+top entries.
 
 ``--engine`` names the engine folder (the one that holds orch_engine) to time; the default is
 the one this script is in, so another checkout's engine can be timed by the same script.
@@ -247,40 +248,54 @@ def use_engine(folder):
     return os.path.dirname(orch_engine.__file__)
 
 
+def _capped(cap):
+    """Patch the engine to read at most `cap` files of a commit; returns what undoes it."""
+    from orch_engine import ingest
+    commit_files = ingest.commit_files
+    ingest.commit_files = lambda *a, **k: commit_files(*a, **dict(k, max_files=cap))
+    return lambda: setattr(ingest, "commit_files", commit_files)
+
+
 def stages(repo, cap=20_000):
-    """{stage: seconds} for one first index of HEAD, and the index's numbers."""
-    from orch_engine.graph import build_graph
-    from orch_engine.ingest import blob_text, commit_files, read_blobs, resolve_commit
-    from orch_engine.parsing import parse_file
-    t = {}
-    start = time.perf_counter()
-    sha = resolve_commit(repo, "HEAD")
-    code, docs, _ = commit_files(repo, sha, max_files=cap)
-    listed = code + docs
-    t["list files (git ls-tree)"] = time.perf_counter() - start
-    mark = time.perf_counter()
-    blobs = read_blobs(repo, [blob for _, blob in listed])
-    t["read blobs (git cat-file)"] = time.perf_counter() - mark
-    mark = time.perf_counter()
-    texts = [(rel, blob_text(blobs[blob])) for rel, blob in listed]
-    t["decode"] = time.perf_counter() - mark
-    parsed, py, ts = [], 0.0, 0.0
-    for rel, text in texts:
-        mark = time.perf_counter()
-        parsed.append(parse_file(rel, None, text=text))
-        took = time.perf_counter() - mark
-        if rel.endswith(".py"):
-            py += took
-        else:
-            ts += took
-    t["parse Python"], t["parse TypeScript"] = py, ts
-    mark = time.perf_counter()
-    graph = build_graph(parsed)
-    t["build graph"] = time.perf_counter() - mark
-    t["total"] = time.perf_counter() - start
+    """{stage: seconds} for one first index of HEAD, and the index's numbers. The index is
+    orch_engine.pipeline.build_index_at's, nothing cached; each stage is the time spent in the
+    functions it calls for it."""
+    import tempfile
+    from orch_engine import pipeline
+    from orch_engine.config import Config
+    t = dict.fromkeys(("list files (git ls-tree)", "read blobs (git cat-file)", "decode", "parse Python",
+                       "parse TypeScript", "build graph"), 0.0)
+    real = {name: getattr(pipeline, name) for name in ("ingest_commit", "read_blobs", "blob_text", "parse_file",
+                                                        "build_graph")}
+
+    def timed(name, stage):
+        def run(*a, **k):
+            mark = time.perf_counter()
+            try:
+                return real[name](*a, **k)
+            finally:
+                t[stage if not callable(stage) else stage(*a)] += time.perf_counter() - mark
+        return run
+
+    patches = {"ingest_commit": "list files (git ls-tree)", "read_blobs": "read blobs (git cat-file)",
+               "blob_text": "decode", "build_graph": "build graph",
+               "parse_file": lambda rel, *_: "parse Python" if rel.endswith(".py") else "parse TypeScript"}
+    undo = _capped(cap)
+    try:
+        for name, stage in patches.items():
+            setattr(pipeline, name, timed(name, stage))
+        with tempfile.TemporaryDirectory(prefix="orch-bench-") as data:
+            start = time.perf_counter()
+            idx = pipeline.build_index_at(repo, "HEAD", Config(data_dir=data, use_cache=False), use_cache=False)
+            t["total"] = time.perf_counter() - start
+    finally:
+        for name, fn in real.items():
+            setattr(pipeline, name, fn)
+        undo()
+    parsed = idx.parsed_files
     counts = {"files": len(parsed), "python": sum(1 for p in parsed if p.language == "python"),
               "typescript": sum(1 for p in parsed if p.language == "typescript"),
-              "symbols": sum(len(p.symbols) for p in parsed), "edges": graph.stats()["edges"]}
+              "symbols": sum(len(p.symbols) for p in parsed), "edges": idx.graph.stats()["edges"]}
     return t, counts
 
 
@@ -294,20 +309,22 @@ def time_index(repo, cap=20_000, repeat=1):
 
 
 def profile(repo, cap=20_000, top=25):
-    """cProfile's top entries (by own time and by cumulative time) for parsing and graph building."""
+    """cProfile's top entries (by own time and by cumulative time) for one first index."""
     import cProfile
     import io
     import pstats
-    from orch_engine.graph import build_graph
-    from orch_engine.ingest import blob_text, commit_files, read_blobs, resolve_commit
-    from orch_engine.parsing import parse_file
-    code, docs, _ = commit_files(repo, resolve_commit(repo, "HEAD"), max_files=cap)
-    blobs = read_blobs(repo, [blob for _, blob in code + docs])
-    texts = [(rel, blob_text(blobs[blob])) for rel, blob in code + docs]
-    prof = cProfile.Profile()
-    prof.enable()
-    build_graph([parse_file(rel, None, text=text) for rel, text in texts])
-    prof.disable()
+    import tempfile
+    from orch_engine.config import Config
+    from orch_engine.pipeline import build_index_at
+    undo = _capped(cap)
+    try:
+        with tempfile.TemporaryDirectory(prefix="orch-bench-") as data:
+            prof = cProfile.Profile()
+            prof.enable()
+            build_index_at(repo, "HEAD", Config(data_dir=data, use_cache=False), use_cache=False)
+            prof.disable()
+    finally:
+        undo()
     out = io.StringIO()
     for key in ("tottime", "cumulative"):
         pstats.Stats(prof, stream=out).sort_stats(key).print_stats(top)
