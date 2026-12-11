@@ -1,0 +1,193 @@
+"""The scenarios of the TypeScript sample, played on tests/fixtures/ts_shop.
+
+Each scenario is two sessions in worktrees of their own, both from the shop's one commit:
+session A changes the shop's exported API (`change`), and session B edits a file of the shop
+(`edits`), most often one that uses what A changed, without touching that use. The ids group
+them: P parameters, E exports, D a default export, C a class, Y types, V overloads, R return
+types, X controls where A's change breaks nothing B does, N a new file of B's.
+"""
+from dataclasses import dataclass, field
+from pathlib import Path
+
+FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "ts_shop"
+
+
+def text(rel):
+    return (FIXTURE / rel).read_text(encoding="utf-8")
+
+
+BILLING, RECEIPT, MONEY = text("src/billing.ts"), text("src/receipt.ts"), text("src/money.ts")
+TOUCH = "\nexport const reviewed = true\n"          # B's edit when it changes nothing A's change meets
+
+
+def edit(original, *pairs):
+    """`original` with each (old, new) replaced; each old must occur exactly once."""
+    out = original
+    for old, new in pairs:
+        assert out.count(old) == 1, f"not exactly once: {old!r}"
+        out = out.replace(old, new)
+    return out
+
+
+def billing(*pairs):
+    return {"src/billing.ts": edit(BILLING, *pairs)}
+
+
+def touch(rel):
+    """B's edit of `rel`: a line added at its end, away from what it uses."""
+    return {rel: text(rel) + TOUCH}
+
+
+CHARGE = "export function charge(amount: Cents, currency: string): Cents {\n  return amount + fee(amount)\n}\n"
+REFUND = "export function refund(id: string, amount: Cents): boolean {"
+REFUND_BODY = REFUND + "\n  return id.length > 0 && amount > 0\n}\n"
+TRANSFER = "export function transfer(from: string, to: string, amount: Cents): string {"
+TRANSFER_BODY = TRANSFER + "\n  return `${from}->${to}:${amount}`\n}\n"
+SUBTOTAL = "export function subtotal(prices: Cents[]): number {\n  return prices.reduce((sum, price) => sum + price, 0)\n}"
+POST = "  post(amount: Cents, memo: string): void {"
+BALANCE = "  balance(): Cents {\n    return this.entries.reduce((sum, entry) => sum + entry, 0)\n  }\n"
+OPTIONS = "  currency: string\n  note?: string\n"
+PARSE_TWO = "export function parse(text: string, radix: number): Cents\n"
+PARSE = ("export function parse(text: string): Cents\n" + PARSE_TWO +
+         "export function parse(text: string, radix = 10): Cents {\n  return parseInt(text, radix)\n}\n")
+RECEIPT_SIG = "export default function receipt(id: string, total: number): string {"
+REFUNDS_TS = 'import type { Cents } from "./money"\n\n' + REFUND_BODY
+
+# Session A's changes in the move scenarios: refund leaves billing.ts for refunds.ts.
+MOVED = {"src/billing.ts": edit(BILLING, (REFUND_BODY + "\n", "")), "src/refunds.ts": REFUNDS_TS}
+MOVED_REEXPORTED = {"src/billing.ts": edit(BILLING, (REFUND_BODY + "\n", 'export { refund } from "./refunds"\n\n')),
+                    "src/refunds.ts": REFUNDS_TS}
+REFORMATTED = edit(BILLING, (CHARGE, "/** Charges `amount`, with the fee. */\nexport function charge(\n"
+                                     "  amount: Cents,   // in cents\n  currency: string,\n): Cents {\n"
+                                     "  return amount + fee(amount)\n}\n"),
+                   (TRANSFER, "export function transfer(\n  from: string,\n  to: string,\n  amount: Cents\n): string {"))
+
+
+@dataclass(frozen=True)
+class Scenario:
+    """One play: session A's files and session B's ({path: text}, None deletes)."""
+    id: str
+    what: str
+    change: dict
+    edits: dict = field(default_factory=dict)
+
+
+SCENARIOS = [
+    # parameters
+    Scenario("P1.renamed", "charge's parameters renamed", billing(
+        (CHARGE, "export function charge(cents: Cents, code: string): Cents {\n  return cents + fee(cents)\n}\n")),
+        touch("src/checkout.ts")),
+    Scenario("P2.optional_added", "an optional parameter added to refund",
+             billing((REFUND, "export function refund(id: string, amount: Cents, reason?: string): boolean {")),
+             touch("src/support.ts")),
+    Scenario("P3.required_added", "a required parameter added to refund",
+             billing((REFUND, "export function refund(id: string, amount: Cents, reason: string): boolean {")),
+             touch("src/support.ts")),
+    Scenario("P4.reordered", "transfer's parameters reordered, amount first",
+             billing((TRANSFER, "export function transfer(amount: Cents, from: string, to: string): string {")),
+             touch("src/support.ts")),
+    Scenario("P5.swapped", "transfer's from and to swapped: the same types, in another order",
+             billing((TRANSFER, "export function transfer(to: string, from: string, amount: Cents): string {")),
+             touch("src/support.ts")),
+    Scenario("P6.removed", "charge's currency parameter removed",
+             billing((CHARGE, CHARGE.replace(", currency: string", ""))), touch("src/checkout.ts")),
+    Scenario("P7.type_kind", "charge's currency a number instead of a string",
+             billing((CHARGE, CHARGE.replace("currency: string", "currency: number"))), touch("src/checkout.ts")),
+    Scenario("P8.made_optional", "charge's currency given a default",
+             billing((CHARGE, CHARGE.replace("currency: string", 'currency = "EUR"'))), touch("src/checkout.ts")),
+    # exports
+    Scenario("E1.removed", "transfer removed", billing((TRANSFER_BODY + "\n", "")), touch("src/support.ts")),
+    Scenario("E2.moved", "refund moved to refunds.ts, billing.ts not re-exporting it", MOVED, touch("src/support.ts")),
+    Scenario("E3.moved_reexported", "refund moved to refunds.ts, re-exported from billing.ts", MOVED_REEXPORTED,
+             touch("src/support.ts")),
+    Scenario("E4.alias_kept", "charge renamed collect, both exported: export { collect as charge }", billing(
+        (CHARGE, CHARGE.replace("function charge", "function collect") + "\nexport { collect as charge }\n")),
+        touch("src/checkout.ts")),
+    Scenario("E5.alias_kept_local", "charge renamed collect, not exported, export { collect as charge }", billing(
+        (CHARGE, CHARGE.replace("export function charge", "function collect") + "\nexport { collect as charge }\n")),
+        touch("src/checkout.ts")),
+    Scenario("E6.renamed", "charge renamed collect, nothing kept",
+             billing((CHARGE, CHARGE.replace("function charge", "function collect"))), touch("src/checkout.ts")),
+    Scenario("E7.barrel", "parse removed; audit.ts imports it through index.ts's export *",
+             billing((PARSE + "\n", "")), touch("src/audit.ts")),
+    # a default export
+    Scenario("D1.default_changed", "the default export receipt takes a required currency",
+             {"src/receipt.ts": edit(RECEIPT, (RECEIPT_SIG, RECEIPT_SIG.replace("total: number", "total: number, "
+                                                                                "currency: string")))},
+             touch("src/report.ts")),
+    Scenario("D2.default_removed", "receipt a named export instead of the default one",
+             {"src/receipt.ts": edit(RECEIPT, ("export default function", "export function"))}, touch("src/report.ts")),
+    Scenario("D3.default_optional", "the default export receipt takes an optional currency",
+             {"src/receipt.ts": edit(RECEIPT, (RECEIPT_SIG, RECEIPT_SIG.replace("total: number", "total: number, "
+                                                                                "currency?: string")))},
+             touch("src/report.ts")),
+    # a class
+    Scenario("C1.method_changed", "Ledger.post takes a required date; checkout.ts calls post",
+             billing((POST, "  post(amount: Cents, memo: string, at: Date): void {")), touch("src/checkout.ts")),
+    Scenario("C2.method_not_called", "Ledger.post takes a required date; audit.ts calls balance only",
+             billing((POST, "  post(amount: Cents, memo: string, at: Date): void {")), touch("src/audit.ts")),
+    Scenario("C3.method_removed", "Ledger.balance removed; audit.ts calls it",
+             billing(("\n" + BALANCE, "")), touch("src/audit.ts")),
+    Scenario("C4.method_added", "Ledger.reset added",
+             billing((BALANCE, BALANCE + "\n  reset(): void {\n    this.entries = []\n  }\n")), touch("src/checkout.ts")),
+    Scenario("C5.constructor", "Ledger's constructor takes a required owner; audit.ts constructs one",
+             billing(("  private entries: Cents[] = []\n",
+                      "  private entries: Cents[] = []\n\n  constructor(readonly owner: string) {}\n")),
+             touch("src/audit.ts")),
+    # types
+    Scenario("Y1.alias_equivalent", "subtotal takes number[] instead of Cents[] (Cents is number)",
+             billing((SUBTOTAL, SUBTOTAL.replace("prices: Cents[]", "prices: number[]"))), touch("src/report.ts")),
+    Scenario("Y2.input_required", "ChargeOptions, quote's input, gets a required region; checkout.ts passes a literal",
+             billing((OPTIONS, OPTIONS + "  region: string\n")), touch("src/checkout.ts")),
+    Scenario("Y3.input_optional", "ChargeOptions gets an optional region",
+             billing((OPTIONS, OPTIONS + "  region?: string\n")), touch("src/checkout.ts")),
+    Scenario("Y4.input_unused_removed", "ChargeOptions loses note, which checkout.ts never passes",
+             billing((OPTIONS, "  currency: string\n")), touch("src/checkout.ts")),
+    # overloads
+    Scenario("V1.overload_added", "parse gets an overload for a number", billing(
+        (PARSE, "export function parse(text: string): Cents\n" + PARSE_TWO + "export function parse(text: number): Cents\n"
+                "export function parse(text: string | number, radix = 10): Cents {\n"
+                "  return parseInt(String(text), radix)\n}\n")),
+        touch("src/audit.ts")),
+    Scenario("V2.overload_removed_called", "parse's overload with a radix removed; B adds a call with a radix",
+             billing((PARSE_TWO, "")),
+             {"src/audit.ts": text("src/audit.ts") + "\nexport const hex = (text: string) => parse(text, 16)\n"}),
+    Scenario("V3.overload_removed_not_called", "parse's overload with a radix removed; audit.ts passes one argument",
+             billing((PARSE_TWO, "")), touch("src/audit.ts")),
+    # return types
+    Scenario("R1.return_kind_arithmetic", "subtotal returns a string; report.ts multiplies its result", billing(
+        (SUBTOTAL, "export function subtotal(prices: Cents[]): string {\n"
+                   "  return prices.reduce((sum, price) => sum + price, 0).toFixed(2)\n}")),
+        touch("src/report.ts")),
+    Scenario("R2.return_kind_text", "subtotal returns a string; audit.ts puts its result in a template", billing(
+        (SUBTOTAL, "export function subtotal(prices: Cents[]): string {\n"
+                   "  return prices.reduce((sum, price) => sum + price, 0).toFixed(2)\n}")),
+        touch("src/audit.ts")),
+    Scenario("R3.return_inferred", "rate returns a string, its return type not written; report.ts multiplies it",
+             {"src/money.ts": edit(MONEY, ("  return RATES[currency] ?? 1\n", "  return (RATES[currency] ?? 1).toFixed(2)\n"))},
+             touch("src/report.ts")),
+    # controls: A's change breaks nothing B's file does
+    Scenario("X1.body", "charge's body changed", billing((CHARGE, CHARGE.replace("amount + fee(amount)",
+                                                                                 "Math.max(0, amount + fee(amount))"))),
+             touch("src/checkout.ts")),
+    Scenario("X2.reformatted", "billing.ts reformatted and commented", {"src/billing.ts": REFORMATTED},
+             touch("src/checkout.ts")),
+    Scenario("X3.new_export", "a new export, cancel", billing(
+        (REFUND_BODY, REFUND_BODY + "\nexport function cancel(id: string): boolean {\n  return id.length > 0\n}\n")),
+        touch("src/support.ts")),
+    Scenario("X4.internal", "fee, which billing.ts does not export, takes a required rate", billing(
+        ("function fee(amount: Cents): Cents {\n  return Math.round(amount * 0.03)",
+         "function fee(amount: Cents, rate: number): Cents {\n  return Math.round(amount * rate)"),
+        ("amount + fee(amount)", "amount + fee(amount, 0.03)")),
+        touch("src/checkout.ts")),
+    Scenario("X5.elsewhere", "transfer removed; B edits checkout.ts, which does not use it",
+             billing((TRANSFER_BODY + "\n", "")), touch("src/checkout.ts")),
+    Scenario("X6.same_name", "charge takes a required note; legacy.ts has a charge of its own and names charge in text",
+             billing((CHARGE, CHARGE.replace("currency: string)", "currency: string, note: string)"))),
+             touch("src/legacy.ts")),
+    # a new file of B's
+    Scenario("N1.new_file", "refund takes a required reason; B adds credit.ts, which calls refund",
+             billing((REFUND, "export function refund(id: string, amount: Cents, reason: string): boolean {")),
+             {"src/credit.ts": 'import { refund } from "./billing"\n\nexport function credit(id: string): boolean {\n'
+                               "  return refund(id, 100)\n}\n"}),
+]
