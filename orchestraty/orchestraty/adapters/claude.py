@@ -303,13 +303,15 @@ def install_mod(state):
         if os.path.isdir(fresh):
             gitio.remove_tree(fresh)
         raise
-    if os.path.isdir(target):
-        os.replace(target, old)                # an older copy may carry a read-only attribute (Windows)
     try:
+        if os.path.isdir(target):
+            os.replace(target, old)            # an older copy may carry a read-only attribute (Windows)
         os.replace(fresh, target)
-    except OSError:
-        if os.path.isdir(old):
+    except OSError:                            # a folder in use, say: the older copy stays, the new one goes
+        if os.path.isdir(old) and not os.path.exists(target):
             os.replace(old, target)
+        if os.path.isdir(fresh):
+            gitio.remove_tree(fresh)
         raise
     if os.path.isdir(old):
         gitio.remove_tree(old)

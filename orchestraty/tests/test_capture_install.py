@@ -250,6 +250,27 @@ def test_orch_init_keeps_the_mod_it_has_when_a_new_copy_cannot_be_made(settings,
     assert sorted(os.listdir(state.root)) == sorted(n for n in os.listdir(state.root) if ".orch-" not in n)
 
 
+def test_orch_init_leaves_no_half_made_mod_when_the_copy_it_has_cannot_be_moved(settings, state, monkeypatch,
+                                                                                capsys):
+    assert cli.main(["init", "--yes"]) == 0
+    register = os.path.join(state.mod, "hooks", "register.js")
+    with open(register, "ab") as fh:
+        fh.write(b"// an earlier version's copy\n")                   # so this init makes a new one
+    before = open(register, "rb").read()
+    real = os.replace
+
+    def in_use(src, dst, *args, **kwargs):
+        if os.fspath(src) == state.mod:                               # a folder in use, as Windows keeps it
+            raise PermissionError(13, "The process cannot access the file", src)
+        return real(src, dst, *args, **kwargs)
+    monkeypatch.setattr(os, "replace", in_use)
+    capsys.readouterr()
+    assert cli.main(["init", "--yes"]) == 2
+    assert "the copy it had is kept" in capsys.readouterr().err
+    assert open(register, "rb").read() == before
+    assert [n for n in os.listdir(state.root) if ".orch-" in n] == []
+
+
 def test_orch_init_refuses_a_state_folder_it_cannot_write(settings, state, capsys):
     import stat
     assert cli.main(["init", "--yes", "--no-mod"]) == 0
