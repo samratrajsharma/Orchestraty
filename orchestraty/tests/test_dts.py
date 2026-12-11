@@ -30,6 +30,29 @@ def test_an_optional_parameter_or_a_new_export_is_compatible():
     assert changes(old, reformatted) == {}
 
 
+def test_parameters_that_moved_are_breaking():
+    """Calls pass arguments by position: names only say which parameter is which."""
+    old = "export declare function transfer(from: string, to: string, amount: number): string;\n"
+
+    def now(params):
+        return changes(old, old.replace("from: string, to: string, amount: number", params))
+    assert now("amount: number, from: string, to: string") == {
+        "transfer": ("modified", "breaking", ["parameters reordered"])}
+    assert now("to: string, from: string, amount: number") == {                 # the same types: still moved
+        "transfer": ("modified", "breaking", ["parameters reordered"])}
+    assert now("from: string, amount: number") == {"transfer": ("modified", "breaking", ["parameter to removed"])}
+    assert now("from: string, to: string, fee: number, amount: number") == {
+        "transfer": ("modified", "breaking", ["parameter fee placed before existing ones"])}
+    assert now("source: string, target: string, cents: number") == {}           # renamed in place
+    assert now("source: string, to: string, amount: number, note?: string") == {
+        "transfer": ("modified", "compatible", ["optional parameter note added"])}
+    destructured = "export declare function f({ a }: A, b: string): void;\n"   # names that tell nothing: positions
+    assert changes(destructured, destructured.replace("b: string", "c: string")) == {}
+    source = "export function transfer(from: string, to: string, amount = 0): string {\n  return from\n}\n"
+    assert changes(source, source.replace("from: string, to: string", "to: string, from: string"), source=True) == {
+        "transfer": ("modified", "breaking", ["parameters reordered"])}
+
+
 def test_an_export_removed_is_breaking():
     old = "export declare function a(): void;\nexport interface B {\n    x: number;\n}\n"
     assert changes(old, "export declare function a(): void;\n") == {"B": ("removed", "breaking", ["export removed"])}

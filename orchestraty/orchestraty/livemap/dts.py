@@ -990,8 +990,30 @@ def _param_type_change(name, old, new, as_input=True):
     return REVIEW, f"{name}: type changed"
 
 
+def _named(params):
+    """Whether a parameter list's names tell its parameters apart: each a plain name, once."""
+    names = [p["name"] for p in params]
+    return all(_ID.fullmatch(n or "") for n in names) and len(set(names)) == len(names)
+
+
+def _pairs(po, pn):
+    """{old index: new index} of the parameters both lists have. Calls pass arguments by
+    position, so names only say which parameter is which: a name kept is the same parameter,
+    wherever it is now, and one renamed in place (the same position, neither name on the
+    other side) is too. Where names cannot tell them apart, parameters pair by position."""
+    if not (_named(po) and _named(pn)):
+        return {k: k for k in range(min(len(po), len(pn)))}
+    names_o, names_n = [p["name"] for p in po], [p["name"] for p in pn]
+    pairs = {k: names_n.index(n) for k, n in enumerate(names_o) if n in names_n}
+    for k in range(min(len(po), len(pn))):
+        if k not in pairs and k not in pairs.values() and names_o[k] not in names_n and names_n[k] not in names_o:
+            pairs[k] = k
+    return pairs
+
+
 def _params(old, new, owner=""):
-    """(verdict, reasons) between two parameter lists."""
+    """(verdict, reasons) between two parameter lists. A parameter that moved breaks the calls
+    that pass it, whatever its type: the arguments go where they went before."""
     pre = f"{owner}: " if owner else ""
     po = [p for p in old if p["name"] != "this"]
     pn = [p for p in new if p["name"] != "this"]
@@ -1001,10 +1023,17 @@ def _params(old, new, owner=""):
         nonlocal verdict
         verdict = worst(verdict, v)
         reasons.append(pre + r)
+    pairs = _pairs(po, pn)
+    order = [pairs[k] for k in sorted(pairs)]
+    if order != sorted(order):
+        add(BREAKING, "parameters reordered")
+    before = {j for j in range(len(pn)) if j not in pairs.values() and any(i > j for i in pairs.values())}
+    for j in sorted(before):
+        add(BREAKING, f"parameter {pn[j]['name']} placed before existing ones")
     for k, p in enumerate(po):
-        q = pn[k] if k < len(pn) else None
+        q = pn[pairs[k]] if k in pairs else None
         if q is None:
-            add(BREAKING, f"parameter {p['name']} removed")
+            add(BREAKING, f"{'rest ' if p['rest'] else ''}parameter {p['name']} removed")
             continue
         if p["rest"] and not q["rest"]:
             add(BREAKING, f"rest parameter {p['name']} removed")
@@ -1019,7 +1048,9 @@ def _params(old, new, owner=""):
         v, r = _param_type_change(f"parameter {q['name']}", p["type"], q["type"])
         if r:
             add(v, r)
-    for q in pn[len(po):]:
+    for j, q in enumerate(pn):
+        if j in pairs.values() or j in before:
+            continue
         if q["rest"]:
             add(COMPATIBLE, f"rest parameter {q['name']} added")
         elif q["optional"]:
