@@ -81,6 +81,8 @@ def arg_shape(call):
             star = True
         else:
             positional += n
+    if not call.keywords:
+        return (positional, star, (), False)
     keywords = tuple(sorted(k.arg for k in call.keywords if k.arg is not None))
     double_star = any(k.arg is None for k in call.keywords)
     return (positional, star, keywords, double_star)
@@ -269,8 +271,11 @@ def _class_signature(node):
     return sig
 
 
+_SIGNATURE_JSON = json.JSONEncoder(sort_keys=True)     # json.dumps(..., sort_keys=True) without making one a call
+
+
 def _sig_hash(signature):
-    return _digest(json.dumps(signature, sort_keys=True)) if signature else ""
+    return _digest(_SIGNATURE_JSON.encode(signature)) if signature else ""
 
 
 def _class_statements(node):
