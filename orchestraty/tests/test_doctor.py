@@ -126,12 +126,13 @@ def test_doctor_leaves_running_a_coordinator_a_hook_started_meanwhile(state_root
     heartbeat only after doctor has started its own. Doctor neither stops it nor waits out its
     own start, which finds the lock taken."""
     import subprocess
-    package = os.path.dirname(os.path.dirname(os.path.abspath(cli.__file__)))
+    from orchestraty.capture import install
+    python, path = install.launch_lines(sys.executable)          # this package and the engine, installed or not
     hooks_folder = state_root / "hooks"
     hooks_folder.mkdir(parents=True)
-    (hooks_folder / "launch.txt").write_text(f"{sys.executable}\n{package}\n", encoding="utf-8")
+    (hooks_folder / "launch.txt").write_text(f"{python}\n{path}\n", encoding="utf-8")
     state = State()
-    env = dict(os.environ, PYTHONPATH=package, PYTHONDONTWRITEBYTECODE="1")
+    env = dict(os.environ, PYTHONPATH=path, PYTHONDONTWRITEBYTECODE="1")
     started_by_hook = subprocess.Popen([sys.executable, "-c", SLOW_TO_SHOW], env=env, cwd=str(state_root),
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
