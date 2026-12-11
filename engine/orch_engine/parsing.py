@@ -1093,40 +1093,48 @@ _JS_CALL = re.compile(r"([A-Za-z_$][\w$.]*)\s*\(")
 _JS_NORM = re.compile(r"""("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|//[^\n]*|/\*.*?\*/|\s+""", re.S)
 
 
+_JS_OPENS = re.compile(r"//|/\*|['\"`]")
+_JS_STRING_BODY = {q: re.compile(r"[^%s\\]*(?:\\.[^%s\\]*)*" % (q, q), re.S) for q in "'\"`"}
+
+
+def _blank(text):
+    """`text` with every character but a newline made a space."""
+    return "\n".join(" " * len(part) for part in text.split("\n"))
+
+
 def _js_mask(source):
     """Replace string/comment CONTENT with spaces (newlines preserved) so declaration
     scanning never fires inside a comment or string literal, while byte offsets and line
-    numbers stay exact."""
-    out = list(source)
-    i, n = 0, len(source)
-    st = None  # None | "//" | "/*" | "'" | '"' | '`'
+    numbers stay exact. A // comment keeps its //; a /* comment is blanked whole; a string or
+    template keeps its quotes, and a backslash in it takes the next character along (a quote,
+    a newline) whatever it is. The text between them is copied as it is."""
+    out, i, n = [], 0, len(source)
     while i < n:
-        c = source[i]; nxt = source[i + 1] if i + 1 < n else ""
-        if st is None:
-            if c == "/" and nxt == "/":
-                st = "//"; i += 2; continue
-            if c == "/" and nxt == "*":
-                st = "/*"; out[i] = out[i + 1] = " "; i += 2; continue
-            if c in "'\"`":
-                st = c; i += 1; continue
-            i += 1; continue
-        if st == "//":
-            if c == "\n": st = None
-            else: out[i] = " "
-            i += 1; continue
-        if st == "/*":
-            if c == "*" and nxt == "/": out[i] = out[i + 1] = " "; st = None; i += 2; continue
-            if c != "\n": out[i] = " "
-            i += 1; continue
-        # inside a string/template
-        if c == "\\" and st in "'\"`":
-            out[i] = " ";
-            if i + 1 < n and source[i + 1] != "\n": out[i + 1] = " "
-            i += 2; continue
-        if c == st:
-            st = None; i += 1; continue
-        if c != "\n": out[i] = " "
-        i += 1
+        m = _JS_OPENS.search(source, i)
+        if m is None:
+            out.append(source[i:])
+            break
+        j = m.start()
+        out.append(source[i:j])
+        opened = m.group()
+        if opened == "//":                              # to the end of its line, which stays
+            end = source.find("\n", j + 2)
+            if end == -1:
+                end = n
+            out.append("//" + " " * (end - j - 2))
+        elif opened == "/*":
+            end = source.find("*/", j + 2)
+            end = n if end == -1 else end + 2
+            out.append(_blank(source[j:end]))
+        else:
+            end = _JS_STRING_BODY[opened].match(source, j + 1).end()
+            if end < n and source[end] == "\\":          # a backslash that ends the text
+                end += 1
+            out.append(opened + _blank(source[j + 1:end]))
+            if end < n:                                 # the closing quote
+                out.append(opened)
+                end += 1
+        i = end
     return "".join(out)
 
 
