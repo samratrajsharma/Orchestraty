@@ -180,6 +180,30 @@ def test_overloads_consts_enums_namespaces_and_reexports():
         "*": ("modified", "breaking", ["export * from ./money removed"])}
 
 
+def test_an_overload_removed_breaks_the_calls_of_its_arity():
+    """In source, an overloaded function's implementation cannot be called from outside: only its
+    overloads are its API, as in its declarations. An overload removed breaks the calls that
+    pass as many arguments as it took."""
+    source = ("export function parse(text: string): number\nexport function parse(text: string, radix: number): number\n"
+              "export function parse(text: string, radix = 10): number {\n  return parseInt(text, radix)\n}\n"
+              "export class Reader {\n  read(): string\n  read(n: number): string\n  read(n?: number): string {\n"
+              "    return String(n)\n  }\n}\n")
+    module = dts.read(source, source=True)
+    assert [len(s["params"]) for s in module["exports"]["parse"]["sigs"]] == [1, 2]
+    assert [len(s["params"]) for s in module["exports"]["Reader"]["members"]["read"]["sigs"]] == [0, 1]
+    fewer = source.replace("export function parse(text: string, radix: number): number\n", "").replace(
+        "  read(n: number): string\n", "")
+    assert breaks(source, fewer, source=True) == {
+        "parse": {"overload (text: string, radix: number): number removed": [["args_between", 2, 2]]},
+        "Reader": {"Reader.read: overload (n: number): string removed": [["at", "read", ["args_between", 1, 1]]]}}
+    more = source.replace("export function parse(text: string, radix = 10)",
+                          "export function parse(text: number): number\nexport function parse(text: any, radix = 10)")
+    assert changes(source, more, source=True) == {"parse": ("modified", "compatible", ["overload (text: number): number added"])}
+    declared = "export declare function f(a: string, ...more: string[]): void;\nexport declare function f(): void;\n"
+    assert breaks(declared, "export declare function f(): void;\n") == {
+        "f": {"overload (a: string, ...more: string[]): void removed": [["args_between", 1, None]]}}
+
+
 def test_export_lists_and_defaults_name_local_declarations():
     old = ("declare function charge(amount: number): number;\ndeclare const _default: {\n    run(): void;\n};\n"
            "export { charge as pay };\nexport default _default;\n")
