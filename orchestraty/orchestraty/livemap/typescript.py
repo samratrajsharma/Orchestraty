@@ -327,21 +327,25 @@ def _inputs(modules):
 
 def compare_modules(base, head, present, heuristic, skip=frozenset()):
     """[change] between two {path: module}: each {"symbol", "kind", "contract", "reasons", "file",
-    "line", "heuristic"}. A module the working copy lacks while its source is `present(path)`
-    was not compiled this time, and one in `skip` could not be read: nothing is said about them."""
+    "line", "heuristic", "breaks"}; breaks says which uses each breaking reason it gives breaks
+    (dts), or is None when none of those reasons is among the six it gives: then every use
+    counts. A module the working copy lacks while its source is `present(path)` was not compiled
+    this time, and one in `skip` could not be read: nothing is said about them."""
     used = _inputs(base) | _inputs(head)
     out = []
     for path in sorted(set(base) | set(head)):
         old, new = base.get(path), head.get(path)
         if (new is None and present(path)) or path in skip:
             continue
-        for name, kind, verdict, reasons in dts.compare(old or EMPTY, new or EMPTY,
-                                                        {n for (m, n) in used if m == path}):
+        for name, kind, verdict, reasons, breaks in dts.compare(old or EMPTY, new or EMPTY,
+                                                                {n for (m, n) in used if m == path}):
             if verdict == dts.NONE or name == "*":
                 continue
             lines = ((old or {}) if kind == "removed" else (new or {})).get("lines", {})
-            out.append({"symbol": f"{path}::{name}", "kind": kind, "contract": verdict, "reasons": reasons[:6],
-                        "file": path, "line": lines.get(name, 0), "heuristic": heuristic})
+            kept = reasons[:6]
+            out.append({"symbol": f"{path}::{name}", "kind": kind, "contract": verdict, "reasons": kept,
+                        "file": path, "line": lines.get(name, 0), "heuristic": heuristic,
+                        "breaks": {r: c for r, c in breaks.items() if r in kept} or None})
     return out
 
 

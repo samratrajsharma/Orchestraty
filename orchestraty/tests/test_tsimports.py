@@ -90,3 +90,17 @@ def test_a_default_export_and_its_local_name():
              "src/use.ts": 'import pay from "./pay"\nexport const u = pay(1)\n'}
     _, imports = copy(files)
     assert imports.uses("src/pay.ts", "default") == {"src/use.ts": [2]}
+
+
+def test_a_change_to_one_member_counts_where_the_member_is_named():
+    files = {"src/ledger.ts": "export class Ledger {\n  post(a: number) {}\n  balance() { return 0 }\n}\n",
+             "src/pay.ts": 'import { Ledger } from "./ledger"\nexport const l = new Ledger()\nl.post(1)\n',
+             "src/audit.ts": 'import { Ledger } from "./ledger"\nexport const b = new Ledger().balance()\n',
+             "src/keyed.ts": 'import * as m from "./ledger"\nconst l = new m.Ledger()\nexport const p = l["post"]\n'}
+    _, imports = copy(files)
+    assert imports.uses("src/ledger.ts", "Ledger") == {"src/pay.ts": [2], "src/audit.ts": [2], "src/keyed.ts": [2]}
+    assert imports.uses("src/ledger.ts", "Ledger", [["member", "post"]]) == {"src/pay.ts": [2], "src/keyed.ts": [2]}
+    assert imports.uses("src/ledger.ts", "Ledger", [["member", "balance"], ["any"]]) == imports.uses(
+        "src/ledger.ts", "Ledger")
+    assert imports.uses("src/ledger.ts", "Ledger", [["a condition of a later version"]]) == imports.uses(
+        "src/ledger.ts", "Ledger")

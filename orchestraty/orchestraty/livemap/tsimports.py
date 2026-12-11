@@ -5,7 +5,9 @@ module, with the lines they use it on.
 A use needs import evidence: the file imports the module (directly, or through re-exports, at
 most ``MAX_HOPS`` of them), and names what it imported outside the import itself (a named or
 default import by its local name, a namespace import as ``ns.name``). Which of those are calls,
-and what they pass, is not resolved: uses are heuristic.
+and what they pass, is not resolved: uses are heuristic. A change can say which uses it breaks
+(``dts``): then a use counts only where it meets one of its conditions, such as a change to one
+method of a class, which counts only in a file that names that method.
 
 tsconfig files are read leniently (comments and trailing commas allowed) and their ``extends``
 chain is followed through relative paths; a package's config (``"@scope/base"``) is not read.
@@ -211,24 +213,47 @@ def _with_substitutions(toks):
     return out
 
 
-def local_uses(toks, local, member=None):
-    """The lines where a local name is used (outside strings, comments and import or re-export
-    statements, and inside a template literal's ${...} expressions): `local`, or with `member`,
-    `local.member`."""
-    toks = _with_substitutions(toks)
-    lines, k, n = set(), 0, len(toks)
+def _occurrences(toks, local, member=None):
+    """The indexes in `toks` (template literals' expressions put in) where a local name is used,
+    outside strings, comments and import or re-export statements: `local`, or with `member`, the
+    member's own token in `local.member`."""
+    out, k, n = [], 0, len(toks)
     while k < n:
-        kind, v, line = toks[k]
+        kind, v, _line = toks[k]
         if kind == "id" and ((v == "import" and k + 1 < n and toks[k + 1][1] not in ("(", "."))
                              or (v == "export" and k + 1 < n and toks[k + 1][1] in ("{", "*", "type")
                                  and (toks[k + 1][1] != "type" or (k + 2 < n and toks[k + 2][1] == "{")))):
             k = _skip_import(toks, k)
             continue
         if kind == "id" and v == local and not (k > 0 and toks[k - 1][1] in (".", "?.")):
-            if member is None or (k + 2 < n and toks[k + 1][1] in (".", "?.") and toks[k + 2][1] == member):
-                lines.add(line)
+            if member is None:
+                out.append(k)
+            elif k + 2 < n and toks[k + 1][1] in (".", "?.") and toks[k + 2][1] == member:
+                out.append(k + 2)
         k += 1
-    return sorted(lines)
+    return out
+
+
+def local_uses(toks, local, member=None):
+    """The lines where a local name is used (outside strings, comments and import or re-export
+    statements, and inside a template literal's ${...} expressions): `local`, or with `member`,
+    `local.member`."""
+    toks = _with_substitutions(toks)
+    return sorted({toks[k][2] for k in _occurrences(toks, local, member)})
+
+
+def names(toks):
+    """The names a file's code holds: its identifiers, and the text of its strings (obj["post"])."""
+    return {v if kind == "id" else v[1:-1] for kind, v, _line in toks if kind in ("id", "str")}
+
+
+def meets(toks, k, condition, named):
+    """Whether the use at index k of `toks` can break under one condition of a change (dts):
+    ["any"], every use; ["member", m], a use in a file that names m (`named`: names(toks)). A
+    condition this version does not know is met."""
+    if condition[0] == "member":
+        return condition[1] in named
+    return True
 
 
 class Imports:
@@ -238,7 +263,7 @@ class Imports:
     def __init__(self, texts, resolver):
         self.texts = texts
         self.r = resolver
-        self._resolved, self._tokens, self._modules = {}, {}, {}
+        self._resolved, self._tokens, self._modules, self._spliced, self._names = {}, {}, {}, {}, {}
 
     def _resolve(self, importer, spec):
         key = (importer, spec)
@@ -250,6 +275,17 @@ class Imports:
         if path not in self._tokens:
             self._tokens[path] = dts.tokens(self.texts.get(path) or "", source=True)
         return self._tokens[path]
+
+    def spliced(self, path):
+        """A file's tokens with its template literals' expressions put in (local_uses)."""
+        if path not in self._spliced:
+            self._spliced[path] = _with_substitutions(self.tokens(path))
+        return self._spliced[path]
+
+    def named(self, path):
+        if path not in self._names:
+            self._names[path] = names(self.spliced(path))
+        return self._names[path]
 
     def module(self, path):
         """What a file exports and imports (the declaration reader, on its source)."""
@@ -278,9 +314,10 @@ class Imports:
                     return found
         return file, name
 
-    def uses(self, module, name):
+    def uses(self, module, name, conditions=None):
         """{file: sorted lines} of the files of this copy that import `name` from `module` (or from
-        a file re-exporting it) and use it. Heuristic: calls are not resolved."""
+        a file re-exporting it) and use it; with `conditions` (a breaking reason's, from dts), only
+        the uses that meet one of them. Heuristic: calls are not resolved."""
         out = {}
         needle = name if name not in ("default", "*") else posixpath.splitext(posixpath.basename(module))[0]
         for path, text in sorted(self.texts.items()):
@@ -292,10 +329,17 @@ class Imports:
                 if target is None:
                     continue
                 if imported == "*":
-                    if self.origin(target, name) == (module, name):
-                        lines.update(local_uses(self.tokens(path), local, member=name))
+                    if self.origin(target, name) != (module, name):
+                        continue
+                    member = name
                 elif self.origin(target, imported) == (module, name):
-                    lines.update(local_uses(self.tokens(path), local))
+                    member = None
+                else:
+                    continue
+                toks = self.spliced(path)
+                for k in _occurrences(toks, local, member):
+                    if conditions is None or any(meets(toks, k, c, self.named(path)) for c in conditions):
+                        lines.add(toks[k][2])
             if lines:
                 out[path] = sorted(lines)
         return out

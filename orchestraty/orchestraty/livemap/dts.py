@@ -22,6 +22,10 @@ there are not known, and nothing is said about them.
   property made optional or read-only; a base class or an export's kind changed;
 * compatible: an optional parameter, a new export, an optional property, an enum member added;
   a parameter made optional, or its union type widened.
+
+For each breaking reason it also says which uses it can break (``breaks``), as conditions that
+``tsimports`` checks in each file that uses the export: a change to one member of a class, an
+interface, an enum or a namespace breaks only the files that name that member.
 """
 import re
 
@@ -976,6 +980,50 @@ def read_tokens(toks, source=False):
 
 
 # ------------------------------------------------------------------------------ comparing
+ANY = ["any"]
+
+
+def _member(name):
+    return ["member", name]
+
+
+class _Found:
+    """What one comparison found: {reason: verdict}, in the order found, and for each breaking
+    reason the uses it can break, as conditions ``tsimports`` reads ({reason: [condition]}):
+
+    * ``["any"]``: every use;
+    * ``["member", m]``: a use in a file that names ``m`` (a method or property of a class or
+      an interface, an enum member, a namespace's export).
+    """
+
+    def __init__(self):
+        self.found, self.breaks = {}, {}
+
+    @property
+    def verdict(self):
+        return worst(*self.found.values())
+
+    @property
+    def reasons(self):
+        return list(self.found)
+
+    def add(self, verdict, reason, *conditions):
+        self.found[reason] = worst(self.found.get(reason, NONE), verdict)
+        if verdict == BREAKING:
+            known = self.breaks.setdefault(reason, [])
+            for c in conditions or (ANY,):
+                if c not in known:
+                    known.append(c)
+        return self
+
+    def take(self, other, prefix="", conditions=None):
+        """Add another comparison's findings, each reason after `prefix`; with `conditions`, its
+        breaking reasons break the uses these say, in place of their own."""
+        for reason, verdict in other.found.items():
+            self.add(verdict, prefix + reason, *(conditions or other.breaks.get(reason, ())))
+        return self
+
+
 def _param_type_change(name, old, new, as_input=True):
     """(verdict, reason) of a parameter's (or property's) type change."""
     if not old["text"] or not new["text"] or old["text"] == new["text"]:
@@ -1012,17 +1060,15 @@ def _pairs(po, pn):
 
 
 def _params(old, new, owner=""):
-    """(verdict, reasons) between two parameter lists. A parameter that moved breaks the calls
-    that pass it, whatever its type: the arguments go where they went before."""
+    """What changed between two parameter lists (a _Found). A parameter that moved breaks the
+    calls that pass it, whatever its type: the arguments go where they went before."""
     pre = f"{owner}: " if owner else ""
     po = [p for p in old if p["name"] != "this"]
     pn = [p for p in new if p["name"] != "this"]
-    verdict, reasons = NONE, []
+    found = _Found()
 
-    def add(v, r):
-        nonlocal verdict
-        verdict = worst(verdict, v)
-        reasons.append(pre + r)
+    def add(v, r, *conditions):
+        found.add(v, pre + r, *conditions)
     pairs = _pairs(po, pn)
     order = [pairs[k] for k in sorted(pairs)]
     if order != sorted(order):
@@ -1057,19 +1103,17 @@ def _params(old, new, owner=""):
             add(COMPATIBLE, f"optional parameter {q['name']} added")
         else:
             add(BREAKING, f"required parameter {q['name']} added")
-    return verdict, reasons
+    return found
 
 
 def _signature(old, new, owner=""):
     pre = f"{owner}: " if owner else ""
-    verdict, reasons = _params(old["params"], new["params"], owner)
+    found = _params(old["params"], new["params"], owner)
     if old["ret"] and new["ret"] and old["ret"] != new["ret"]:
-        verdict = worst(verdict, REVIEW)
-        reasons.append(pre + "return type changed")
+        found.add(REVIEW, pre + "return type changed")
     if old.get("tparams", "") != new.get("tparams", ""):
-        verdict = worst(verdict, REVIEW)
-        reasons.append(pre + "type parameters changed")
-    return verdict, reasons
+        found.add(REVIEW, pre + "type parameters changed")
+    return found
 
 
 def _sig_text(sig):
@@ -1083,40 +1127,39 @@ def _signatures(old, new, owner=""):
     one it fares best with. An old overload left without one was removed; a new one is
     compatible."""
     pre = f"{owner}: " if owner else ""
+    found = _Found()
     if not old and not new:
-        return NONE, []
+        return found
     if not new:
-        return BREAKING, [pre + "no longer callable"]
+        return found.add(BREAKING, pre + "no longer callable")
     keys_old, keys_new = {_sig_text(s) for s in old}, {_sig_text(s) for s in new}
     old_left = [s for s in old if _sig_text(s) not in keys_new]
     new_left = [s for s in new if _sig_text(s) not in keys_old]
-    verdict, reasons = NONE, []
+
+    def fares(o, n):
+        f = _signature(o, n, owner)
+        return _RANK[f.verdict], len(f.found)
     for o in old_left:
         if not new_left:
-            verdict = BREAKING
-            reasons.append(f"{pre}overload {_sig_text(o)} removed")
+            found.add(BREAKING, f"{pre}overload {_sig_text(o)} removed")
             continue
-        best = min(new_left, key=lambda n: (_RANK[_signature(o, n, owner)[0]], len(_signature(o, n, owner)[1])))
+        best = min(new_left, key=lambda n: fares(o, n))
         new_left.remove(best)
-        v, r = _signature(o, best, owner)
-        verdict = worst(verdict, v)
-        reasons.extend(x for x in r if x not in reasons)
+        found.take(_signature(o, best, owner))
     for n in new_left:
-        verdict = worst(verdict, COMPATIBLE)
-        reasons.append(f"{pre}overload {_sig_text(n)} added")
-    return verdict, reasons
+        found.add(COMPATIBLE, f"{pre}overload {_sig_text(n)} added")
+    return found
 
 
 def _members(old, new, is_input, owner, cls=False):
-    verdict, reasons = NONE, []
-
-    def add(v, r):
-        nonlocal verdict
-        verdict = worst(verdict, v)
-        reasons.append(r)
+    """What changed between two sets of members (a _Found). A breaking change to one member
+    breaks the uses in the files that name it; a required property added to an input, or made
+    required there, breaks every use: a file that builds one need not name it."""
+    found = _Found()
+    add = found.add
     for name in sorted(set(old) - set(new)):
         what = "method" if old[name]["kind"] == "method" else "property"
-        add(BREAKING, f"{what} {owner}.{name} removed")
+        add(BREAKING, f"{what} {owner}.{name} removed", _member(name))
     for name in sorted(set(new) - set(old)):
         m = new[name]
         what = "method" if m["kind"] == "method" else "property"
@@ -1133,9 +1176,7 @@ def _members(old, new, is_input, owner, cls=False):
             add(REVIEW, f"{label} changed from a {a['kind']} to a {b['kind']}")
             continue
         if a["kind"] == "method":
-            v, r = _signatures(a["sigs"], b["sigs"], label)
-            for x in r:
-                add(v, x)
+            found.take(_signatures(a["sigs"], b["sigs"], label), conditions=[_member(name)])
             if a["optional"] != b["optional"]:
                 add(REVIEW, f"{label} made {'optional' if b['optional'] else 'required'}")
             continue
@@ -1147,15 +1188,13 @@ def _members(old, new, is_input, owner, cls=False):
             add(REVIEW, f"property {label} made read-only")
         sa, sb = (a["type"] or {}).get("sig"), (b["type"] or {}).get("sig")
         if sa and sb:
-            v, r = _signature(sa, sb, label)
-            for x in r:
-                add(v, x)
+            found.take(_signature(sa, sb, label), conditions=[_member(name)])
             continue
         v, r = _param_type_change(f"property {label}", a["type"] or {"text": ""}, b["type"] or {"text": ""},
                                   as_input=is_input)
         if r:
-            add(v, r)
-    return verdict, reasons
+            add(v, r, _member(name))
+    return found
 
 
 def _callable(d):
@@ -1175,63 +1214,60 @@ def _shape(d):
 
 
 def compare_export(name, old, new, is_input=False):
-    """(verdict, reasons) of one export's change."""
+    """What changed in one export (a _Found)."""
     oc, nc = _callable(old), _callable(new)
     if oc is not None and nc is not None:
         return _signatures(oc, nc)
     os_, ns = _shape(old), _shape(new)
     if os_ is not None and ns is not None:
-        v, r = _members(os_, ns, is_input, name)
+        found = _members(os_, ns, is_input, name)
         if old.get("tparams", "") != new.get("tparams", ""):
-            v, r = worst(v, REVIEW), r + ["type parameters changed"]
+            found.add(REVIEW, "type parameters changed")
         if old["kind"] == "interface" and new["kind"] == "interface" and old["extends"] != new["extends"]:
-            v, r = worst(v, REVIEW), r + ["extends changed"]
-        return v, r
+            found.add(REVIEW, "extends changed")
+        return found
+    found = _Found()
     if old["kind"] != new["kind"]:
-        return REVIEW, [f"changed from a {old['kind']} to a {new['kind']}"]
+        return found.add(REVIEW, f"changed from a {old['kind']} to a {new['kind']}")
     kind = old["kind"]
     if kind == "class":
-        verdict, reasons = NONE, []
         if new["abstract"] and not old["abstract"]:
-            verdict, reasons = BREAKING, ["made abstract"]
-        v, r = _signatures(old["ctor"] or [{"params": [], "ret": "", "tparams": ""}],
-                           new["ctor"] or [{"params": [], "ret": "", "tparams": ""}], "constructor")
-        verdict, reasons = worst(verdict, v), reasons + r
-        v, r = _members(old["members"], new["members"], False, name, cls=True)
-        verdict, reasons = worst(verdict, v), reasons + r
+            found.add(BREAKING, "made abstract")
+        found.take(_signatures(old["ctor"] or [{"params": [], "ret": "", "tparams": ""}],
+                               new["ctor"] or [{"params": [], "ret": "", "tparams": ""}], "constructor"))
+        found.take(_members(old["members"], new["members"], False, name, cls=True))
         if old["extends"] != new["extends"]:
-            verdict, reasons = worst(verdict, REVIEW), reasons + ["base class changed"]
+            found.add(REVIEW, "base class changed")
         if old.get("tparams", "") != new.get("tparams", ""):
-            verdict, reasons = worst(verdict, REVIEW), reasons + ["type parameters changed"]
-        return verdict, reasons
+            found.add(REVIEW, "type parameters changed")
+        return found
     if kind == "enum":
-        gone = sorted(set(old["members"]) - set(new["members"]))
-        added = sorted(set(new["members"]) - set(old["members"]))
-        reasons = [f"member {m} removed" for m in gone] + [f"member {m} added" for m in added]
-        return (BREAKING if gone else COMPATIBLE if added else NONE), reasons
+        for m in sorted(set(old["members"]) - set(new["members"])):
+            found.add(BREAKING, f"member {m} removed", _member(m))
+        for m in sorted(set(new["members"]) - set(old["members"])):
+            found.add(COMPATIBLE, f"member {m} added")
+        return found
     if kind == "namespace":
-        verdict, reasons = NONE, []
         for sub in sorted(set(old["exports"]) | set(new["exports"])):
             a, b = old["exports"].get(sub), new["exports"].get(sub)
             if a is None:
-                verdict, reasons = worst(verdict, COMPATIBLE), reasons + [f"{sub} added"]
+                found.add(COMPATIBLE, f"{sub} added")
             elif b is None:
-                verdict, reasons = BREAKING, reasons + [f"{sub} removed"]
+                found.add(BREAKING, f"{sub} removed", _member(sub))
             else:
-                v, r = compare_export(f"{name}.{sub}", a, b)
-                verdict, reasons = worst(verdict, v), reasons + [f"{sub}: {x}" for x in r]
-        return verdict, reasons
+                found.take(compare_export(f"{name}.{sub}", a, b), prefix=f"{sub}: ", conditions=[_member(sub)])
+        return found
     if kind == "reexport":
         if (old["from"], old["name"]) != (new["from"], new["name"]):
-            return REVIEW, ["re-exported from elsewhere"]
-        return NONE, []
+            found.add(REVIEW, "re-exported from elsewhere")
+        return found
     if kind in ("type", "variable"):
         v, r = _param_type_change("type", old["type"], new["type"], as_input=False)
+        if r:
+            found.add(v, r)
         if old.get("tparams", "") != new.get("tparams", ""):
-            v, r = worst(v, REVIEW), ([r] if r else []) + ["type parameters changed"]
-            return v, r
-        return v, [r] if r else []
-    return NONE, []
+            found.add(REVIEW, "type parameters changed")
+    return found
 
 
 def inputs(module):
@@ -1260,22 +1296,23 @@ def inputs(module):
 
 
 def compare(old, new, used_as_input=frozenset()):
-    """[(export name, kind, verdict, reasons)] between two versions of one module (from read);
-    kind is "added", "removed" or "modified". An export not in `used_as_input` (beyond the
-    module's own inputs) is not taken as an input."""
+    """[(export name, kind, verdict, reasons, breaks)] between two versions of one module (from
+    read); kind is "added", "removed" or "modified", and breaks says which uses each breaking
+    reason breaks ({reason: [condition]}, see _Found). An export not in `used_as_input` (beyond
+    the module's own inputs) is not taken as an input."""
     found = set(used_as_input) | inputs(old) | inputs(new)
     out = []
     oe, ne = old["exports"], new["exports"]
     for name in sorted(set(oe) - set(ne)):
-        out.append((name, "removed", BREAKING, ["export removed"]))
+        out.append((name, "removed", BREAKING, ["export removed"], {"export removed": [ANY]}))
     for name in sorted(set(ne) - set(oe)):
-        out.append((name, "added", COMPATIBLE, ["export added"]))
+        out.append((name, "added", COMPATIBLE, ["export added"], {}))
     for name in sorted(set(oe) & set(ne)):
-        verdict, reasons = compare_export(name, oe[name], ne[name], is_input=name in found)
-        if reasons:
-            out.append((name, "modified", verdict, reasons))
+        f = compare_export(name, oe[name], ne[name], is_input=name in found)
+        if f.found:
+            out.append((name, "modified", f.verdict, f.reasons, f.breaks))
     if sorted(old.get("stars", [])) != sorted(new.get("stars", [])):
-        gone = sorted(set(old.get("stars", [])) - set(new.get("stars", [])))
+        gone = [f"export * from {s} removed" for s in sorted(set(old.get("stars", [])) - set(new.get("stars", [])))]
         if gone:
-            out.append(("*", "modified", BREAKING, [f"export * from {s} removed" for s in gone]))
+            out.append(("*", "modified", BREAKING, gone, {r: [ANY] for r in gone}))
     return out

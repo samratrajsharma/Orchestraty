@@ -39,9 +39,10 @@ it while that copy's graph is not known. Calls made at module level, outside any
 
 For TypeScript (``orch ts on``), the changes are those of a module's exports (``livemap.typescript``)
 and a use needs import evidence: a file of the other session's copy that imports the export (or
-a module re-exporting it) and names it. Which of those uses are calls is not resolved, so an O3
-or O4 about TypeScript is medium, never strong, and says so (``heuristic``); O6 does not run for
-it.
+a module re-exporting it) and names it, in a way the change can break (a change to one method of
+a class counts only in a file that names that method). Which of those uses are calls is not
+resolved, so an O3 or O4 about TypeScript is medium, never strong, and says so (``heuristic``);
+O6 does not run for it.
 
 O5 compares the routes of each session's copy of the code with its base commit's
 (``livemap.routes``: FastAPI, Flask and Django routes, from the engine). A route is one app's
@@ -297,11 +298,21 @@ def same_route(a, b, routes):
 
 
 def _ts_uses(change, sym, imports):
-    """{file: [{"symbol": file, "lines"}]} of the files that import a TypeScript export and use it."""
+    """({file: [{"symbol": file, "lines"}]}, {file: the breaking reasons its uses run into}) for the
+    files that import a TypeScript export and use it in a way `change` can break: every use, with
+    no reasons, when the change does not say which uses it breaks."""
     module, name = sym.split("::", 1)
     if imports is None or name == "*":
-        return {}
-    return {path: [{"symbol": path, "lines": lines}] for path, lines in imports.uses(module, name).items()}
+        return {}, {}
+    if not change.breaks:
+        found = imports.uses(module, name)
+        return {path: [{"symbol": path, "lines": lines}] for path, lines in found.items()}, {p: set() for p in found}
+    lines, why = {}, {}
+    for reason, conditions in change.breaks.items():
+        for path, found in imports.uses(module, name, conditions).items():
+            lines.setdefault(path, set()).update(found)
+            why.setdefault(path, set()).add(reason)
+    return {path: [{"symbol": path, "lines": sorted(found)}] for path, found in sorted(lines.items())}, why
 
 
 def contract_uses(changer, user, views, graphs, ts_uses=None):
@@ -321,7 +332,7 @@ def contract_uses(changer, user, views, graphs, ts_uses=None):
         if typescript:
             if imports is None and ts_uses is not None:
                 imports = ts_uses(user)
-            by_file = _ts_uses(change, target, imports)
+            by_file, why = _ts_uses(change, target, imports)
         else:
             if graph is None:
                 graph = graphs(user)
@@ -346,7 +357,7 @@ def contract_uses(changer, user, views, graphs, ts_uses=None):
                     continue
                 latent_left -= 1
             rule = "O4" if removed else "O3"
-            reasons = list(change.reasons) if typescript else _reasons(change, why[path])
+            reasons = _reasons(change, why[path])
             if gone:
                 reasons.append(f"no longer importable from {_file_of(target)}")
             detail = {"symbol": target, "kind": change.kind, "moved_to": sym if change.moved_from else "",
