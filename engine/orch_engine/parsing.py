@@ -485,72 +485,112 @@ def _note_operand(node, operands):
                 operands[id(call)] = family
 
 
+class _Enter:
+    """On _scan_function's stack, below a nested scope's body: once the body is walked, the
+    walk is in `scope` again."""
+    __slots__ = ("scope",)
+
+    def __init__(self, scope):
+        self.scope = scope
+
+
+# What _scan_function does with a node of each class besides walking its children (None: only that)
+(_S_NAME, _S_OPERAND, _S_CALL, _S_BRANCH, _S_HANDLER, _S_BOOLOP, _S_COMPREHENSION, _S_SCOPE, _S_LAMBDA,
+ _S_CLASS, _S_IMPORT, _S_GLOBAL, _S_NONLOCAL, _S_MATCH_NAME, _S_MATCH_REST, _S_ENTER) = range(16)
+_SCAN = {ast.Name: _S_NAME, ast.BinOp: _S_OPERAND, ast.UnaryOp: _S_OPERAND, ast.Call: _S_CALL,
+         ast.ExceptHandler: _S_HANDLER, ast.BoolOp: _S_BOOLOP, ast.comprehension: _S_COMPREHENSION,
+         ast.FunctionDef: _S_SCOPE, ast.AsyncFunctionDef: _S_SCOPE, ast.Lambda: _S_LAMBDA,
+         ast.ClassDef: _S_CLASS, ast.Import: _S_IMPORT, ast.ImportFrom: _S_IMPORT, ast.Global: _S_GLOBAL,
+         ast.Nonlocal: _S_NONLOCAL, ast.MatchAs: _S_MATCH_NAME, ast.MatchStar: _S_MATCH_NAME,
+         ast.MatchMapping: _S_MATCH_REST, _Enter: _S_ENTER}
+_SCAN.update((cls, _S_BRANCH) for cls in _BRANCHES if cls is not ast.ExceptHandler)
+
+
 def _scan_function(node, pkg):
     """One walk over a function's BODY: its Call nodes in source order, each with the scope
     it is made in, its cyclomatic complexity, and its own scope. A nested function, lambda
     or class opens a scope of its own, so what it binds never changes what a name means
     outside it; comprehensions share their scope, so a name bound in one counts as local to
-    it, which can only hide an edge."""
+    it, which can only hide an edge.
+
+    The walk is depth first from the last statement: each node's children are pushed in the
+    order of its fields and taken from the end, so calls that start at one place (f()() and
+    f()) keep that order through the sort. A nested scope's body is walked in its own scope,
+    then the parts evaluated around it (decorators, defaults, annotations, bases) in the
+    enclosing one; an _Enter on the stack restores that scope when the body is done."""
     root = _Scope()
     for p in _params(node.args):
         root.store(p)
     calls, c, operands = [], 1, {}
-    stack = [(n, root) for n in node.body]
+    sc = root
+    stack = list(node.body)
+    pop, push = stack.pop, stack.append
+    scan, child_fields, AST, Load = _SCAN, _CHILD_FIELDS, ast.AST, ast.Load
     while stack:
-        n, sc = stack.pop()
+        n = pop()
         cls = n.__class__
-        if cls is ast.Name:
-            if n.ctx.__class__ is not ast.Load:
-                sc.store(n.id)
-            continue                                  # no child nodes besides its context
-        if cls is ast.BinOp or cls is ast.UnaryOp:
-            _note_operand(n, operands)
-        if cls is ast.Call:
-            calls.append((n, sc))
-        elif cls in _BRANCHES:
-            c += 1
-            if cls is ast.ExceptHandler and n.name:
-                sc.store(n.name)
-        elif cls is ast.BoolOp:
-            c += len(n.values) - 1
-        elif cls is ast.comprehension:
-            c += 1 + len(n.ifs)
-        elif cls in _SCOPES:
-            if cls is not ast.Lambda:
-                sc.store(n.name)
-            inner = _Scope(sc, is_class=cls is ast.ClassDef)
-            if cls is not ast.ClassDef:
-                for p in _params(n.args):
-                    inner.store(p)
-            stack.extend((x, sc) for x in _outer_parts(n))
-            stack.extend((x, inner) for x in (n.body if isinstance(n.body, list) else [n.body]))
-            continue
-        elif cls in _IMPORTS:
-            for name, b in _import_binds(n, pkg):
-                if name != "*":
-                    _bind(sc.imports, name, b)
-            continue
-        elif cls is ast.Global:
-            sc.glob.update(n.names)
-            continue
-        elif cls is ast.Nonlocal:
-            sc.nonlocal_.update(n.names)
-            continue
-        elif cls is ast.MatchAs or cls is ast.MatchStar:
-            if n.name:
-                sc.store(n.name)
-        elif cls is ast.MatchMapping:
-            if n.rest:
+        what = scan.get(cls)
+        if what is not None:
+            if what == _S_NAME:
+                if n.ctx.__class__ is not Load:
+                    sc.store(n.id)
+                continue                              # no child nodes besides its context
+            if what == _S_CALL:
+                calls.append((n, sc))
+            elif what == _S_OPERAND:
+                _note_operand(n, operands)
+            elif what == _S_BRANCH:
+                c += 1
+            elif what == _S_ENTER:
+                sc = n.scope
+                continue
+            elif what == _S_BOOLOP:
+                c += len(n.values) - 1
+            elif what == _S_COMPREHENSION:
+                c += 1 + len(n.ifs)
+            elif what == _S_HANDLER:
+                c += 1
+                if n.name:
+                    sc.store(n.name)
+            elif what == _S_SCOPE or what == _S_LAMBDA or what == _S_CLASS:
+                if what != _S_LAMBDA:
+                    sc.store(n.name)
+                inner = _Scope(sc, is_class=what == _S_CLASS)
+                if what != _S_CLASS:
+                    for p in _params(n.args):
+                        inner.store(p)
+                stack.extend(_outer_parts(n))
+                push(_Enter(sc))
+                stack.extend(n.body if n.body.__class__ is list else [n.body])
+                sc = inner
+                continue
+            elif what == _S_IMPORT:
+                for name, b in _import_binds(n, pkg):
+                    if name != "*":
+                        _bind(sc.imports, name, b)
+                continue
+            elif what == _S_GLOBAL:
+                sc.glob.update(n.names)
+                continue
+            elif what == _S_NONLOCAL:
+                sc.nonlocal_.update(n.names)
+                continue
+            elif what == _S_MATCH_NAME:
+                if n.name:
+                    sc.store(n.name)
+            elif n.rest:                              # _S_MATCH_REST
                 sc.store(n.rest)
-        fields = _CHILD_FIELDS.get(cls)
+        fields = child_fields.get(cls)
         if fields is None:
-            fields = _CHILD_FIELDS[cls] = tuple(f for f in cls._fields if f != "ctx")
+            fields = child_fields[cls] = tuple(f for f in cls._fields if f != "ctx")
         for f in fields:
             v = getattr(n, f, None)
             if v.__class__ is list:
-                stack.extend((x, sc) for x in v if isinstance(x, ast.AST))
-            elif isinstance(v, ast.AST):
-                stack.append((v, sc))
+                for x in v:
+                    if isinstance(x, AST):
+                        push(x)
+            elif isinstance(v, AST):
+                push(v)
     calls.sort(key=lambda pair: (pair[0].lineno, pair[0].col_offset))
     return calls, c, root, operands
 
