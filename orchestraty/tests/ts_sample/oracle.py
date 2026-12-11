@@ -1,0 +1,55 @@
+"""The oracle of the TypeScript sample: for each scenario, the findings session B should get about
+session A's change, in the files B is changing. It was written from what each change does to
+B's file (would B's code break, or do something else, once both branches are merged?), before
+the sample was first run, and is not changed to fit what the code gives.
+
+    ORACLE[scenario id] -> [(rule, file)]
+
+`[]` means silence is expected. Only O2 to O4 are counted, and only findings about a file B is
+changing: a latent finding (a file B is not changing) is not shown, and O1 (the same file) is
+weak, for orch status only.
+"""
+CHECKOUT, SUPPORT, REPORT, AUDIT = "src/checkout.ts", "src/support.ts", "src/report.ts", "src/audit.ts"
+
+ORACLE = {
+    "P1.renamed": [],                             # calls pass arguments by position: a name is no contract
+    "P2.optional_added": [],
+    "P3.required_added": [("O3", SUPPORT)],       # refund(id, 500) lacks the reason
+    "P4.reordered": [("O3", SUPPORT)],            # transfer("shop", id, 500): "shop" is no amount
+    "P5.swapped": [("O3", SUPPORT)],              # compiles, and the money goes the other way
+    "P6.removed": [("O3", CHECKOUT)],             # charge(amount, "EUR"): one argument too many
+    "P7.type_kind": [("O3", CHECKOUT)],           # charge(amount, "EUR"): "EUR" is no number
+    "P8.made_optional": [],
+    "E1.removed": [("O4", SUPPORT)],              # the import of transfer fails
+    "E2.moved": [("O4", SUPPORT)],                # the import of refund from billing fails
+    "E3.moved_reexported": [],                    # billing still exports refund
+    "E4.alias_kept": [],                          # charge is still exported, the same function
+    "E5.alias_kept_local": [],
+    "E6.renamed": [("O4", CHECKOUT)],             # the import of charge fails
+    "E7.barrel": [("O4", AUDIT)],                 # index.ts re-exports billing.ts: the import fails
+    "D1.default_changed": [("O3", REPORT)],       # receipt(id, n) lacks the currency
+    "D2.default_removed": [("O4", REPORT)],       # import receipt from "./receipt": no default export
+    "D3.default_optional": [],
+    "C1.method_changed": [("O3", CHECKOUT)],      # ledger.post(paid, "checkout") lacks the date
+    "C2.method_not_called": [],                   # audit.ts makes a Ledger and calls balance only
+    "C3.method_removed": [("O3", AUDIT)],         # ledger.balance() is gone
+    "C4.method_added": [],
+    "C5.constructor": [("O3", AUDIT)],            # new Ledger() lacks the owner
+    "Y1.alias_equivalent": [],                    # Cents is number
+    "Y2.input_required": [("O3", CHECKOUT)],      # quote(paid, { currency: "EUR" }) lacks the region
+    "Y3.input_optional": [],
+    "Y4.input_unused_removed": [],                # checkout.ts never passes note
+    "V1.overload_added": [],
+    "V2.overload_removed_called": [("O3", AUDIT)],  # parse(text, 16): no overload takes a radix
+    "V3.overload_removed_not_called": [],         # parse(line) still has its overload
+    "R1.return_kind_arithmetic": [("O3", REPORT)],  # subtotal(prices) * 1.2 on a string
+    "R2.return_kind_text": [],                    # `${subtotal(amounts)}` takes a string as well
+    "R3.return_inferred": [("O3", REPORT)],       # amount * rate(currency) on a string
+    "X1.body": [],
+    "X2.reformatted": [],
+    "X3.new_export": [],
+    "X4.internal": [],                            # fee is not exported
+    "X5.elsewhere": [],                           # checkout.ts does not use transfer
+    "X6.same_name": [],                           # legacy.ts's charge is its own; the others are text
+    "N1.new_file": [("O3", "src/credit.ts")],     # refund(id, 100) lacks the reason
+}
