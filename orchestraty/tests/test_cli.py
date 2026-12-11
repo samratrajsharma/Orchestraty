@@ -130,7 +130,8 @@ def test_input_redirected_from_nul_is_no_terminal_to_ask_in(monkeypatch, capsys,
 
 @pytest.mark.skipif(os.name != "nt", reason="NUL counts as a terminal on Windows only")
 def test_orch_asks_nothing_with_its_input_from_nul(tmp_path):
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    from orchestraty.capture import install
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONPATH=install.launch_lines()[1])   # installed or not
     result = subprocess.run([sys.executable, "-m", "orchestraty", "init", "--no-git-hooks"], stdin=subprocess.DEVNULL,
                             capture_output=True, text=True, env=env, timeout=120, cwd=tmp_path)
     assert result.returncode == 1, result.stderr
