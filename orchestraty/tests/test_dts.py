@@ -106,6 +106,20 @@ def test_export_lists_and_defaults_name_local_declarations():
     assert set(module["exports"]) == {"pay", "default"}
 
 
+def test_an_export_list_can_name_an_export_under_another_name():
+    """A function renamed and kept under its old name: export { collect as charge } names the
+    exported collect, so charge is the same function as before, and so is a default."""
+    old = ("export function charge(amount: number): number {\n  return amount\n}\n"
+           "export function receipt(id: string): string {\n  return id\n}\nexport default receipt\n")
+    new = old.replace("function charge", "function collect") + "export { collect as charge }\n"
+    assert changes(old, new, source=True) == {"collect": ("added", "compatible", ["export added"])}
+    declared = ("export declare function charge(amount: number): number;\n"
+                "export declare function receipt(id: string): string;\nexport default receipt;\n")
+    renamed = declared.replace("function charge", "function collect") + "export { collect as charge };\n"
+    assert changes(declared, renamed) == {"collect": ("added", "compatible", ["export added"])}
+    assert set(dts.read(declared)["exports"]) == {"charge", "receipt", "default"}
+
+
 def test_the_source_fallback_reads_exports_and_skips_bodies():
     old = ("import { Money } from './money'\n"
            "const RE = /}{/g\n"
