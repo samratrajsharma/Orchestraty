@@ -13,10 +13,12 @@ there are not known, and nothing is said about them.
 
 ``compare(old, new, inputs)`` says what changed in one module's exports, each export rated:
 
-* breaking: an export removed; a parameter removed or made required (a required one added); a
-  property or method removed from an exported interface, object type or class; a required
-  property added to an interface used as an input (``inputs``: a parameter's type names it);
-  an enum member removed; a class made abstract;
+* breaking: an export removed; a parameter removed or made required (a required one added);
+  parameters reordered, or a new one placed before the others (calls pass arguments by
+  position; names say which parameter is which); an overload removed; a property or method
+  removed from an exported interface, object type or class; a required property added to an
+  interface used as an input (``inputs``: a parameter's type names it), which changes the
+  functions that take it too (``taking``); an enum member removed; a class made abstract;
 * review: a return type changed (but from one kind of value to another, below); a type changed
   or narrowed (a union that lost members), where it can be told; a required property added to
   an interface not known to be an input; a property made optional or read-only; a base class or

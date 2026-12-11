@@ -34,6 +34,12 @@ Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestr
 - `orch init` refuses a settings file whose `hooks` is not an object of lists, before writing anything, instead of a traceback or a dropped entry.
 - `--days` runs from 1 to 3650: `orch stats` and `orch feedback` crashed past that on Windows.
 - SECURITY.md says that `orch config wake` and the dashboard's wake switch change the hook entries at once, with a backup.
+- TypeScript contracts (`orch ts on`), measured on a labelled sample of two-session scenarios. On the forty the fixes below were made from, the findings that are right went from 13 of 16 to all of them, and those found from 13 of the 19 expected to 18 with the source and all 19 with the compiler. On twelve scenarios written after the fixes, 8 of 9 findings are right and 8 of the 9 expected are found (before: 6 of 7, and 6).
+  - Parameters reordered, or a new one placed before the others, are a breaking change. A reorder read as types changed, for review, and `from` and `to` swapped as no change at all.
+  - A parameter whose type now holds another kind of value (`string` to `number`) breaks the calls that pass it. A return type that does breaks the calls whose result meets arithmetic or a comparison with a number, or a member the new kind lacks (`subtotal(prices) * 1.2`), and not `` `${subtotal(prices)}` ``.
+  - A breaking change to an interface a function takes, as a required property added, reaches that function's callers, who pass an object without naming its type.
+  - A change to one method or property of a class or an interface, an enum member or a namespace's export is told only to files that name it, and an overload removed only to files whose calls pass as many arguments as it took.
+  - `export { collect as charge }`, with `collect` exported too, no longer reads as `charge` removed. In source, an overloaded function's implementation is no overload of its own, as in its declarations.
 
 ## 0.1.5 (23 November 2026)
 
