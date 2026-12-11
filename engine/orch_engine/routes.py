@@ -179,7 +179,7 @@ class _Facts:
     """The route facts of one file, read in two passes over its statements: first the apps and
     routers it makes, then the routes, mounts and URL patterns that name them."""
 
-    def __init__(self, tree, mscope, pkg):
+    def __init__(self, tree, mscope, pkg, imports=None):
         self.pkg = pkg
         self.bindings = mscope["bindings"]
         self.stores = mscope["stores"]
@@ -192,7 +192,7 @@ class _Facts:
         # the names an import anywhere in the file binds to something of fastapi, flask or django:
         # only a call through one of them can make an app or a router
         self.framework_names = {name for name, b in self.bindings.items() if _framework(b)}
-        for st in _statements(tree.body):
+        for st in _statements(tree.body) if imports is None else imports:
             if isinstance(st, (ast.Import, ast.ImportFrom)):
                 self.framework_names.update(name for name, b in _import_binds(st, pkg) if name != "*" and _framework(b))
         for st in tree.body:
@@ -200,7 +200,8 @@ class _Facts:
             if (name and isinstance(value, ast.Constant) and isinstance(value.value, str)
                     and self.stores.get(name) == 1):
                 self.constants[name] = value.value
-        self.walk(tree.body, [], "", first=True)
+        if self.framework_names:                # the first pass finds apps and routers, which need one (make)
+            self.walk(tree.body, [], "", first=True)
         self.walk(tree.body, [], "", first=False)
 
     def result(self):
@@ -471,14 +472,15 @@ class _Facts:
         return {"ref": r} if r else {"expr": _source(arg) if arg is not None else ""}
 
 
-def file_facts(tree, mscope, pkg, source=None):
+def file_facts(tree, mscope, pkg, source=None, imports=None):
     """The route facts of one parsed Python file ({} when it has none), from its syntax tree and
     the module scope the parser worked out. They are kept in ParsedFile.routes. A file whose
-    source holds none of the text a fact needs is not walked."""
+    source holds none of the text a fact needs is not walked. `imports` is every import
+    statement of the file, when the caller has them already."""
     if source is not None and not (any(m in source for m in MARKERS)
                                    or ("@" in source and any(f".{a}(" in source for a in ROUTE_ATTRS))):
         return {}
-    return _Facts(tree, mscope, pkg).result()
+    return _Facts(tree, mscope, pkg, imports).result()
 
 
 # ------------------------------------------------------------------------------ linking

@@ -353,3 +353,35 @@ def test_capture_names_and_apps_in_the_diff():
     d = routes.diff([r("/health", "a.py::up")], [r("/health", "a.py::up", app="b.py::admin")])
     assert [(c["from"]["app"], c["to"]["app"]) for c in d["changed"]] == [("a.py::app", "b.py::admin")]
     assert routes.pattern("/x/{a:path}/<int:b>/<c>/(?P<d>[0-9]+)") == "/x/{:path}/<int:>/<>/(?P<>[0-9]+)"
+
+
+_NO_FRAMEWORK = "from .api import router\n\n\n@router.get('/items')\ndef items():\n    return []\n"
+_FRAMEWORKS = [
+    "from fastapi import APIRouter, FastAPI\n\napp = FastAPI()\nr = APIRouter(prefix='/v1')\n\n\n"
+    "@r.get('/x')\ndef x():\n    return 1\n\n\napp.include_router(r)\n",
+    "import flask\n\nbp = flask.Blueprint('b', __name__)\n\n\ndef make():\n    from flask import Flask\n"
+    "    app = Flask(__name__)\n    app.register_blueprint(bp, url_prefix='/b')\n    return app\n",
+    "from django.urls import include, path\n\nurlpatterns = [path('a/', include('app.urls'))]\n",
+]
+
+
+def test_a_file_that_imports_no_framework_is_walked_once(monkeypatch):
+    """No app or router is made without an import of fastapi, flask or django, so the pass that
+    looks for them is left out; a route on an imported router is found all the same."""
+    from orch_engine.parsing import parse_python
+    made, real = [], routes._Facts.make
+    monkeypatch.setattr(routes._Facts, "make", lambda self, st, scopes: (made.append(st), real(self, st, scopes))[1])
+    facts = parse_python("app/items.py", _NO_FRAMEWORK).routes
+    assert facts["routes"][0]["attr"] == "get" and facts["routes"][0]["on"][0] == "import" and made == []
+    assert parse_python("app/x.py", _FRAMEWORKS[0]).routes["objects"] and made
+
+
+def test_the_parser_s_imports_give_the_facts_the_file_s_own_walk_gives():
+    import ast
+    from orch_engine.parsing import _module_scope
+    for text in [_NO_FRAMEWORK] + _FRAMEWORKS:
+        tree = ast.parse(text)
+        mscope = _module_scope(tree, ["app"])
+        imports = [n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))]
+        facts = routes.file_facts(tree, mscope, ["app"], text)
+        assert facts and routes.file_facts(tree, mscope, ["app"], text, imports) == facts, text
