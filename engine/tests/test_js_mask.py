@@ -63,3 +63,38 @@ def test_components_are_masked_as_they_were(monkeypatch):
     for text in texts:
         assert parsing._js_mask(text) == _ref_js_mask(text), text[:80]
     assert len(texts) > 20
+
+
+def _ref_js_complexity(masked_body):
+    import re
+    c = 1
+    for kw in ("if", "for", "while", "case", "catch"):
+        c += len(re.findall(r"\b" + kw + r"\b", masked_body))
+    c += masked_body.count("&&") + masked_body.count("||") + masked_body.count("??")
+    c += len(re.findall(r"(?<![?])\?(?![.?])", masked_body))
+    return max(1, c)
+
+
+def _ref_js_text_hash(text):
+    return parsing._digest(parsing._JS_NORM.sub(lambda m: m.group(1) or "", text))
+
+
+def test_complexity_text_hashes_and_lines_are_what_they_were(monkeypatch):
+    """A symbol's complexity counts each branch word as the five searches did, its text hash keeps
+    strings and drops comments and whitespace as the function did, and a symbol's lines are the
+    newlines before it, counted."""
+    monkeypatch.syspath_prepend(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "benchmarks"))
+    import index_bench
+    texts = [text for rel, text in index_bench.files(600, 3, packages=2, modules=6) if rel.endswith(".ts")]
+    texts += ["if(a){for(;;){}}else if(b) while(c) switch(d){case 1: try{}catch(e){}} a?b:c; a?.b; a??b; " * 3,
+              "elseif iffy forever catcher cases 'if' /* while */ // for\n `case ${x ? y : z}`"]
+    for text in texts:
+        masked = parsing._js_mask(text)
+        for a in range(0, len(masked), 17):
+            assert parsing._js_complexity(masked[a:a + 300]) == _ref_js_complexity(masked[a:a + 300]), text[:60]
+        assert parsing._js_text_hash(text) == _ref_js_text_hash(text)
+        pf = parsing.parse_js("web/c.ts", text, "typescript")
+        for sym in pf.symbols:
+            lines = text.split("\n")
+            assert "\n".join(lines[sym.start_line - 1:sym.end_line]) == sym.code
+            assert sym.name in lines[sym.start_line - 1], (sym.name, sym.start_line)
