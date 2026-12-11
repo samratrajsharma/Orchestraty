@@ -343,7 +343,8 @@ def meets(toks, k, condition, named):
     ["any"], every use; ["member", m], a use in a file that names m (`named`: names(toks));
     ["at", m, c], one in a file that names m, where a call of .m(...) meets c or none is
     there to tell; ["args_at_least", n], a call that passes n arguments or more; ["operand",
-    kind], a call whose result meets arithmetic or a comparison with a number;
+    kind], a call whose result meets arithmetic or a comparison with a number; ["args_between",
+    low, high], a call that passes from low to high arguments (high None: no end);
     ["result_member"], a call whose result is used through a member. A use that is not a call,
     or a call that spreads its arguments, meets every condition about calls: what it does is
     not known. So does a condition this version does not know."""
@@ -356,7 +357,7 @@ def meets(toks, k, condition, named):
         spots = [i for i in range(1, len(toks)) if toks[i][:2] == ("id", condition[1])
                  and toks[i - 1][:2] in (("p", "."), ("p", "?."))]
         return not spots or any(meets(toks, i, condition[2], named) for i in spots)
-    if what not in ("args_at_least", "operand", "result_member"):
+    if what not in ("args_at_least", "args_between", "operand", "result_member"):
         return True
     call = _call(toks, k)
     if call is None:
@@ -368,6 +369,8 @@ def meets(toks, k, condition, named):
     if what == "result_member":
         return _result_member(toks, end)
     count = _arguments(toks, start, end)
+    if what == "args_between":
+        return count is None or (condition[1] <= count and (condition[2] is None or count <= condition[2]))
     return count is None or count >= condition[1]
 
 

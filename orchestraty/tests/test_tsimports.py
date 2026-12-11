@@ -141,3 +141,14 @@ def test_a_call_that_passes_an_argument_counts_for_a_change_to_it():
               "src/c.ts": 'import { Ledger } from "./ledger"\nexport const c = new Ledger()\n'}
     _, imports = copy(method)
     assert imports.uses("src/ledger.ts", "Ledger", [["at", "total", ["operand", "number"]]]) == {"src/a.ts": [2]}
+
+
+def test_an_overload_removed_counts_for_the_calls_of_its_arity():
+    files = {"src/parse.ts": "export function parse(t: string, radix?: number) { return parseInt(t, radix) }\n",
+             "src/one.ts": 'import { parse } from "./parse"\nexport const n = ["1"].map((line) => parse(line))\n',
+             "src/two.ts": 'import { parse } from "./parse"\nexport const hex = (t: string) => parse(t, 16)\n',
+             "src/passed.ts": 'import { parse } from "./parse"\nexport const all = ["1"].map(parse)\n'}
+    _, imports = copy(files)
+    assert imports.uses("src/parse.ts", "parse", [["args_between", 2, 2]]) == {"src/two.ts": [2], "src/passed.ts": [2]}
+    assert imports.uses("src/parse.ts", "parse", [["args_between", 1, None]]) == {
+        "src/one.ts": [2], "src/two.ts": [2], "src/passed.ts": [2]}

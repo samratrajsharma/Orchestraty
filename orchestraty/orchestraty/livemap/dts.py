@@ -534,6 +534,8 @@ class _Reader:
                 sig, j = self.signature(i, b)
                 if self.v(j) == "{":
                     j = self.close(j)
+                    if sig is not None:
+                        sig["implementation"] = True
                 i = self.member_end(j, b)
                 if sig is None or private:
                     continue
@@ -570,6 +572,8 @@ class _Reader:
                 "get" in mods and "set" not in mods), "type": typ, "sigs": [], "static": "static" in mods, "line": line}
             if i == start:
                 i += 1
+        for m in out.values():
+            _overloaded(m)
         return out
 
     def member_end(self, i, b):
@@ -631,6 +635,8 @@ class _Reader:
         sig, j = self.signature(i, self.n)
         if self.v(j) == "{":
             j = self.close(j)
+            if sig is not None:
+                sig["implementation"] = True
         elif self.v(j) == ";":
             j += 1
         if sig is None:
@@ -840,6 +846,8 @@ class _Reader:
                 i = max(end, i + 1)
                 continue
             i = self.statement_end(i + 1)
+        for d in list(exports.values()) + list(locals_.values()):
+            _overloaded(d)
         for exported, local in aliases:
             if local in locals_:
                 exports[exported] = locals_[local]
@@ -973,6 +981,15 @@ class _Reader:
         return max(end, i + 1)
 
 
+def _overloaded(d):
+    """A function or method declared by overloads (source): its implementation's signature, the
+    one with a body, cannot be called from outside, so it is left out."""
+    sigs = d.get("sigs") or []
+    declared = [s for s in sigs if not s.get("implementation")]
+    if declared and len(declared) < len(sigs):
+        d["sigs"] = declared
+
+
 def read(text, source=False):
     """The module a declaration file (or, with source, a .ts file) declares: {"exports", "imports",
     "stars"}. Never raises: what it cannot read is left out."""
@@ -1029,6 +1046,8 @@ class _Found:
     * ``["at", m, condition]``: a use in a file that names ``m`` where a call of ``.m(...)``
       meets the condition (one for a call, below), or that has no such call to tell by;
     * ``["args_at_least", n]``: a call that passes ``n`` arguments or more;
+    * ``["args_between", low, high]``: a call that passes from ``low`` to ``high`` arguments
+      (``high`` None: no end);
     * ``["operand", kind]``: a call whose result meets arithmetic or a comparison that only
       ``kind`` ("number" or "bigint") takes;
     * ``["result_member"]``: a call whose result is used through a member (``f().length``).
@@ -1169,6 +1188,13 @@ def _signature(old, new, owner=""):
     return found
 
 
+def _arity(sig):
+    """["args_between", low, high]: how many arguments a call of this signature can pass."""
+    params = [p for p in sig["params"] if p["name"] != "this"]
+    low = sum(1 for p in params if not p["optional"] and not p["rest"])
+    return ["args_between", low, None if any(p["rest"] for p in params) else len(params)]
+
+
 def _sig_text(sig):
     params = ", ".join(("..." if p["rest"] else "") + p["name"] + ("?" if p["optional"] else "")
                        + (f": {p['type']['text']}" if p["type"]["text"] else "") for p in sig["params"])
@@ -1177,8 +1203,8 @@ def _sig_text(sig):
 
 def _signatures(old, new, owner=""):
     """Overloads: identical signatures match first; each other old signature against the new
-    one it fares best with. An old overload left without one was removed; a new one is
-    compatible."""
+    one it fares best with. An old overload left without one was removed, which breaks the
+    calls that pass as many arguments as it took; a new one is compatible."""
     pre = f"{owner}: " if owner else ""
     found = _Found()
     if not old and not new:
@@ -1194,7 +1220,7 @@ def _signatures(old, new, owner=""):
         return _RANK[f.verdict], len(f.found)
     for o in old_left:
         if not new_left:
-            found.add(BREAKING, f"{pre}overload {_sig_text(o)} removed")
+            found.add(BREAKING, f"{pre}overload {_sig_text(o)} removed", _arity(o))
             continue
         best = min(new_left, key=lambda n: fares(o, n))
         new_left.remove(best)
