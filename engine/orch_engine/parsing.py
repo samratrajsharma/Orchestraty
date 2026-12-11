@@ -104,41 +104,65 @@ def _bind(table, name, binding):
 # docstring removed, and comments gone by construction. So reformatting, comment edits and
 # docstring edits never change it, while a logic change always does.
 _NORM_SKIP_FIELDS = frozenset(("kind", "type_comment"))
-_NORM_FIELDS = {}                # node class -> its fields, without the skipped ones
+_LEAF = object()                 # in _NORMS: a value that is not a node, written as its repr()
+_NORMS = {str: _LEAF, int: _LEAF, float: _LEAF, complex: _LEAF, bytes: _LEAF, bool: _LEAF,
+          type(...): _LEAF}      # value class -> the function that writes a node of it, or _LEAF
 
-
-def _norm(node, out, skip):
-    """Append a canonical text form of the AST node `node` to `out`. Fields that are None or
-    empty are left out, so a field a newer Python adds (type_params) changes nothing; a
-    string's u prefix (Constant.kind) is ignored. Nodes whose id() is in `skip` are left out."""
-    cls = node.__class__
-    fields = _NORM_FIELDS.get(cls)
-    if fields is None:
-        fields = _NORM_FIELDS[cls] = tuple(f for f in cls._fields if f not in _NORM_SKIP_FIELDS)
-    out.append(cls.__name__ + "(")
-    for name in fields:
-        value = getattr(node, name, None)
-        if value is None:
-            continue
-        if isinstance(value, ast.AST):
-            if name == "ctx":
-                out.append(value.__class__.__name__)       # Load, Store or Del: no fields
-            else:
-                out.append(name + "=")
-                _norm(value, out, skip)
-        elif value.__class__ is list:
-            if value:
-                out.append(name + "=[")
-                for item in value:
-                    if not isinstance(item, ast.AST):
-                        out.append(repr(item) + ",")
+# The canonical form of a node, written by a function made for its class from its fields
+# (_norm_function). For each field that is not None: a node as "name=" and its own form, but a
+# context (ctx: Load, Store, Del) as its class name alone; a non-empty list as "name=[", each
+# item and a comma, "]", where an item that is not a node is its repr() and a node whose id()
+# is in `skip` is left out; anything else as "name=" and its repr(). The whole node is
+# "Class(" and its fields and ")". Each node is written by a call of its own, so a tree too
+# deep to walk raises RecursionError from the same depth as a walk always did.
+_NORM_FIELD = """
+    v = node.{field}
+    if v is not None:
+        c = v.__class__
+        if c is list:
+            if v:
+                append({list_prefix!r})
+                for item in v:
+                    fn = get(item.__class__) or make(item.__class__)
+                    if fn is leaf:
+                        append(repr(item) + ",")
                     elif skip is None or id(item) not in skip:
-                        _norm(item, out, skip)
-                        out.append(",")
-                out.append("]")
+                        fn(item, append, skip)
+                        append(",")
+                append("]")
         else:
-            out.append(name + "=" + repr(value))
-    out.append(")")
+            fn = get(c) or make(c)
+            if fn is leaf:
+                append({prefix!r} + repr(v))
+            else:
+                {node}
+"""
+
+
+def _norm_function(cls):
+    """The function that writes a node of class `cls` in canonical form (see above) by calling
+    append(text), or _LEAF for a class that is not a node; made once and kept in _NORMS."""
+    if not issubclass(cls, ast.AST):
+        _NORMS[cls] = _LEAF
+        return _LEAF
+    source = ["def norm(node, append, skip, get=_NORMS.get, make=_norm_function, leaf=_LEAF):",
+              "    append(%r)" % (cls.__name__ + "(")]
+    for field in cls._fields:
+        if field in _NORM_SKIP_FIELDS:
+            continue
+        node = "append(c.__name__)" if field == "ctx" else "append(%r)\n                fn(v, append, skip)" % (
+            field + "=")
+        source.append(_NORM_FIELD.format(field=field, list_prefix=field + "=[", prefix=field + "=", node=node))
+    source.append("    append(')')")
+    namespace = {"_NORMS": _NORMS, "_norm_function": _norm_function, "_LEAF": _LEAF}
+    exec(compile("\n".join(source), "<orch_engine.parsing normaliser of %s>" % cls.__name__, "exec"), namespace)
+    _NORMS[cls] = namespace["norm"]
+    return _NORMS[cls]
+
+
+for _cls in list(vars(ast).values()):            # the parser's node classes, made at import
+    if isinstance(_cls, type) and issubclass(_cls, ast.AST) and _cls.__module__ == "ast":
+        _norm_function(_cls)
 
 
 def _digest(text):
@@ -146,13 +170,14 @@ def _digest(text):
 
 
 def _tree_hash(nodes, skip=None, fallback=""):
-    """Hash of a list of statements in canonical form (see _norm)."""
+    """Hash of a list of statements in canonical form (see _norm_function)."""
     out = ["["]
+    append = out.append
     try:
         for item in nodes:
             if skip is None or id(item) not in skip:
-                _norm(item, out, skip)
-                out.append(",")
+                (_NORMS.get(item.__class__) or _norm_function(item.__class__))(item, append, skip)
+                append(",")
     except RecursionError:
         # pathologically deep nesting: the text without whitespace stands in for the tree
         return _digest("text:" + "".join(fallback.split()))
