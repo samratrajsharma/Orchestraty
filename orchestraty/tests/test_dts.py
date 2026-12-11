@@ -6,7 +6,13 @@ from orchestraty.livemap import dts
 def changes(old, new, source=False):
     """{export: (kind, verdict, reasons)} between two versions of one module."""
     a, b = dts.read(old, source), dts.read(new, source)
-    return {name: (kind, verdict, reasons) for name, kind, verdict, reasons in dts.compare(a, b)}
+    return {name: (kind, verdict, reasons) for name, kind, verdict, reasons, _breaks in dts.compare(a, b)}
+
+
+def breaks(old, new, source=False):
+    """{export: {breaking reason: [condition]}} between two versions of one module."""
+    a, b = dts.read(old, source), dts.read(new, source)
+    return {name: found for name, _kind, _verdict, _reasons, found in dts.compare(a, b) if found}
 
 
 def test_a_parameter_removed_or_made_required_is_breaking():
@@ -98,6 +104,32 @@ def test_classes_methods_constructors_and_accessors():
     assert changes(old, old.replace("private secret;", "private other;")) == {}        # private: not the API
     assert changes(old, old.replace("export declare class", "export declare abstract class")) == {
         "Cart": ("modified", "breaking", ["made abstract"])}
+
+
+def test_a_breaking_change_to_one_member_breaks_the_files_that_name_it():
+    """Which uses each breaking reason breaks: a method's or a property's change, only the files
+    that name that member; the constructor, an export removed or a required property added to
+    an input, every use."""
+    old = ("export declare class Ledger {\n    post(amount: number, memo: string): void;\n    balance(): number;\n"
+           "    readonly owner: string;\n}\n"
+           "export interface Opts {\n    currency: string;\n    note?: string;\n}\n"
+           "export declare function quote(amount: number, opts: Opts): string;\n"
+           "export declare enum Color {\n    Red = 0,\n    Green = 1\n}\n"
+           "export declare namespace Util {\n    function fmt(n: number): string;\n}\n"
+           "export declare function gone(): void;\n")
+    new = (old.replace("post(amount: number, memo: string)", "post(amount: number, memo: string, at: Date)")
+              .replace("    readonly owner: string;\n", "    constructor(owner: string);\n")
+              .replace("    note?: string;\n", "    region: string;\n")
+              .replace("    Green = 1\n", "").replace("fmt(n: number)", "fmt(n: number, sep: string)")
+              .replace("export declare function gone(): void;\n", ""))
+    assert breaks(old, new) == {
+        "Ledger": {"constructor: required parameter owner added": [["any"]],
+                   "Ledger.post: required parameter at added": [["member", "post"]],
+                   "property Ledger.owner removed": [["member", "owner"]]},
+        "Opts": {"property Opts.note removed": [["member", "note"]], "required property Opts.region added": [["any"]]},
+        "Color": {"member Green removed": [["member", "Green"]]},
+        "Util": {"fmt: required parameter sep added": [["member", "fmt"]]},
+        "gone": {"export removed": [["any"]]}}
 
 
 def test_overloads_consts_enums_namespaces_and_reexports():

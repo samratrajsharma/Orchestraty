@@ -19,7 +19,6 @@ pytestmark = pytest.mark.heavy        # git-heavy: the quick Windows run in CI l
 _BOTH = {
     "P7.type_kind": "a parameter's type changed from string to number is for review",
     "R1.return_kind_arithmetic": "a return type changed is for review, whatever the caller does with the result",
-    "C2.method_not_called": "a change to one method counts in every file that uses the class",
     "V3.overload_removed_not_called": "an overload removed counts in every file that uses the function, "
                                       "whatever its calls pass",
     "Y2.input_required": "a change to an input interface reaches the files that import it, not the callers of "
@@ -27,8 +26,8 @@ _BOTH = {
 }
 WRONG = {"fallback": dict(_BOTH, **{"R3.return_inferred": "the return type is not written in the source"}),
          "compiler": dict(_BOTH, **{"R3.return_inferred": "a return type changed is for review"})}
-# Pinned at the last measurement: on both paths 15 of the 17 findings are right, 15 of the 19 found.
-FLOORS = {"fallback": {"precision": 15 / 17, "recall": 15 / 19}, "compiler": {"precision": 15 / 17, "recall": 15 / 19}}
+# Pinned at the last measurement: on both paths 15 of the 16 findings are right, 15 of the 19 found.
+FLOORS = {"fallback": {"precision": 15 / 16, "recall": 15 / 19}, "compiler": {"precision": 15 / 16, "recall": 15 / 19}}
 
 
 @pytest.fixture(scope="module", params=["fallback", "compiler"])

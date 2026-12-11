@@ -393,7 +393,8 @@ class LiveMap:
         for c in self.ts.changes(sid, view.worktree, view.base, view.repo_key, ts_files, content):
             view.symbols[c["symbol"]] = SymbolChange(
                 c["symbol"], c["kind"], "signature" if c["kind"] == "modified" else "", c["contract"], list(c["reasons"]),
-                c["file"], [c["line"], c["line"]] if c["line"] else [], language="typescript", heuristic=c["heuristic"])
+                c["file"], [c["line"], c["line"]] if c["line"] else [], breaks=c.get("breaks"), language="typescript",
+                heuristic=c["heuristic"])
 
     def _refresh_cloud(self, sid):
         """A cloud branch's view: the files and functions changed from its base commit to its
