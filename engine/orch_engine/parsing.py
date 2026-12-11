@@ -1150,23 +1150,22 @@ def _brace_span(masked, open_brace):
     return len(masked)
 
 
-def _line_of(source, pos):
-    return source.count("\n", 0, pos) + 1
+_JS_BRANCH_WORDS = re.compile(r"\b(?:if|for|while|case|catch)\b")   # whole words: no two of them overlap
+_JS_TERNARY = re.compile(r"(?<![?])\?(?![.?])")
 
 
 def _js_complexity(masked_body):
-    c = 1
-    for kw in ("if", "for", "while", "case", "catch"):
-        c += len(re.findall(r"\b" + kw + r"\b", masked_body))
+    c = 1 + len(_JS_BRANCH_WORDS.findall(masked_body))
     c += masked_body.count("&&") + masked_body.count("||") + masked_body.count("??")
-    c += len(re.findall(r"(?<![?])\?(?![.?])", masked_body))   # ternary ?
+    c += len(_JS_TERNARY.findall(masked_body))   # ternary ?
     return max(1, c)
 
 
 def _js_text_hash(text):
     """Hash of a symbol's text with comments and whitespace removed, string contents kept.
-    A reformat that changes tokens (added parentheses, a trailing comma) still shows."""
-    return _digest(_JS_NORM.sub(lambda m: m.group(1) or "", text))
+    A reformat that changes tokens (added parentheses, a trailing comma) still shows. (The
+    template keeps a string, group 1, and gives "" where that group took no part.)"""
+    return _digest(_JS_NORM.sub(r"\1", text))
 
 
 def _js_items(clause):
@@ -1261,7 +1260,7 @@ def parse_js(rel_path, source, language):
             continue
         body_end = _brace_span(masked, brace)
         class_spans.append((m.start(), body_end))
-        s0, s1 = _line_of(source, m.start()), _line_of(source, body_end)
+        s0, s1 = line_at(m.start()), line_at(body_end)
         spans.append((s0, s1))
         cls = Symbol(
             id=f"{rel_path}::{cname}", name=cname, qualname=cname, kind="class",
@@ -1279,7 +1278,7 @@ def parse_js(rel_path, source, language):
             mpos = brace + 1 + mm.start(1)
             mbrace = brace + 1 + mm.end() - 1     # the '{' captured at end of _JS_METHOD
             mend = _brace_span(masked, mbrace)
-            ms0, ms1 = _line_of(source, mpos), _line_of(source, mend)
+            ms0, ms1 = line_at(mpos), line_at(mend)
             method_lines.update(range(ms0, ms1 + 1))
             mcode = "\n".join(lines[ms0 - 1:ms1])
             meth = Symbol(
@@ -1304,7 +1303,7 @@ def parse_js(rel_path, source, language):
         if brace == -1 or brace - m.end() > 400:
             continue
         bend = _brace_span(masked, brace)
-        s0, s1 = _line_of(source, m.start()), _line_of(source, bend)
+        s0, s1 = line_at(m.start()), line_at(bend)
         spans.append((s0, s1))
         code = "\n".join(lines[s0 - 1:s1])
         fn = Symbol(
@@ -1328,7 +1327,7 @@ def parse_js(rel_path, source, language):
             semi = masked.find(";", arrow); nl = masked.find("\n", arrow)
             cand = [x for x in (semi, nl) if x != -1]
             bend = min(cand) if cand else len(masked)   # expression body
-        s0, s1 = _line_of(source, m.start()), _line_of(source, bend)
+        s0, s1 = line_at(m.start()), line_at(bend)
         spans.append((s0, s1))
         code = "\n".join(lines[s0 - 1:s1])
         fn = Symbol(
