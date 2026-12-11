@@ -33,6 +33,7 @@ MAX_EXTENDS = 8
 _ARITHMETIC = {"-", "*", "/", "%"}                 # "**" is two "*"; a "+" takes a string too
 _COMPARE = {"<", ">"}                              # with a number: "<=" is "<", "="
 _COMMON = {"toString", "valueOf", "toLocaleString"}    # members every primitive has
+FILE_WIDE = ("member", "at")                       # conditions on the file, not on one use of it
 _COMMENT = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.S)
 _TRAILING_COMMA = re.compile(r'"(?:\\.|[^"\\])*"|,(\s*[}\]])', re.S)
 
@@ -455,9 +456,13 @@ class Imports:
                 else:
                     continue
                 toks = self.spliced(path)
-                for k in _occurrences(toks, local, member):
-                    if conditions is None or any(meets(toks, k, c, self.named(path)) for c in conditions):
-                        lines.add(toks[k][2])
+                found = _occurrences(toks, local, member)
+                if conditions is not None and found:
+                    whole = [c for c in conditions if c[0] in FILE_WIDE]      # the same for every use: once
+                    if not any(meets(toks, found[0], c, self.named(path)) for c in whole):
+                        each = [c for c in conditions if c[0] not in FILE_WIDE]
+                        found = [k for k in found if any(meets(toks, k, c, self.named(path)) for c in each)]
+                lines.update(toks[k][2] for k in found)
             if lines:
                 out[path] = sorted(lines)
         return out
