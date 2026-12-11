@@ -161,9 +161,10 @@ def expected(scenarios):
 
 
 def metrics(rows, scenarios):
-    """Each scenario, rule and file once. A cell found that the oracle does not hold is false;
-    one it holds that is not found, missed."""
-    found, wanted = cells(rows), expected(scenarios)
+    """Each scenario, rule and file once, for the rows of these scenarios. A cell found that the
+    oracle does not hold is false; one it holds that is not found, missed."""
+    ids = {s.id for s in scenarios}
+    found, wanted = {c for c in cells(rows) if c[0] in ids}, expected(scenarios)
     right = found & wanted
     return {"scenarios": len(scenarios), "expected": len(wanted), "found": len(found), "right": len(right),
             "false": sorted(found - wanted), "missed": sorted(wanted - found),
