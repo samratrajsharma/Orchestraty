@@ -284,3 +284,22 @@ def test_statements_and_their_suites_are_walked_as_they_were():
             assert [id(x) for x in parsing._block_suites(s)] == [id(x) for x in _ref_block_suites(s)], (name, s)
         statements += len(new)
     assert statements > 20000
+
+
+def test_signature_hashes_and_argument_shapes_are_what_they_were():
+    """A signature's hash is the hash of its JSON with sorted keys, as json.dumps writes it; a
+    call's argument shape counts its keywords as it did when it passes none."""
+    import json
+    sigs = shapes = 0
+    for name, text in _corpus():
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                sig = (parsing._class_signature(node) if isinstance(node, ast.ClassDef)
+                       else parsing._function_signature(node))
+                assert parsing._sig_hash(sig) == _ref_digest(json.dumps(sig, sort_keys=True)), name
+                sigs += 1
+            elif isinstance(node, ast.Call):
+                keywords = tuple(sorted(k.arg for k in node.keywords if k.arg is not None))
+                assert parsing.arg_shape(node)[2:] == (keywords, any(k.arg is None for k in node.keywords)), name
+                shapes += 1
+    assert parsing._sig_hash({}) == "" and sigs > 3000 and shapes > 10000
