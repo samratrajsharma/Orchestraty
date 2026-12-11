@@ -5,7 +5,8 @@ fallback, and with the compiler (the pinned TypeScript in tests/fixtures/ts, whi
 with npm ci; skipped without it, unless ORCH_TS_REQUIRED is set). Each scenario is a test of its
 own, one a path still gets wrong is expected to fail (and fails the run once it passes), no
 finding about TypeScript may be strong, and precision and recall must stay at or above the floors
-pinned at the last measurement. Run with -s for the table."""
+pinned at the last measurement, for the first forty scenarios (the fixes were made from them) and
+for the twelve held out from the fixes, apart. Run with -s for the tables."""
 import os
 
 import pytest
@@ -16,10 +17,21 @@ from ts_sample.oracle import ORACLE
 pytestmark = pytest.mark.heavy        # git-heavy: the quick Windows run in CI leaves it to the full run
 
 # What each path still gets wrong, and why.
-WRONG = {"fallback": {"R3.return_inferred": "the return type is not written in the source"}, "compiler": {}}
-# Pinned at the last measurement: every finding right, 18 of the 19 found with the fallback and
-# all 19 with the compiler.
-FLOORS = {"fallback": {"precision": 1.0, "recall": 18 / 19}, "compiler": {"precision": 1.0, "recall": 1.0}}
+_HELD_OUT = {
+    "H3.result_passed_on": "a result is followed into arithmetic and members, not into the function it is passed to",
+    "H4.input_read_only": "a required property added to an input counts in every file that imports the input, "
+                          "though one that only reads it does not break",
+}
+WRONG = {"fallback": dict(_HELD_OUT, **{"R3.return_inferred": "the return type is not written in the source"}),
+         "compiler": dict(_HELD_OUT)}
+GROUPS = {"first forty": catalog.SCENARIOS, "held out": catalog.HELD_OUT}
+# Pinned at the last measurement. The first forty: every finding right, 18 of the 19 expected found
+# with the fallback, all 19 with the compiler. Held out: 8 of the 9 findings right, 8 of the 9
+# expected found, on both paths.
+FLOORS = {("fallback", "first forty"): {"precision": 1.0, "recall": 18 / 19},
+          ("compiler", "first forty"): {"precision": 1.0, "recall": 1.0},
+          ("fallback", "held out"): {"precision": 8 / 9, "recall": 8 / 9},
+          ("compiler", "held out"): {"precision": 8 / 9, "recall": 8 / 9}}
 
 
 @pytest.fixture(scope="module", params=["fallback", "compiler"])
@@ -30,10 +42,10 @@ def played(request, tmp_path_factory):
             raise RuntimeError(f"ORCH_TS_REQUIRED is set but {run.TSC} is missing: run npm ci in tests/fixtures/ts")
         pytest.skip("no pinned TypeScript compiler: run npm ci in tests/fixtures/ts")
     with run.isolated(tmp_path_factory.mktemp(f"ts-sample-{path}"), compiler=path == "compiler") as tmp:
-        return path, run.run(catalog.SCENARIOS, tmp)
+        return path, run.run(catalog.ALL, tmp)
 
 
-@pytest.mark.parametrize("sid", [s.id for s in catalog.SCENARIOS])
+@pytest.mark.parametrize("sid", [s.id for s in catalog.ALL])
 def test_scenario(played, sid, request):
     path, result = played
     if sid in WRONG[path]:
@@ -48,9 +60,10 @@ def test_each_run_took_its_path_and_no_finding_is_strong(played):
     assert [row for row in result["rows"] if row["strength"] == "strong"] == []
 
 
-def test_precision_and_recall_hold_their_floors(played):
+@pytest.mark.parametrize("group", GROUPS)
+def test_precision_and_recall_hold_their_floors(played, group):
     path, result = played
-    print("\n" + run.table({path: result}, catalog.SCENARIOS))
-    figures = run.metrics(result["rows"], catalog.SCENARIOS)
-    for name, floor in FLOORS[path].items():
+    print(f"\n{group}:\n" + run.table({path: result}, GROUPS[group]))
+    figures = run.metrics(result["rows"], GROUPS[group])
+    for name, floor in FLOORS[(path, group)].items():
         assert figures[name] >= floor - 1e-9, (name, figures[name], floor)
