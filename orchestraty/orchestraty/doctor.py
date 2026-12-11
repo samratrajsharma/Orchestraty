@@ -400,6 +400,12 @@ def _running_version(state):
     return version if isinstance(version, str) else None
 
 
+def _started_by(state, proc):
+    """Whether the running coordinator is the process `proc` doctor started, or its child: a
+    virtual environment's python.exe on Windows is a launcher that runs the interpreter as one."""
+    return proc.pid in (_info(state, "pid"), _info(state, "parent"))
+
+
 def _held(state):
     """Whether another process holds the coordinator's lock."""
     lock = Lock(state.lock)
@@ -452,7 +458,7 @@ def coordinator_check(state, seconds=START_SECONDS):
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kwargs)
     while time.monotonic() - started < seconds and proc.poll() is None:
         # its own, not one a hook started meanwhile, which holds the lock: then this one leaves (ALREADY_RUNNING)
-        if hook.coordinator_alive(state.root, time.time()) and _info(state, "pid") == proc.pid:
+        if hook.coordinator_alive(state.root, time.time()) and _started_by(state, proc):
             took = time.monotonic() - started
             if not _stop(state, seconds):
                 return ok(f"coordinator: starts ({took:.1f} s); it stops by itself when idle")

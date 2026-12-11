@@ -1223,7 +1223,8 @@ def _logger(state):
 
 
 def _write_info(state):
-    info = {"pid": os.getpid(), "started": time.time(), "version": __version__, "python": sys.executable}
+    info = {"pid": os.getpid(), "parent": os.getppid(), "started": time.time(), "version": __version__,
+            "python": sys.executable}                  # parent: a launcher orch doctor started, say
     tmp = state.info + ".orch-tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(info, fh)

@@ -162,6 +162,26 @@ def test_doctor_leaves_running_a_coordinator_a_hook_started_meanwhile(state_root
             started_by_hook.wait()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="a shell script stands in for the launcher; on Windows the smoke test runs "
+                                            "a virtual environment's own")
+def test_doctor_knows_the_coordinator_it_started_through_a_launcher(state_root, tmp_path):
+    """A virtual environment's python.exe on Windows is a launcher that runs the real interpreter
+    as its child, so the coordinator's process id is not the one doctor started. Doctor still
+    knows it for its own: it neither waits out its time nor takes it for a failure."""
+    from orchestraty.capture import install
+    python, path = install.launch_lines(sys.executable)
+    launcher = tmp_path / "python-launcher"
+    launcher.write_text(f'#!/bin/sh\n"{python}" "$@"\nexit $?\n', encoding="utf-8")   # a child, not exec
+    launcher.chmod(0o755)
+    hooks_folder = state_root / "hooks"
+    hooks_folder.mkdir(parents=True)
+    (hooks_folder / "launch.txt").write_text(f"{launcher}\n{path}\n", encoding="utf-8")
+    began = time.monotonic()
+    check = doctor.coordinator_check(State(), seconds=10)
+    assert check.kind == "ok" and "starts" in check.text, check
+    assert time.monotonic() - began < 9
+
+
 def test_a_coordinator_that_meets_a_newer_record_says_so(state_root, tmp_path):
     from orchestraty.coordinator import main as cmain
     assert doctor.NEWER_RECORD == cmain.NEWER_RECORD
