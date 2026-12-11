@@ -5,6 +5,7 @@ import posixpath
 import re
 from collections import defaultdict
 
+from . import collector
 from .parsing import AMBIGUOUS, call_name, site_args
 
 PYTHON = "python"
@@ -679,6 +680,13 @@ def _after_receiver(shape):
 
 
 def build_graph(parsed_files):
+    """The code graph of these parsed files (see CodeGraph), built with the cycle collector
+    paused (see collector)."""
+    with collector.paused():
+        return _build_graph(parsed_files)
+
+
+def _build_graph(parsed_files):
     g = CodeGraph()
     for pf in parsed_files:
         g.add_node(pf.file, "file", {"language": pf.language, "loc": pf.loc,

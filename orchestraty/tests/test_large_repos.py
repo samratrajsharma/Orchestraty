@@ -87,6 +87,24 @@ def test_a_commit_within_the_cap_is_indexed_whole(big, git, tmp_path):
     assert not capped and len(idx.parsed_files) == len(FILES)
 
 
+def test_a_commit_is_parsed_and_bound_with_the_cycle_collector_paused(big, git, tmp_path, monkeypatch):
+    """See orch_engine.collector: a capped commit and a whole one of a bare repository alike."""
+    import gc
+    seen = []
+    for name in ("parse_file", "build_graph"):
+        monkeypatch.setattr(index, name, lambda *a, _real=getattr(index, name), **k: (seen.append(gc.isenabled()),
+                                                                                       _real(*a, **k))[1])
+    bare = tmp_path / "shadow.git"
+    git(tmp_path, "clone", "-q", "--bare", str(big), str(bare))
+    sha = git(big, "rev-parse", "HEAD")
+    config = Config(data_dir=str(tmp_path / "engine"), use_cache=False)
+    gc.enable()
+    assert index.build_commit(str(bare), sha, config, frozenset({"zz/billing.py"}), cap=4)[1]
+    assert not index.build_commit(str(bare), sha, config)[1]
+    assert len(seen) == (4 + 1) + (len(FILES) + 1) and not any(seen)     # parses, then the graph, twice
+    assert gc.isenabled()
+
+
 def test_the_index_follows_what_sessions_change(big, git, state, monkeypatch):
     monkeypatch.setattr(index, "CAP", 6)
     lm = LiveMap(state)
