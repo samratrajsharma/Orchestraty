@@ -65,6 +65,12 @@ Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestr
 - `orch init`, `orch restore` and `orch uninstall` write an agent's settings or hooks file as it is written: its line ends (CRLF stays CRLF), its indentation (a tab, four spaces) and its byte order mark, where they rewrote it with LF, two spaces and no byte order mark.
 - `orch ui` answers HEAD as GET without the body, where it answered 501, and a HEAD of the one-time link does not use it up; an HTTP/0.9 request (no version, so no headers) gets no answer, where it got a bare body with none of the security headers (or, on Python 3.13, made the request fail), and a request line that cannot be read is answered with them.
 - `orch ui --demo` removes the temporary folders earlier demos left when their process was killed (nothing removed them): a demo holds its sandbox's lock from the start, and the next demo removes the folders whose lock no process holds.
+- TypeScript contracts (`orch ts on`), measured on a labelled sample of two-session scenarios. On the forty the fixes below were made from, the findings that are right went from 13 of 16 to all of them, and those found from 13 of the 19 expected to 18 with the source and all 19 with the compiler. On twelve scenarios written after the fixes, 8 of 9 findings are right and 8 of the 9 expected are found (before: 6 of 7, and 6).
+  - Parameters reordered, or a new one placed before the others, are a breaking change. A reorder read as types changed, for review, and `from` and `to` swapped as no change at all.
+  - A parameter whose type now holds another kind of value (`string` to `number`) breaks the calls that pass it. A return type that does breaks the calls whose result meets arithmetic or a comparison with a number, or a member the new kind lacks (`subtotal(prices) * 1.2`), and not `` `${subtotal(prices)}` ``.
+  - A breaking change to an interface a function takes, as a required property added, reaches that function's callers, who pass an object without naming its type.
+  - A change to one method or property of a class or an interface, an enum member or a namespace's export is told only to files that name it, and an overload removed only to files whose calls pass as many arguments as it took.
+  - `export { collect as charge }`, with `collect` exported too, no longer reads as `charge` removed. In source, an overloaded function's implementation is no overload of its own, as in its declarations.
 
 ### Changed
 
