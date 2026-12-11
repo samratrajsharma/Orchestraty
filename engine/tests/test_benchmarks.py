@@ -1,4 +1,5 @@
-"""The index benchmark, on a small synthetic repository."""
+"""The index benchmark and the identity check, on a small synthetic repository."""
+import ast
 import os
 import subprocess
 import sys
@@ -7,6 +8,7 @@ import pytest
 
 BENCHMARKS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "benchmarks")
 sys.path.insert(0, BENCHMARKS)
+import identity  # noqa: E402
 import index_bench  # noqa: E402
 
 
@@ -44,3 +46,18 @@ def test_its_modules_parse_and_bind_to_each_other(synth):
     assert {"same_file", "import", "import_alias", "module_attr", "self_method", "constructor",
             "instance"} <= evidence, evidence
 
+
+def test_the_identity_check_finds_two_indexes_of_one_engine_identical_and_any_change(synth, tmp_path):
+    repo, _ = synth
+    before, after = tmp_path / "before.txt", tmp_path / "after.txt"
+    counts = identity.dump(repo, str(before), cap=120)
+    assert counts["file"] == 120 and counts["edge"] and counts["body hashes"] > counts["file"]
+    identity.dump(repo, str(after), cap=120)
+    assert identity.compare(str(before), str(after))[0]
+    lines = after.read_text(encoding="utf-8").splitlines(True)
+    at = next(i for i, line in enumerate(lines) if line.startswith("edge\t"))
+    key, (evidence, edge_lines, shapes) = ast.literal_eval(lines[at].split("\t", 1)[1])
+    lines[at] = f"edge\t{(key, (evidence, edge_lines + (99999,), shapes))!r}\n"       # one more line
+    after.write_text("".join(lines), encoding="utf-8")
+    same, _, diffs = identity.compare(str(before), str(after))
+    assert not same and diffs[0][0] == at + 1
