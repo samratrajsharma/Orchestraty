@@ -269,3 +269,22 @@ def test_source_caught_mid_edit_does_not_balance():
            "  return <ul>{items.map(i => <li key={i}>Don't {i}</li>)}<Item {...rest} /></ul>\n}\n"
            "export function Other(): null {\n  return null\n}\n")
     assert whole(tsx) and sorted(dts.read(tsx, source=True)["exports"]) == ["List", "Other"]
+
+
+def test_a_breaking_change_to_an_input_reaches_the_functions_that_take_it():
+    """Callers pass an object of the interface without naming it: quote(paid, { currency }) breaks
+    when ChargeOptions gets a required region, and only a file that names note when it loses note."""
+    module = dts.read("export interface Opts {\n    currency: string;\n    note?: string;\n}\n"
+                      "export declare function quote(amount: number, options: Opts): string;\n"
+                      "export declare function total(amount: number): number;\n"
+                      "export declare class Ledger {\n    constructor(options?: Opts);\n"
+                      "    post(entry: Opts | null): void;\n}\n")
+    broken = {"Opts": {"required property Opts.region added": [["any"]],
+                       "property Opts.note removed": [["member", "note"]]}}
+    assert dts.taking(module, broken) == [
+        ("Ledger", "constructor: parameter options: required property Opts.region added", [["any"]]),
+        ("Ledger", "constructor: parameter options: property Opts.note removed", [["member", "note"]]),
+        ("Ledger", "Ledger.post: parameter entry: required property Opts.region added", [["member", "post"]]),
+        ("Ledger", "Ledger.post: parameter entry: property Opts.note removed", [["at", "post", ["member", "note"]]]),
+        ("quote", "parameter options: required property Opts.region added", [["any"]]),
+        ("quote", "parameter options: property Opts.note removed", [["member", "note"]])]

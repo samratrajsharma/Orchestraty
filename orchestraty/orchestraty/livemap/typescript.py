@@ -308,6 +308,17 @@ def _export_lines(text):
     return {name: d.get("line") or 0 for name, d in dts.read(text, source=True)["exports"].items()}
 
 
+def _module_of(path, spec, modules):
+    """The module of `modules` that a relative specifier, imported from `path`, names; else None."""
+    if not spec.startswith("."):
+        return None
+    stem = os.path.normpath(os.path.join(os.path.dirname(path), spec)).replace(os.sep, "/")
+    for target in (stem + ".ts", stem + ".tsx", stem + "/index.ts", stem):
+        if target in modules:
+            return target
+    return None
+
+
 def _inputs(modules):
     """{(module, name)} of the interfaces and object types an exported function, method or
     constructor of some module takes: in its own module, or imported from another."""
@@ -316,12 +327,49 @@ def _inputs(modules):
         names = dts.inputs(module)
         out.update((path, n) for n in names)
         for local, (spec, imported) in module.get("imports", {}).items():
-            if local in names and spec.startswith("."):
-                stem = os.path.normpath(os.path.join(os.path.dirname(path), spec)).replace(os.sep, "/")
-                for target in (stem + ".ts", stem + ".tsx", stem + "/index.ts", stem):
-                    if target in modules:
-                        out.add((target, imported))
-                        break
+            target = _module_of(path, spec, modules) if local in names else None
+            if target is not None:
+                out.add((target, imported))
+    return out
+
+
+def _taking(out, base, head, heuristic):
+    """Add to the changes `out` what each breaking change to an interface or object type does to
+    the exported functions, constructors and methods that take one, in its module or a module
+    importing it (dts.taking): a reason of their own, as "parameter options: required property
+    ChargeOptions.region added". A function new in the working copy has no callers to break."""
+    shapes = {}
+    for c in out:
+        path, name = c["symbol"].split("::", 1)
+        d = (head.get(path) or {}).get("exports", {}).get(name)
+        if c["kind"] == "modified" and c["contract"] == dts.BREAKING and c["breaks"] and d and dts.shape(d) is not None:
+            shapes[(path, name)] = c["breaks"]
+    if not shapes:
+        return out
+    by_symbol = {c["symbol"]: c for c in out}
+    for path, module in sorted(head.items()):
+        broken = {n: shapes[(path, n)] for n in module["exports"] if (path, n) in shapes}
+        for local, (spec, imported) in module.get("imports", {}).items():
+            target = _module_of(path, spec, head)
+            if (target, imported) in shapes:
+                broken[local] = shapes[(target, imported)]
+        known = (base.get(path) or {}).get("exports", {})
+        for name, reason, conditions in dts.taking(module, broken) if broken else ():
+            symbol = f"{path}::{name}"
+            change = by_symbol.get(symbol)
+            if name not in known or (change is not None and change["kind"] != "modified"):
+                continue
+            if change is None:
+                change = by_symbol[symbol] = {"symbol": symbol, "kind": "modified", "contract": dts.BREAKING,
+                                              "reasons": [], "file": path, "line": module.get("lines", {}).get(name, 0),
+                                              "heuristic": heuristic, "breaks": {}}
+                out.append(change)
+            if reason in change["reasons"] or len(change["reasons"]) >= 6:
+                continue
+            change["reasons"].append(reason)
+            change["contract"] = dts.BREAKING
+            if change["breaks"] is not None:
+                change["breaks"][reason] = conditions
     return out
 
 
@@ -329,8 +377,9 @@ def compare_modules(base, head, present, heuristic, skip=frozenset()):
     """[change] between two {path: module}: each {"symbol", "kind", "contract", "reasons", "file",
     "line", "heuristic", "breaks"}; breaks says which uses each breaking reason it gives breaks
     (dts), or is None when none of those reasons is among the six it gives: then every use
-    counts. A module the working copy lacks while its source is `present(path)` was not compiled
-    this time, and one in `skip` could not be read: nothing is said about them."""
+    counts. A function that takes an interface with a breaking change is changed too (_taking).
+    A module the working copy lacks while its source is `present(path)` was not compiled this
+    time, and one in `skip` could not be read: nothing is said about them."""
     used = _inputs(base) | _inputs(head)
     out = []
     for path in sorted(set(base) | set(head)):
@@ -346,7 +395,7 @@ def compare_modules(base, head, present, heuristic, skip=frozenset()):
             out.append({"symbol": f"{path}::{name}", "kind": kind, "contract": verdict, "reasons": kept,
                         "file": path, "line": lines.get(name, 0), "heuristic": heuristic,
                         "breaks": {r: c for r, c in breaks.items() if r in kept} or None})
-    return out
+    return _taking(out, base, {p: m for p, m in head.items() if p not in skip}, heuristic)
 
 
 def _base_text(worktree, base, path):
