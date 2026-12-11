@@ -17,15 +17,23 @@ there are not known, and nothing is said about them.
   property or method removed from an exported interface, object type or class; a required
   property added to an interface used as an input (``inputs``: a parameter's type names it);
   an enum member removed; a class made abstract;
-* review: a return type changed; a type changed or narrowed (a union that lost members), where
-  it can be told; a required property added to an interface not known to be an input; a
-  property made optional or read-only; a base class or an export's kind changed;
+* review: a return type changed (but from one kind of value to another, below); a type changed
+  or narrowed (a union that lost members), where it can be told; a required property added to
+  an interface not known to be an input; a property made optional or read-only; a base class or
+  an export's kind changed;
 * compatible: an optional parameter, a new export, an optional property, an enum member added;
   a parameter made optional, or its union type widened.
 
+A type changed from one kind of value to another (``string`` to ``number``; a kind is a
+primitive, a literal of one or a union of those) is breaking for a parameter or a property of
+an input; for a function's return type, it breaks the calls whose result meets arithmetic or a
+comparison with a number, or a member the new kind lacks (``f() * 2``, ``f().length``).
+
 For each breaking reason it also says which uses it can break (``breaks``), as conditions that
 ``tsimports`` checks in each file that uses the export: a change to one member of a class, an
-interface, an enum or a namespace breaks only the files that name that member.
+interface, an enum or a namespace breaks only the files that name that member; a return type's
+kind, only the calls whose result meets what the old kind takes; a parameter's kind, only the
+calls that pass it.
 """
 import re
 
@@ -981,10 +989,34 @@ def read_tokens(toks, source=False):
 
 # ------------------------------------------------------------------------------ comparing
 ANY = ["any"]
+_PRIMITIVES = {"number": "number", "string": "string", "boolean": "boolean", "bigint": "bigint", "true": "boolean",
+               "false": "boolean"}
+_NUMBER = re.compile(r"-?\s*(?:0[xXbBoO][0-9a-fA-F_]+|\d[\d_]*(?:\.[\d_]*)?(?:[eE][+-]?\d+)?|\.\d[\d_]*"
+                     r"(?:[eE][+-]?\d+)?)(n?)")
 
 
 def _member(name):
     return ["member", name]
+
+
+def _kind_of(text):
+    """The one kind of value a type allows, from its text: "number", "string", "boolean" or
+    "bigint" for a primitive, a literal of one, or a union of those; None for anything else (an
+    alias, an object, a union of kinds, null)."""
+    toks = tokens(text or "")
+    info = _Reader(toks, False).type_info(0, len(toks))
+    kinds = set()
+    for part in info["union"] or [info["text"]]:
+        m = _NUMBER.fullmatch(part)
+        if part in _PRIMITIVES:
+            kinds.add(_PRIMITIVES[part])
+        elif m:
+            kinds.add("bigint" if m.group(1) else "number")
+        elif len(part) >= 2 and part[0] in "'\"`" and part[-1] == part[0]:
+            kinds.add("string")
+        else:
+            return None
+    return kinds.pop() if len(kinds) == 1 else None
 
 
 class _Found:
@@ -993,7 +1025,16 @@ class _Found:
 
     * ``["any"]``: every use;
     * ``["member", m]``: a use in a file that names ``m`` (a method or property of a class or
-      an interface, an enum member, a namespace's export).
+      an interface, an enum member, a namespace's export);
+    * ``["at", m, condition]``: a use in a file that names ``m`` where a call of ``.m(...)``
+      meets the condition (one for a call, below), or that has no such call to tell by;
+    * ``["args_at_least", n]``: a call that passes ``n`` arguments or more;
+    * ``["operand", kind]``: a call whose result meets arithmetic or a comparison that only
+      ``kind`` ("number" or "bigint") takes;
+    * ``["result_member"]``: a call whose result is used through a member (``f().length``).
+
+    A use that is not a call (the function passed on, or named in a type) meets every condition
+    about calls: what it does is not known.
     """
 
     def __init__(self):
@@ -1016,11 +1057,15 @@ class _Found:
                     known.append(c)
         return self
 
-    def take(self, other, prefix="", conditions=None):
-        """Add another comparison's findings, each reason after `prefix`; with `conditions`, its
-        breaking reasons break the uses these say, in place of their own."""
+    def take(self, other, prefix="", member=None):
+        """Add another comparison's findings, each reason after `prefix`; with `member`, they are
+        about that member of the export: its uses are the files that name it, and a condition
+        about calls is met where the file calls it (.member(...))."""
         for reason, verdict in other.found.items():
-            self.add(verdict, prefix + reason, *(conditions or other.breaks.get(reason, ())))
+            conditions = other.breaks.get(reason, ())
+            if member is not None:
+                conditions = [_member(member) if c == ANY else ["at", member, c] for c in conditions or (ANY,)]
+            self.add(verdict, prefix + reason, *conditions)
         return self
 
 
@@ -1035,6 +1080,9 @@ def _param_type_change(name, old, new, as_input=True):
         return (COMPATIBLE if as_input else REVIEW), f"{name}: type widened" if ou and nu else f"{name}: type narrowed"
     if nu and old["text"] in nu:
         return (COMPATIBLE if as_input else REVIEW), f"{name}: type widened"
+    was, now = _kind_of(old["text"]), _kind_of(new["text"])
+    if was and now and was != now:                       # "EUR" passed where a number is wanted
+        return (BREAKING if as_input else REVIEW), f"{name}: type changed from {was} to {now}"
     return REVIEW, f"{name}: type changed"
 
 
@@ -1093,7 +1141,7 @@ def _params(old, new, owner=""):
             add(COMPATIBLE, f"parameter {q['name']} made optional")
         v, r = _param_type_change(f"parameter {q['name']}", p["type"], q["type"])
         if r:
-            add(v, r)
+            add(v, r, ["args_at_least", pairs[k] + 1])
     for j, q in enumerate(pn):
         if j in pairs.values() or j in before:
             continue
@@ -1110,7 +1158,12 @@ def _signature(old, new, owner=""):
     pre = f"{owner}: " if owner else ""
     found = _params(old["params"], new["params"], owner)
     if old["ret"] and new["ret"] and old["ret"] != new["ret"]:
-        found.add(REVIEW, pre + "return type changed")
+        was, now = _kind_of(old["ret"]), _kind_of(new["ret"])
+        if was and now and was != now:                   # number to string: f() * 2 breaks, `${f()}` does not
+            found.add(BREAKING, pre + f"return type changed from {was} to {now}", *(
+                [["operand", was]] if was in ("number", "bigint") else []), ["result_member"])
+        else:
+            found.add(REVIEW, pre + "return type changed")
     if old.get("tparams", "") != new.get("tparams", ""):
         found.add(REVIEW, pre + "type parameters changed")
     return found
@@ -1176,7 +1229,7 @@ def _members(old, new, is_input, owner, cls=False):
             add(REVIEW, f"{label} changed from a {a['kind']} to a {b['kind']}")
             continue
         if a["kind"] == "method":
-            found.take(_signatures(a["sigs"], b["sigs"], label), conditions=[_member(name)])
+            found.take(_signatures(a["sigs"], b["sigs"], label), member=name)
             if a["optional"] != b["optional"]:
                 add(REVIEW, f"{label} made {'optional' if b['optional'] else 'required'}")
             continue
@@ -1188,7 +1241,7 @@ def _members(old, new, is_input, owner, cls=False):
             add(REVIEW, f"property {label} made read-only")
         sa, sb = (a["type"] or {}).get("sig"), (b["type"] or {}).get("sig")
         if sa and sb:
-            found.take(_signature(sa, sb, label), conditions=[_member(name)])
+            found.take(_signature(sa, sb, label), member=name)
             continue
         v, r = _param_type_change(f"property {label}", a["type"] or {"text": ""}, b["type"] or {"text": ""},
                                   as_input=is_input)
@@ -1255,7 +1308,7 @@ def compare_export(name, old, new, is_input=False):
             elif b is None:
                 found.add(BREAKING, f"{sub} removed", _member(sub))
             else:
-                found.take(compare_export(f"{name}.{sub}", a, b), prefix=f"{sub}: ", conditions=[_member(sub)])
+                found.take(compare_export(f"{name}.{sub}", a, b), prefix=f"{sub}: ", member=sub)
         return found
     if kind == "reexport":
         if (old["from"], old["name"]) != (new["from"], new["name"]):

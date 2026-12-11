@@ -65,7 +65,7 @@ def test_an_export_removed_is_breaking():
 
 
 def test_a_return_type_changed_or_a_type_narrowed_is_for_review():
-    assert changes("export declare function f(): number;\n", "export declare function f(): string;\n") == {
+    assert changes("export declare function f(): number;\n", "export declare function f(): Cents;\n") == {
         "f": ("modified", "review", ["return type changed"])}
     old = "export declare function f(v: string | number | null): void;\n"
     assert changes(old, "export declare function f(v: string | number): void;\n") == {
@@ -76,6 +76,34 @@ def test_a_return_type_changed_or_a_type_narrowed_is_for_review():
         "f": ("modified", "review", ["parameter v: type changed"])}
     assert changes('export type Status = "ok" | "failed" | "pending";\n', 'export type Status = "ok" | "failed";\n') == {
         "Status": ("modified", "review", ["type: type narrowed"])}
+
+
+def test_a_type_that_holds_another_kind_of_value():
+    """number to string: a parameter's breaks the calls that pass it; a return type's, the calls
+    whose result meets arithmetic or a comparison with a number, or a member the new kind lacks."""
+    old = "export declare function charge(amount: number, currency: string): number;\n"
+    assert breaks(old, old.replace("currency: string", "currency: number")) == {"charge": {
+        "parameter currency: type changed from string to number": [["args_at_least", 2]]}}
+    assert breaks(old, old.replace("): number", "): string")) == {"charge": {
+        "return type changed from number to string": [["operand", "number"], ["result_member"]]}}
+    assert breaks(old, old.replace("): number", '): "ok" | "failed"')) == {"charge": {
+        "return type changed from number to string": [["operand", "number"], ["result_member"]]}}
+    assert breaks(old, old.replace("currency: string", "currency: 1 | 2")) == {"charge": {   # literals
+        "parameter currency: type changed from string to number": [["args_at_least", 2]]}}
+    assert changes(old, old.replace("): number", "): boolean")) == {"charge": (
+        "modified", "breaking", ["return type changed from number to boolean"])}
+    for same_kind in ("): 1 | 2", "): Cents", "): number | undefined", "): string | number"):   # not another kind
+        assert breaks(old, old.replace("): number", same_kind)) == {}
+    method = "export declare class Cart {\n    total(): number;\n}\n"         # a method's: where it is called
+    assert breaks(method, method.replace("): number", "): string")) == {"Cart": {
+        "Cart.total: return type changed from number to string": [["at", "total", ["operand", "number"]],
+                                                                  ["at", "total", ["result_member"]]]}}
+    typed = "export interface Opts {\n    currency: string;\n}\nexport declare function f(o: Opts): void;\n"
+    assert breaks(typed, typed.replace("currency: string", "currency: number")) == {"Opts": {
+        "property Opts.currency: type changed from string to number": [["member", "currency"]]}}
+    source = "export function total(prices: number[]): number {\n  return 0\n}\n"
+    assert changes(source, source.replace("): number", "): string"), source=True) == {"total": (
+        "modified", "breaking", ["return type changed from number to string"])}
 
 
 def test_a_required_property_added_to_an_interface_used_as_an_input_is_breaking():

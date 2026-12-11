@@ -104,3 +104,40 @@ def test_a_change_to_one_member_counts_where_the_member_is_named():
         "src/ledger.ts", "Ledger")
     assert imports.uses("src/ledger.ts", "Ledger", [["a condition of a later version"]]) == imports.uses(
         "src/ledger.ts", "Ledger")
+
+
+def test_a_return_type_of_another_kind_counts_where_the_result_meets_what_it_took():
+    """total() returned a number and now a string: a call whose result meets arithmetic or a
+    comparison with a number, or a member a string lacks, breaks; one put in a template does not."""
+    files = {"src/cart.ts": "export function total(p: number[]): number { return 0 }\n",
+             "src/tax.ts": 'import { total } from "./cart"\nexport const t = (p: number[]) => total(p) * 1.2\n',
+             "src/rate.ts": 'import { total } from "./cart"\nexport const r = (a: number) => a / total([a])\n',
+             "src/sign.ts": 'import * as cart from "./cart"\nexport const s = (p: number[]) => 1 <= cart.total(p)\n',
+             "src/more.ts": 'import { total } from "./cart"\nlet sum = 0\nsum -= total([])\nexport const m = sum\n',
+             "src/plus.ts": 'import { total } from "./cart"\nexport const one = total([]) + 1\n',
+             "src/fixed.ts": 'import { total } from "./cart"\nexport const f = total([])!.toFixed(2)\n',
+             "src/label.ts": 'import { total } from "./cart"\nexport const l = `${total([])}` + "x" + -total([])\n'
+                             "export const n = String(total([])) + total([]).toString()\n",
+             "src/passed.ts": 'import { total } from "./cart"\nexport const all = [[1]].map(total)\n'}
+    _, imports = copy(files)
+    kind = [["operand", "number"], ["result_member"]]
+    assert imports.uses("src/cart.ts", "total", kind) == {
+        "src/tax.ts": [2], "src/rate.ts": [2], "src/sign.ts": [2], "src/more.ts": [3], "src/plus.ts": [2],
+        "src/fixed.ts": [2], "src/passed.ts": [2]}               # passed on: what it does with it is not known
+
+
+def test_a_call_that_passes_an_argument_counts_for_a_change_to_it():
+    files = {"src/pay.ts": "export function charge(a: number, c?: string) { return a }\n",
+             "src/one.ts": 'import { charge } from "./pay"\nexport const one = charge(1)\n',
+             "src/two.ts": 'import { charge } from "./pay"\nexport const two = charge(1, "EUR")\n',
+             "src/typed.ts": 'import { charge } from "./pay"\nexport const t = charge<number>((1), `${"EUR"}`,)\n',
+             "src/spread.ts": 'import { charge } from "./pay"\nconst args: [number] = [1]\nexport const s = charge(...args)\n'}
+    _, imports = copy(files)
+    assert imports.uses("src/pay.ts", "charge", [["args_at_least", 2]]) == {
+        "src/two.ts": [2], "src/typed.ts": [2], "src/spread.ts": [3]}
+    method = {"src/ledger.ts": "export class Ledger {\n  total(): number { return 0 }\n}\n",
+              "src/a.ts": 'import { Ledger } from "./ledger"\nexport const a = new Ledger().total() * 2\n',
+              "src/b.ts": 'import { Ledger } from "./ledger"\nexport const b = `${new Ledger().total()}`\n',
+              "src/c.ts": 'import { Ledger } from "./ledger"\nexport const c = new Ledger()\n'}
+    _, imports = copy(method)
+    assert imports.uses("src/ledger.ts", "Ledger", [["at", "total", ["operand", "number"]]]) == {"src/a.ts": [2]}
