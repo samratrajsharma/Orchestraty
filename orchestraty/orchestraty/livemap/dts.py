@@ -1284,7 +1284,8 @@ def _callable(d):
     return None
 
 
-def _shape(d):
+def shape(d):
+    """The members of an interface or an object type, else None."""
     if d["kind"] == "interface":
         return d["members"]
     if d["kind"] == "type" and d["type"].get("members") is not None:
@@ -1297,7 +1298,7 @@ def compare_export(name, old, new, is_input=False):
     oc, nc = _callable(old), _callable(new)
     if oc is not None and nc is not None:
         return _signatures(oc, nc)
-    os_, ns = _shape(old), _shape(new)
+    os_, ns = shape(old), shape(new)
     if os_ is not None and ns is not None:
         found = _members(os_, ns, is_input, name)
         if old.get("tparams", "") != new.get("tparams", ""):
@@ -1368,10 +1369,33 @@ def inputs(module):
             from_sigs(d["ctor"])
             for m in d["members"].values():
                 from_sigs(m["sigs"])
-        if _shape(d):
-            for m in _shape(d).values():
+        if shape(d):
+            for m in shape(d).values():
                 from_sigs(m["sigs"])
     return names
+
+
+def taking(module, broken):
+    """[(export, reason, conditions)]: what breaking changes to interfaces and object types do to
+    the exported functions, constructors and methods of `module` that take one. `broken`:
+    {a name the module knows the type by: {breaking reason: [condition]}}. A caller passes an
+    object of the type without naming it, so a function taking it is changed too, for each
+    parameter: a required property added breaks its calls; a property removed, those in the
+    files that name it."""
+    out = []
+    for name, d in sorted(module["exports"].items()):
+        sigs = [(None, "", s) for s in _callable(d) or ()]
+        if d["kind"] == "class":
+            sigs += [(None, "constructor: ", s) for s in d["ctor"]]
+            sigs += [(m, f"{name}.{m}: ", s) for m, member in sorted(d["members"].items()) for s in member["sigs"]]
+        for member, pre, sig in sigs:
+            for p in sig["params"]:
+                for ident in sorted(set(_ID.findall(p["type"]["text"] or "")) - {name}):
+                    for reason, conditions in (broken.get(ident) or {}).items():
+                        if member is not None:
+                            conditions = [_member(member) if c == ANY else ["at", member, c] for c in conditions]
+                        out.append((name, f"{pre}parameter {p['name']}: {reason}", conditions))
+    return out
 
 
 def compare(old, new, used_as_input=frozenset()):

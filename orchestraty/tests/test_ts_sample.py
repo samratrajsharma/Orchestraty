@@ -16,15 +16,10 @@ from ts_sample.oracle import ORACLE
 pytestmark = pytest.mark.heavy        # git-heavy: the quick Windows run in CI leaves it to the full run
 
 # What each path still gets wrong, and why.
-_BOTH = {
-    "Y2.input_required": "a change to an input interface reaches the files that import it, not the callers of "
-                         "the function that takes it",
-}
-WRONG = {"fallback": dict(_BOTH, **{"R3.return_inferred": "the return type is not written in the source"}),
-         "compiler": dict(_BOTH)}
-# Pinned at the last measurement: every finding right, 17 of the 19 found with the fallback and
-# 18 with the compiler.
-FLOORS = {"fallback": {"precision": 1.0, "recall": 17 / 19}, "compiler": {"precision": 1.0, "recall": 18 / 19}}
+WRONG = {"fallback": {"R3.return_inferred": "the return type is not written in the source"}, "compiler": {}}
+# Pinned at the last measurement: every finding right, 18 of the 19 found with the fallback and
+# all 19 with the compiler.
+FLOORS = {"fallback": {"precision": 1.0, "recall": 18 / 19}, "compiler": {"precision": 1.0, "recall": 1.0}}
 
 
 @pytest.fixture(scope="module", params=["fallback", "compiler"])
