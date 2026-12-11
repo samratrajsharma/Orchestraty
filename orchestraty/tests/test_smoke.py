@@ -53,3 +53,39 @@ def test_the_smoke_scenario_reaches_a_note(tmp_path):
     assert lock.acquire()                                      # no coordinator left running
     lock.release()
     assert not os.path.exists(os.path.join(str(tmp_path), "state"))       # the test's own state folder untouched
+
+
+def load_real_day():
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        spec = importlib.util.spec_from_file_location("orch_real_day", ROOT / "scripts" / "real_day.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.remove(str(ROOT / "scripts"))
+    return module
+
+
+def test_a_step_that_breaks_otherwise_is_one_line_not_a_traceback(tmp_path, monkeypatch, capsys):
+    """A timeout or an error that is not a SmokeError says the run failed, in a line, and the
+    temporary folder still goes."""
+    import subprocess
+    import tempfile
+    wheel = tmp_path / "orchestraty-0-py3-none-any.whl"
+    wheel.write_bytes(b"not a wheel")
+    made = []
+    real_mkdtemp = tempfile.mkdtemp
+
+    def mkdtemp(prefix=""):
+        made.append(real_mkdtemp(prefix=prefix, dir=str(tmp_path)))
+        return made[-1]
+    for name, module, said in (("smoke", load_smoke(), "The smoke test failed: TimeoutExpired: "),
+                               ("real_day", load_real_day(), "The day did not go as it should: TimeoutExpired: ")):
+        def stuck(*args, **kwargs):
+            raise subprocess.TimeoutExpired(["python", "-m", "venv"], 600)
+        monkeypatch.setattr(module, "make_venv", stuck)
+        monkeypatch.setattr(module.tempfile, "mkdtemp", mkdtemp)
+        assert module.main([str(wheel)]) == 1, name
+        err = capsys.readouterr().err
+        assert said in err and "timed out after 600 seconds" in err and "Traceback" not in err, err
+        assert not os.path.exists(made[-1])

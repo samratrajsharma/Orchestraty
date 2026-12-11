@@ -7,12 +7,13 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
 from helpers import run_hook, spool_event, spool_lines
-from orchestraty import cli, config
+from orchestraty import cli, config, status
 from orchestraty.capture import install
 from orchestraty.coordinator import main as cmain
 from orchestraty.delivery import slots
@@ -119,6 +120,28 @@ def test_the_coordinator_keeps_status_json_current(state, repo):
         assert [s["id"] for s in data["repositories"][0]["sessions"]] == ["s1", "s2"]
     finally:
         c.close()
+
+
+def test_status_json_says_when_it_was_written_and_counts_the_seconds_to_then(state, repo):
+    """status.json is written when something changes, not at every read: its seconds since the
+    last event count to the time it gives as as_of, as orch status --json counts to its own."""
+    import calendar
+    config.watch(state, str(repo / ".git"))
+    spool_event(state.root, "s1", "SessionStart", repo, ts=time.time_ns() - 90 * 1_000_000_000)
+    c = cmain.Coordinator(state)
+    try:
+        c.step()
+        data = json.loads(Path(state.status).read_text(encoding="utf-8"))
+    finally:
+        c.close()
+
+    def seconds(iso):
+        return calendar.timegm(time.strptime(iso, "%Y-%m-%dT%H:%M:%SZ"))
+    [s1] = data["repositories"][0]["sessions"]
+    assert abs(seconds(data["as_of"]) - time.time()) < 60
+    assert abs(s1["seconds_since_last_event"] - (seconds(data["as_of"]) - seconds(s1["last_event"]))) <= 1
+    now = status.collect(state)
+    assert abs(seconds(now["as_of"]) - time.time()) < 5 and set(now) == set(data)       # the same object
 
 
 def test_orch_init_replaces_a_read_only_copy_of_the_mod(state, tmp_path, monkeypatch):

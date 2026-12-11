@@ -442,7 +442,8 @@ class Coordinator:
     def _planned(self, repo_id, ids, now):
         """{session id: [item]} for O7: what the live sessions `ids` of one repository declared
         (the MCP tool declare) and claimed (orch claim), as far as it holds at `now`. An item is
-        {"path", "symbol", "how"}. A declared file that the declaration names functions of
+        {"path", "symbol", "how", "kind"}: a declared "path" or "symbol", a claim's "file",
+        "area" (a folder) or "symbol". A declared file that the declaration names functions of
         stands for those functions only; its bare function names (of several files) are left
         out."""
         ids, planned = set(ids), {}
@@ -451,13 +452,15 @@ class Coordinator:
                 named = [x for x in d["symbols"] if "::" in x]
                 files = {x.split("::", 1)[0] for x in named}
                 items = planned.setdefault(d["session_id"], [])
-                items += [{"path": p, "symbol": "", "how": "declared"} for p in d["paths"] if p not in files]
-                items += [{"path": x.split("::", 1)[0], "symbol": x, "how": "declared"} for x in named]
+                items += [{"path": p, "symbol": "", "how": "declared", "kind": "path"} for p in d["paths"]
+                          if p not in files]
+                items += [{"path": x.split("::", 1)[0], "symbol": x, "how": "declared", "kind": "symbol"}
+                          for x in named]
         for c in self.record.claims(active_at=now, repo_id=repo_id):
             if c["session_id"] in ids:
                 symbol = c["target"] if c["kind"] == "symbol" else ""
                 planned.setdefault(c["session_id"], []).append({"path": claims.path_of(c), "symbol": symbol,
-                                                                "how": "claimed"})
+                                                                "how": "claimed", "kind": c["kind"]})
         return planned
 
     def scan_level0(self, forced=(), full=False):
@@ -596,6 +599,10 @@ class Coordinator:
             if not chosen["on"]:
                 self._end_cloud(mine.values(), "remote branches off")
                 continue
+            elsewhere = [s for s in mine.values() if _cloud_name(common_dir, chosen["remote"], s) is None]
+            if elsewhere:                                   # orch remote on --remote <another>: at once, fetched or not
+                self._end_cloud(elsewhere, "another remote is followed now")
+                mine = {sid: s for sid, s in mine.items() if s not in elsewhere}
             shadow = remote.Shadow(self.state, common_dir)
             if key in self.cloud.fetched:                   # a fetch finished: what failed to read may read now
                 self.cloud.fetched.discard(key)
@@ -658,7 +665,9 @@ class Coordinator:
                     self.livemap.move_cloud(sid, b["tip"])
             for sid, s in mine.items():
                 if sid not in seen and sid in self.sessions and s["state"] == "live":
-                    self._end(s, "the branch is gone")
+                    name = _cloud_name(common_dir, chosen["remote"], s)
+                    self._end(s, "no branch pattern matches it now" if name is not None
+                              and not remote.matches(name, chosen["patterns"]) else "the branch is gone")
 
     def _end_cloud(self, sessions, why):
         sessions = [s for s in sessions if s["state"] == "live"]
@@ -812,9 +821,11 @@ class Coordinator:
 
     def handle_claim(self, line, ts):
         """A line orch claim, orch release or their MCP tools appended. A claim is stored for a
-        live session of a watched repository, and holds until it expires or ends; a release
-        ends the claims it names that have neither ended nor expired by its time (only its
-        session's, when it names one): those read before it, whatever their lines' times."""
+        live session of a watched repository, and holds until it expires or ends; a session
+        claiming again what it holds refreshes that claim (its end and hardness are the new
+        one's), so no other session hears of it twice. A release ends the claims it names that
+        have neither ended nor expired by its time (only its session's, when it names one):
+        those read before it, whatever their lines' times."""
         item = claims.parse_line(line)
         if item is None:
             self.bad_lines += 1
@@ -829,8 +840,15 @@ class Coordinator:
                 self.log.info("a claim for a session not live in that repository was dropped")
                 return
             ts = self._made(ts)
-            self.record.add_claim(repo_id, s["id"], item["kind"], item["target"], item["file"], item["hard"], ts,
-                                  ts + item["minutes"] * 60 * NS)
+            expires = ts + item["minutes"] * 60 * NS
+            held = next((c for c in self.record.claims(active_at=ts, repo_id=repo_id) if c["session_id"] == s["id"]
+                         and (c["kind"], c["target"], c["file"]) == (item["kind"], item["target"], item["file"])),
+                        None)
+            if held is not None:                           # a repeat: the claim it holds, refreshed
+                self.record.refresh_claim(held["id"], item["hard"], expires)
+            else:
+                self.record.add_claim(repo_id, s["id"], item["kind"], item["target"], item["file"], item["hard"], ts,
+                                      expires)
         else:
             for c in self.record.claims(repo_id=repo_id):
                 if c["ended"] is not None or c["expires"] <= ts:
@@ -1205,7 +1223,8 @@ def _logger(state):
 
 
 def _write_info(state):
-    info = {"pid": os.getpid(), "started": time.time(), "version": __version__, "python": sys.executable}
+    info = {"pid": os.getpid(), "parent": os.getppid(), "started": time.time(), "version": __version__,
+            "python": sys.executable}                  # parent: a launcher orch doctor started, say
     tmp = state.info + ".orch-tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(info, fh)
@@ -1259,6 +1278,16 @@ def _hold_off(state, seconds=HOLD_OFF_SECONDS):
         os.utime(state.spawned, (later, later))
     except OSError:
         pass
+
+
+def _cloud_name(common_dir, remote_name, session):
+    """The branch a cloud session follows on the remote `remote_name`, or None when it is a
+    branch of another remote."""
+    prefix = remote_name + "/"
+    if not session["branch"].startswith(prefix):
+        return None
+    name = session["branch"][len(prefix):]
+    return name if cloud_session_id(common_dir, remote_name, name) == session["id"] else None
 
 
 def _end_hold_off(state):

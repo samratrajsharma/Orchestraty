@@ -112,6 +112,28 @@ def test_b_hears_of_a_claim_once_before_it_edits_the_claimed_file(state, repo, g
         c.close()
 
 
+def test_claiming_the_same_target_again_refreshes_the_claim_and_tells_nobody_again(state, repo, git, tmp_path,
+                                                                                   hook_script):
+    c, tops = start(state, repo, git, tmp_path)
+    try:
+        first = claim(state, c, "a.py", "--for", "30m", cwd=tops["A"])
+        assert pre_edit(hook_script, "B", tops["B"], tops["B"] / "a.py") != b""       # B hears of it, once
+        settle(c)
+        for _ in range(3):                                                           # the same claim, again
+            again = claim(state, c, "a.py", "--for", "2h", cwd=tops["A"])
+        [held] = c.record.claims(active_at=time.time_ns())
+        assert held["id"] == first["id"] == again["id"] and held["hard"] == 0
+        assert held["expires"] > first["expires"] + 80 * 60 * 1_000_000_000          # 2 hours from the latest
+        assert [(n["kind"], n["state"]) for n in claim_notes(c, "B")] == [("edit", "delivered")]
+        assert pre_edit(hook_script, "B", tops["B"], tops["B"] / "a.py") == b""       # no second note
+        hard = claim(state, c, "a.py", "--hard", cwd=tops["A"])                       # made hard: the same claim
+        assert hard["id"] == held["id"] and hard["hard"] == 1 and len(c.record.claims(active_at=time.time_ns())) == 1
+        other = claim(state, c, "b.py", cwd=tops["A"])                                # another target: a claim of its own
+        assert other["id"] != held["id"] and len(c.record.claims(active_at=time.time_ns())) == 2
+    finally:
+        c.close()
+
+
 def test_the_note_waits_across_a_coordinator_restart(state, repo, git, tmp_path, hook_script):
     c, tops = start(state, repo, git, tmp_path)
     cl = claim(state, c, "a.py", cwd=tops["A"])

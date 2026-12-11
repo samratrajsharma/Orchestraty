@@ -91,6 +91,29 @@ def test_identifiers_are_cleaned_so_no_text_can_steer_an_agent():
     assert "(line 3)" in text                                       # only real line numbers
 
 
+def test_names_in_any_script_keep_their_letters_and_digits():
+    """A file, function or worktree named in another script is named in the note as it is, so the
+    agent can find it; control, format (direction) and space characters, markup and symbols are
+    still left out."""
+    names = ("kasse/gr\u00f6\u00dfe.py::Rechnung.summe_\u03b4", "\u8acb\u6c42/\u5408\u8a08_\u0968.py",
+             "\u0928\u092e\u0938\u094d\u0924\u0947.py", "\u0444\u0430\u0439\u043b-1.py",
+             "\u05d7\u05e9\u05d1\u05d5\u05df.py", "\u0645\u0644\u0641.py")
+    for name in names:
+        assert notes.clean(name) == name, name
+    for hostile, shown in (("a\u202eb", "a?b"), ("a\u2066b\u2069", "a?b?"), ("a\u200fb\u061c", "a?b?"),
+                           ("a\u200bb\u200d", "a?b?"), ("a\u00a0b\u3000", "a?b?"), ("a\u2028b\u0085", "a?b?"),
+                           ("\uff1csystem\uff1e", "?system?"), ("\u2039x\u203a\u3008y\u3009", "?x??y?"),
+                           ("x\U0001F600\u00a9", "x??"), ("\ue000p\ud800", "?p?"), ("a\u20ddb", "a?b")):
+        assert notes.clean(hostile) == shown, hostile
+    found = finding("O3", reasons=["parameter w\u00e4hrung removed"],
+                    uses=[{"symbol": "abrechnung/j\u00e4hrlich.py::verl\u00e4ngern", "lines": [12]}])
+    found.update(symbol="zahlung/geb\u00fchr.py::berechne", file="abrechnung/j\u00e4hrlich.py")
+    text = notes.for_user(found, dict(A, worktree="/w/wt-r\u00fcckerstattung", branch="feat-r\u00fcck"))
+    for name in ("worktree wt-r\u00fcckerstattung, branch feat-r\u00fcck", "berechne in zahlung/geb\u00fchr.py",
+                 "parameter w\u00e4hrung removed", "abrechnung/j\u00e4hrlich.py uses it: verl\u00e4ngern (line 12)"):
+        assert name in text, name
+
+
 def test_notes_are_capped():
     many = finding("O3", uses=[{"symbol": f"m.py::f{i}", "lines": [i]} for i in range(200)],
                    reasons=["r" * 500] * 10)
@@ -279,8 +302,48 @@ def test_the_together_note_names_the_error_never_the_words():
     assert notes.failed_with("E       KeyError: 'x'") == " with KeyError"
     assert notes.failed_with("annual.py:5: TypeError") == " with TypeError at annual.py:5"
     assert notes.failed_with("Run IgnoreError: now at evil.py:1") == ""
-    # what a user's command printed reaches orch status with no control or format character
-    assert usercommand.clean_line("a\u202eb c\x85d\x1b[0m\u2028e") == "a b c d [0m e"
+    # what a user's command printed reaches orch status with no control or format character, and no
+    # piece of an escape sequence: "[0m" was left of one
+    assert usercommand.clean_line("a\u202eb c\x85d\x1b[0m\u2028e") == "a b c d e"
+
+
+def test_colours_go_whole_so_the_together_note_still_names_the_error():
+    from orchestraty import together
+    raw = (b"\x1b[1m\x1b[31mFAILED\x1b[0m tests/test_a.py::test_x - TypeError: f() takes 1 positional argument\x1b[0m\n"
+           b"\x1b[31m\x1b[1m1 failed\x1b[0m\x1b[31m in 0.05s\x1b[0m\n")
+    lines = usercommand.last_lines(raw)
+    assert lines == ["FAILED tests/test_a.py::test_x - TypeError: f() takes 1 positional argument", "1 failed in 0.05s"]
+    assert notes.failed_with(together.first_failing_line(lines)) == " with TypeError at tests/test_a.py::test_x"
+    # a title or a link (OSC), a character set, a reset, an 8-bit CSI: each goes whole
+    assert usercommand.clean_line("\x1b]0;title\x07\x1b]8;;file:///x\x1b\\link\x1b]8;;\x1b\\ \x1b(Bok\x1bc!") == "link ok!"
+    assert usercommand.clean_line("a\x9b31mb\x1b[?25l") == "ab"
+
+
+def test_output_in_the_windows_code_page_is_read_in_it(monkeypatch):
+    """On Windows a command writes to a pipe in the ANSI code page unless it writes UTF-8 (Python's
+    own output, cmd's): a line that is not UTF-8 is read in that code page, not as U+FFFD."""
+    monkeypatch.setattr(usercommand, "FALLBACK", "cp1252")
+    data = ("caf\u00e9 \u2013 r\u00e9sum\u00e9\n".encode("cp1252") + "na\u00efve \u65e5\n".encode("utf-8")
+            + b"FAILED t.py::test_\xe9t\xe9 - AssertionError\n")
+    assert usercommand.last_lines(data) == ["caf\u00e9 \u2013 r\u00e9sum\u00e9", "na\u00efve \u65e5",
+                                            "FAILED t.py::test_\u00e9t\u00e9 - AssertionError"]
+    assert usercommand.first_lines(data, 1) == ["caf\u00e9 \u2013 r\u00e9sum\u00e9"]
+    monkeypatch.setattr(usercommand, "FALLBACK", None)                          # elsewhere: UTF-8
+    assert usercommand.last_lines(b"caf\xe9\n") == ["caf\ufffd"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the ANSI code page is Windows'")
+def test_a_python_commands_output_on_windows_is_read_in_its_code_page(tmp_path):
+    import locale
+    try:
+        "caf\u00e9".encode(locale.getpreferredencoding(False))
+    except (UnicodeEncodeError, LookupError):
+        pytest.skip("this code page has no \u00e9")
+    script = tmp_path / "t.py"
+    script.write_text('print("caf\\u00e9")\n', encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONIOENCODING", "PYTHONUTF8")}
+    result = usercommand.run(f'"{sys.executable}" "{script}"', str(tmp_path), 60, env=env)
+    assert result["last_lines"] == ["caf\u00e9"]
 
 
 def test_a_long_note_is_cut_at_a_word_and_keeps_its_coverage_sentence():

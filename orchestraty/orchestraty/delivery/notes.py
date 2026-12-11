@@ -2,8 +2,9 @@
 
 Every value placed in a note is an identifier that came from git or the engine (a symbol, a
 path, a line number, a worktree folder, a branch, an agent name, an HTTP route) and is cleaned
-first: only letters, digits and ``_ . : / - [ ]`` survive, never a space and never ``<`` or ``>``
-but in a nested function's ``<locals>``, and each value is cut to a short length. A route's path
+first: only letters and digits, of any script (with the marks some scripts write their letters
+with), and ``_ . : / - [ ]`` survive, never a space, a control or direction character, a symbol
+or ``<`` or ``>`` but in a nested function's ``<locals>``, and each value is cut to a short length. A route's path
 is shown only when it is made of a path's characters and parameters (``/users/{uid}``,
 ``/users/<int:uid>``), else left out; where the route is declared still says which it is.
 Nothing another session wrote (a prompt, a message, a comment, a default value's text, a test's
@@ -14,6 +15,7 @@ with. Each note says what its analysis covers and is cut to ``MAX_NOTE`` charact
 import os
 import re
 import time
+import unicodedata
 
 from orchestraty import usercommand
 # Claude Code's hook outputs, under the names they had here. Each agent's own are in its adapter.
@@ -30,8 +32,9 @@ TS_COVERAGE = ("TypeScript, heuristic: calls not resolved; a use is a file that 
 def _coverage(finding):
     """What a note's analysis covers: static calls, or for TypeScript, import evidence."""
     return TS_COVERAGE if finding.get("detail", {}).get("heuristic") else COVERAGE
-_UNSAFE = re.compile(r"[^A-Za-z0-9_.:/\-\[\]]")
-_UNSAFE_REASON = re.compile(r"[^A-Za-z0-9_ *./]")      # reasons are our own words around identifiers
+_SAFE = "_.:/-[]"
+_SAFE_REASON = "_ *./"                                # reasons are our own words around identifiers
+_WRITTEN = ("Nd", "Mn", "Mc")                         # digits, and the marks letters are written with
 LOCALS = "<locals>"         # a nested function's qualname part (a route's handler): the only < and > a name keeps
 # A route's path as a note may show it: a path's characters, and parameters {uid}, {p:path}, <uid>, <int:uid>.
 _ROUTE_PATH = re.compile(r"(?:[A-Za-z0-9_.:/-]|\{[A-Za-z_]\w*(?::\w+)?\}|<(?:\w+:)?[A-Za-z_]\w*>)*", re.ASCII)
@@ -47,9 +50,23 @@ AGENTS = {"claude": "Claude Code", "codex": "Codex", "antigravity": "Antigravity
 CLOUD = "cloud"             # a cloud agent's branch: its agent works elsewhere and is never told
 
 
+def _kept(c, safe):
+    """Whether a character stands in a note as it is: a letter or digit of any script, a mark a
+    script writes its letters with (as Devanagari does), or one of the ASCII characters `safe`.
+    Never a control, format (direction) or space character, a symbol or other punctuation."""
+    if c.isascii():
+        return c.isalnum() or c in safe
+    category = unicodedata.category(c)
+    return category[0] == "L" or category in _WRITTEN
+
+
+def _sub(text, safe):
+    return "".join(c if _kept(c, safe) else "?" for c in text)
+
+
 def clean(value, limit=MAX_VALUE):
     """An identifier made safe to place in a note: no space, no < or > but a qualname's <locals>."""
-    text = LOCALS.join(_UNSAFE.sub("?", part) for part in str(value).split(LOCALS))
+    text = LOCALS.join(_sub(part, _SAFE) for part in str(value).split(LOCALS))
     return text if len(text) <= limit else text[:limit - 1] + "~"
 
 
@@ -98,7 +115,7 @@ def clean_route(method, path):
 
 def clean_reason(value):
     """One reason a contract changed (our own words around identifiers) made safe to place in a note."""
-    return _UNSAFE_REASON.sub("?", str(value))[:80]
+    return _sub(str(value), _SAFE_REASON)[:80]
 
 
 def _reasons(reasons):
@@ -303,17 +320,38 @@ def claimed(claim, claimer, before_edit=True, ask=None):
     return _cap(f"{what} {then} The user can end the claim with orch release {number}.")
 
 
+def _planned_item(item):
+    """A declared or claimed item as a note names it: "charge in a.py", "the folder pkg/" or a path."""
+    if item.get("symbol"):
+        return f"{_name(item['symbol'])} in {_path(item['symbol'])}"
+    if item.get("kind") == "area":
+        return f"the folder {clean(item.get('path', ''))}/"
+    return clean(item.get("path", ""))
+
+
 def planned_overlap(finding, me, other):
-    """O7, to each of two sessions whose declared or claimed work overlaps, about the other one.
-    It only informs: in steer mode too, nothing is held back."""
+    """O7, to each of two sessions whose declared or claimed work overlaps, about the other one:
+    what each named, where one named more than the overlap (a claimed folder that holds a
+    declared file). It only informs: in steer mode too, nothing is held back."""
     d = finding["detail"]
     how = d.get("how") or {}
+    named = d.get("named") if isinstance(d.get("named"), dict) else {}
     what = (f"{_name(finding['symbol'])} in {_path(finding['symbol'])}" if finding.get("symbol")
             else clean(finding["file"]))
     mine = "claimed" if how.get(me) == "claimed" else "declared"
     theirs = "claimed" if how.get(other["id"]) == "claimed" else "declared"
-    return _cap(f"{_who(other)} has {theirs} {what}, which you have {mine} too (rule O7). Agree with that session "
-                "on who changes it before either of you goes on; nothing is held back.")
+    my_item, their_item = named.get(me), named.get(other["id"])
+    if my_item and their_item:
+        said = (f"has {theirs} {_planned_item(their_item)}, and you have {mine} {_planned_item(my_item)}: both hold "
+                f"{what}")
+    elif their_item:
+        said = f"has {theirs} {_planned_item(their_item)}, which holds {what} that you have {mine}"
+    elif my_item:
+        said = f"has {theirs} {what}, which is in {_planned_item(my_item)} that you have {mine}"
+    else:
+        said = f"has {theirs} {what}, which you have {mine} too"
+    return _cap(f"{_who(other)} {said} (rule O7). Agree with that session on who changes it before either of you "
+                "goes on; nothing is held back.")
 
 
 def failure(line):

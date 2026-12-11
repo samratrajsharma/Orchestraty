@@ -121,6 +121,47 @@ def test_the_packet_holds_the_work_and_no_prompt(state, two, git, capsys, monkey
     assert packet_b["task"] == {"text": "feat-b", "from": "branch"}
 
 
+def packet_made(capsys, state):
+    return handoff.load(state, capsys.readouterr().out.split("Handoff ", 1)[1].split(":", 1)[0])
+
+
+def test_an_ended_session_in_a_shared_folder_lists_only_its_own_uncommitted_files(state, repo, capsys):
+    """A changed a.py and ended; B, in the same folder, is still changing c.py, which is not A's work."""
+    config.watch(state, str(repo / ".git"))
+    for sid in ("A", "B"):
+        spool_event(state.root, sid, "SessionStart", repo)
+    c = cmain.Coordinator(state)
+    try:
+        c.step()
+        assert c.livemap.indexes.wait(120)
+        edit(state, c, "A", repo, "a.py", BROKEN)
+        edit(state, c, "B", repo, "c.py", USES)
+        spool_event(state.root, "A", "SessionEnd", repo)
+        settle(c)
+        assert c.record.session("A")["state"] == "ended" and c.record.session("B")["state"] == "live"
+    finally:
+        c.close()
+    assert cli.main(["handoff", "--session", "A"]) == 0
+    packet, md = packet_made(capsys, state)
+    assert packet["files"] == {"a.py": "M"} and packet["uncommitted"] == ["a.py"]
+    assert "c.py" not in Path(md).read_text(encoding="utf-8")
+
+
+def test_a_task_of_several_lines_is_one_line_in_the_packet(state, two, capsys, monkeypatch):
+    c, wa, wb = two
+    monkeypatch.chdir(wa)
+    task = "finish the refund flow\n\n## Tests\n```\n- [ ] then\r\nthe rest\t "
+    assert cli.main(["handoff", "--task", task]) == 0
+    packet, md = packet_made(capsys, state)
+    assert packet["task"] == {"text": "finish the refund flow ## Tests ``` - [ ] then the rest", "from": "user"}
+    text = Path(md).read_text(encoding="utf-8")
+    assert "- **Task** (as the user gave it): finish the refund flow ## Tests ``` - [ ] then the rest\n" in text
+    assert [line for line in text.splitlines() if line.startswith("#")] == [
+        "# Handoff: finish the refund flow ## Tests ``` - [ ] then the rest", "## Files changed since the base commit",
+        "## Contract changes", "## Open findings with other sessions", "## Callers left behind", "## Tests"]
+    assert not any(line.startswith("```") for line in text.splitlines())
+
+
 def test_tests_run_in_the_worktree_with_a_time_limit_and_out_writes_a_copy(state, two, tmp_path, capsys,
                                                                             monkeypatch):
     c, wa, wb = two
@@ -133,7 +174,7 @@ def test_tests_run_in_the_worktree_with_a_time_limit_and_out_writes_a_copy(state
     out = capsys.readouterr().out
     packet = handoff.load(state, out.split("Handoff ", 1)[1].split(":", 1)[0])[0]
     t = packet["tests"]
-    assert (t["exit_code"], t["timed_out"], t["last_lines"]) == (3, False, ["ran in wt-a", "1 failed [0m"])
+    assert (t["exit_code"], t["timed_out"], t["last_lines"]) == (3, False, ["ran in wt-a", "1 failed"])
     assert "Tests: exited 3." in out and "exited 3 after" in copy.read_text(encoding="utf-8")
     assert cli.main(["handoff", "--out", str(copy)]) == 2                        # never over a file
     slow = tmp_path / "slow.py"
@@ -142,6 +183,21 @@ def test_tests_run_in_the_worktree_with_a_time_limit_and_out_writes_a_copy(state
     packet = handoff.load(state, capsys.readouterr().out.split("Handoff ", 1)[1].split(":", 1)[0])[0]
     assert packet["tests"]["timed_out"] is True and packet["tests"]["exit_code"] is None
     assert packet["tests"]["seconds"] < 30 and "started" in packet["tests"]["last_lines"]
+
+
+def test_an_out_file_that_exists_is_refused_before_the_tests_run(state, two, tmp_path, capsys, monkeypatch):
+    c, wa, wb = two
+    monkeypatch.chdir(wa)
+    ran = tmp_path / "ran"
+    script = tmp_path / "t.py"
+    script.write_text(f"open({str(ran)!r}, 'w').close()\n", encoding="utf-8")
+    copy = tmp_path / "packet.md"
+    copy.write_text("mine\n", encoding="utf-8")
+    assert cli.main(["handoff", "--tests", f'"{sys.executable}" "{script}"', "--out", str(copy)]) == 2
+    captured = capsys.readouterr()
+    assert f"{copy} exists already" in captured.err and "Running" not in captured.out
+    assert not ran.exists() and copy.read_text(encoding="utf-8") == "mine\n"
+    assert not os.path.exists(handoff.folder(state))                        # and no packet made
 
 
 class Terminal(io.StringIO):
@@ -213,3 +269,28 @@ def test_resume_starts_the_agent_in_a_new_worktree_with_the_packet(state, two, g
     got = json.loads(record.read_text(encoding="utf-8"))
     assert got["argv"] == [] and got["stdin"].replace("\r\n", "\n") == Path(handoff.load(state, packet_id)[1]).read_text(
         encoding="utf-8")
+
+
+def test_a_one_line_first_message_is_shown_as_it_is(tmp_path):
+    """A .cmd or .bat agent on Windows gets one line naming the packet's file, which the dry run
+    and the question before starting show whole, however long the state folder's path."""
+    md = str(tmp_path / ("state-" + "x" * 150) / "handoffs" / "abc123.md")
+    pointer = resume._pointer(md)
+    assert len(pointer) > 200 and "\n" not in pointer
+    p = {"cwd": str(tmp_path), "worktree": str(tmp_path / "wt-abc123"), "command": None, "missing": "",
+         "git": ["git", "worktree", "add", "-b", "feat-abc123", str(tmp_path / "wt-abc123"), "f" * 40],
+         "agent": ["C:\\tools\\claude.cmd", pointer]}
+    lines = resume.describe(p, md, 5000)
+    assert f'  C:\\tools\\claude.cmd "{pointer}"' in lines and not any("<the packet" in x for x in lines)
+    p["agent"][-1] = "# Handoff: finish it\n\nYou are taking over work"                 # the packet itself
+    assert f"  C:\\tools\\claude.cmd <the packet: 46 characters of {md}>" in resume.describe(p, md, 46)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a .cmd agent gets one line on Windows only")
+def test_resume_shows_a_cmd_agents_first_message(state, two, tmp_path, capsys, monkeypatch):
+    c, wa, wb = two
+    packet_id = made_packet(state, capsys, monkeypatch, wa)
+    monkeypatch.setattr(resume, "which", lambda name: f"C:\\tools\\{name}.cmd")
+    assert cli.main(["resume", packet_id, "--agent", "claude", "--dry-run"]) == 0
+    md = handoff.load(state, packet_id)[1]
+    assert f'C:\\tools\\claude.cmd "{resume._pointer(md)}"' in capsys.readouterr().out

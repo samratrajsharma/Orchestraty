@@ -57,7 +57,8 @@ or class (``path::name``; a bare name a declaration of several files gave is not
 a declared file whose functions the declaration names stands for those functions only). Two
 items overlap when one path is the other or holds it, unless both name functions and those
 differ. The finding is about the narrower item, the function where there is one, and
-says how each session named it: ``claimed`` over ``declared``.
+says how each session named it: ``claimed`` over ``declared``; where a session named a broader
+item (a claimed folder holding a declared file), the finding names that item too.
 
 Every finding has a stable key, so the coordinator can tell a new finding from one it already
 knows, and one that stopped holding.
@@ -398,7 +399,7 @@ def _within(path, folder):
 
 def _meet(x, y):
     """The narrower of two planned items when they overlap, else None. An item: {"path", "symbol",
-    "how"}; a function's path is its file."""
+    "how", "kind"}; a function's path is its file."""
     if x["symbol"] and y["symbol"]:
         return x if x["symbol"] == y["symbol"] else None
     if _within(x["path"], y["path"]):
@@ -408,22 +409,35 @@ def _meet(x, y):
     return None
 
 
+def _same_item(x, y):
+    return (x["path"], x["symbol"]) == (y["path"], y["symbol"])
+
+
 def declared_work(a, b, planned):
-    """O7: the items `a` and `b` both declared or claimed. `planned`: {session id: [item]}."""
+    """O7: the items `a` and `b` both declared or claimed. `planned`: {session id: [item]}. Each
+    session is named by one of its items that met: a claimed one over a declared one, then the
+    item the finding is about. Where that item is broader (a claimed folder that holds a declared
+    file, say), the finding keeps it in ``named``, so its notes can say what that session named."""
     met = {}
     for x in planned.get(a, ()):
         for y in planned.get(b, ()):
             item = _meet(x, y)
             if item is None:
                 continue
-            what = item["symbol"] or item["path"]
-            how = met.setdefault(what, (item, {a: "declared", b: "declared"}))[1]
+            named = met.setdefault(item["symbol"] or item["path"], (item, {}))[1]
             for sid, z in ((a, x), (b, y)):
-                if z["how"] == "claimed":
-                    how[sid] = "claimed"
-    for what, (item, how) in sorted(met.items()):
+                rank = (z["how"] == "claimed", _same_item(z, item))
+                if sid not in named or rank > (named[sid]["how"] == "claimed", _same_item(named[sid], item)):
+                    named[sid] = z
+    for what, (item, named) in sorted(met.items()):
+        detail = {"what": what, "kind": "symbol" if item["symbol"] else "path",
+                  "how": {sid: named[sid]["how"] for sid in (a, b)}}
+        broader = {sid: {"kind": z.get("kind") or ("symbol" if z["symbol"] else "path"), "path": z["path"],
+                         "symbol": z["symbol"]} for sid, z in named.items() if not _same_item(z, item)}
+        if broader:
+            detail["named"] = broader
         yield Finding(f"O7|{what}|{a}|{b}", "O7", MEDIUM, (a, b), symbol=item["symbol"], file=item["path"],
-                      detail={"what": what, "kind": "symbol" if item["symbol"] else "path", "how": how})
+                      detail=detail)
 
 
 def evaluate(views, graphs, base_graphs, hooked=None, planned=None, routes=None, ts_uses=None, composes=None):

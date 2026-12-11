@@ -26,11 +26,43 @@ def _scope_line(args):
     return "They run in every Claude Code session of this user, in every folder and worktree."
 
 
+def _console(fd):
+    """Whether the terminal `fd` is a console a person types in. On Windows isatty() is true of
+    any character device, the NUL device too: input redirected from NUL (< NUL) ends at once,
+    and only a console has a console mode to read."""
+    if os.name != "nt":
+        return True
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    try:
+        handle = msvcrt.get_osfhandle(fd)
+    except OSError:
+        return False
+    mode = wintypes.DWORD()
+    return bool(ctypes.windll.kernel32.GetConsoleMode(wintypes.HANDLE(handle), ctypes.byref(mode)))
+
+
+def terminal_input():
+    """Whether standard input is a terminal a person can type answers in."""
+    stdin = sys.stdin
+    try:
+        if not (stdin and stdin.isatty()):
+            return False
+    except (ValueError, OSError):                      # closed
+        return False
+    try:
+        fd = stdin.fileno()
+    except (AttributeError, ValueError, OSError):      # no file behind it: its isatty() is all there is
+        return True
+    return _console(fd)
+
+
 def confirm(question, assume_yes):
     """True when the person agrees. Without a terminal to ask in, only --yes agrees."""
     if assume_yes:
         return True
-    if not (sys.stdin and sys.stdin.isatty()):
+    if not terminal_input():
         print("No terminal to ask in: run again with --yes to go ahead.")
         return False
     try:
@@ -71,36 +103,89 @@ def cmd_init(args):
     if found:
         return _init_for_plugin(args, state, path, python, wake, current, found[0])
     mod = not args.no_mod
-    print("orch init will:")
-    print(f"  - copy the hook script to {state.hook_script}")
-    print(f"  - add hooks for {len(hooks.EVENTS)} Claude Code events to {path}")
     previous_states = hooks.other_states(current, state.hook_script)
+    plan = _plan_script(state)                     # only what this run changes
+    had_mod = hooks.mod_in(current, state.mod)
+    if not os.path.exists(path) or hooks.planned_settings(state, current, python, wake, had_mod) != current:
+        ours = hooks.without_ours(current, state.hook_script) != current
+        plan.append(("settings", f"  - update Orchestraty's hooks in {path}" if ours else
+                     f"  - add hooks for {len(hooks.EVENTS)} Claude Code events to {path}"))
     for root in previous_states:
-        print(f"  - take out of it the hooks and the mod of the state folder {root}, which an orch init with another")
-        print("    ORCH_HOME added, so no event is recorded twice (that folder itself stays)")
-    _show_push_hook_move(args, previous_states)
-    if mod:
-        print(f"  - load Orchestraty's Claude Code mod from {state.mod}: a status line, a band for strong")
-        print("    overlaps, a pane and /orch (Claude Code 2.1.287 or later; --no-mod leaves it out)")
-    if os.path.exists(path):
-        print(f"    (the current file is copied to {state.backups} first)")
-    print(_scope_line(args) + " " + PRIVACY)
-    if not confirm("Go ahead?", args.yes):
-        print("Nothing changed.")
-        return 1
-    try:
-        changed, saved = hooks.install(state, path, python, wake, mod)
-    except hooks.Refused as exc:
-        return _refuse("init", exc)
-    _remember_settings(state, path, changed)
-    if not changed:
+        plan.append(("settings", f"  - take out of it the hooks and the mod of the state folder {root}, which an orch "
+                                 "init with another\n    ORCH_HOME added, so no event is recorded twice (that folder "
+                                 "itself stays)"))
+    if mod and not had_mod:
+        plan.append(("settings", f"  - load Orchestraty's Claude Code mod from {state.mod}: a status line, a band for "
+                                 "strong\n    overlaps, a pane and /orch (Claude Code 2.1.287 or later; --no-mod leaves "
+                                 "it out)"))
+    elif mod and not hooks.mod_current(state):
+        plan.append(("mod", f"  - replace the copy of the mod in {state.mod}, another version's, with this one's"))
+    elif not mod and had_mod:
+        plan.append(("settings", f"  - take Orchestraty's Claude Code mod out of {path} (--no-mod)"))
+    if plugin.read_switch(state) is not None:
+        plan.append(("settings", f"  - turn off the hooks of Claude Code's Orchestraty plugin "
+                                 f"({plugin.switch_path(state)}), which is not installed here"))
+    changes = {key for key, _ in plan}
+    if not plan:
+        _remember_settings(state, path, False)     # the file the hooks are in, as orch config wake finds it
         print(f"Already installed in {path}; nothing changed.")
     else:
-        print(f"Installed in {path}." + (f" Backup: {saved}" if saved else ""))
-        print("Sessions started from now on are seen; restart running sessions to include them.")
+        print("orch init will:")
+        for _, line in plan:
+            print(line)
+        _show_push_hook_move(args, previous_states)
+        if "settings" in changes and os.path.exists(path):
+            print(f"    (the current file is copied to {state.backups} first)")
+        print(_scope_line(args) + " " + PRIVACY)
+        if not confirm("Go ahead?", args.yes):
+            print("Nothing changed.")
+            return 1
+        try:
+            changed, saved = hooks.install(state, path, python, wake, mod)
+        except hooks.Refused as exc:
+            return _refuse("init", exc)
+        _remember_settings(state, path, changed)
+        if changed:
+            print(f"Installed in {path}." + (f" Backup: {saved}" if saved else ""))
+            print("Sessions started from now on are seen; restart running sessions to include them.")
+        if not _say_refreshed(state, changes, changed) and not changed:
+            print(f"Already installed in {path}; nothing changed.")
     if args.project:
         _offer_exclude(state, path, args.yes)
     return _init_rest(args, state, python, previous_states)
+
+
+def _plan_script(state):
+    """The plan's entries for the hook script and launch.txt, [(key, line)]: only what differs
+    from what this version writes."""
+    how = hooks.script_state(state)
+    if how == "missing":
+        return [("script-new", f"  - copy the hook script to {state.hook_script}")]
+    out = []
+    if how == "other":
+        out.append(("script", f"  - replace the hook script at {state.hook_script}, another version's, with this one's"))
+    if not hooks.launch_current(state):
+        out.append(("launch", f"  - update {state.launch}, which says how the hooks start the coordinator"))
+    return out
+
+
+def _say_refreshed(state, changes, changed):
+    """Say which of Orchestraty's own files a run replaced (`changes`, the plan's keys) beside the
+    config file (`changed`: whether that changed). Returns whether it said anything."""
+    lines = []
+    if "script" in changes:
+        lines.append(f"Replaced the hook script in {state.hook_script} with this version's; running sessions use it "
+                     "from their next event.")
+    if "script-new" in changes and not changed:
+        lines.append(f"Copied the hook script to {state.hook_script}.")
+    if "launch" in changes:
+        lines.append(f"Updated {state.launch}, which says how the hooks start the coordinator.")
+    if "mod" in changes:
+        lines.append(f"Replaced the copy of the mod in {state.mod} with this version's; Claude Code sessions started "
+                     "from now on load it.")
+    for line in lines:
+        print(line)
+    return bool(lines)
 
 
 def _remember_settings(state, path, changed):
@@ -120,12 +205,21 @@ def _init_for_plugin(args, state, path, python, wake, current, plugin_id):
     earlier = hooks.without_orchestraty(current, state.hook_script, state.mod) != current
     print(f"Claude Code's Orchestraty plugin is installed ({plugin_id}). It holds the hooks for "
           f"{len(hooks.EVENTS)} Claude Code events and the mod, so orch init adds no hooks to {path}.")
-    print("orch init will:")
-    print(f"  - copy the hook script to {state.hook_script}")
-    print(f"  - turn the plugin's hooks on: {plugin.switch_path(state)} names the interpreter they run")
+    plan = _plan_script(state)                     # only what this run changes
+    if plugin.read_switch(state) != (python, bool(wake)):
+        plan.append(("switch", f"  - turn the plugin's hooks on: {plugin.switch_path(state)} names the interpreter "
+                               "they run"))
     if earlier:
-        print(f"  - take out of {path} the hooks and the mod an earlier orch init added, so nothing runs twice")
-        print(f"    (the current file is copied to {state.backups} first)")
+        plan.append(("settings", f"  - take out of {path} the hooks and the mod an earlier orch init added, so "
+                                 f"nothing runs twice\n    (the current file is copied to {state.backups} first)"))
+    changes = {key for key, _ in plan}
+    if not plan:
+        print("The plugin's hooks are already on; nothing changed.")
+        _remember_settings(state, path, False)
+        return _init_rest(args, state, python, previous_states)
+    print("orch init will:")
+    for _, line in plan:
+        print(line)
     _show_push_hook_move(args, previous_states)
     if args.no_mod:
         print("    (--no-mod changes nothing here: the mod comes with the plugin)")
@@ -144,12 +238,12 @@ def _init_for_plugin(args, state, path, python, wake, current, plugin_id):
     except hooks.Refused as exc:
         return _refuse("init", exc)
     _remember_settings(state, path, changed)
-    if not changed:
-        print("The plugin's hooks are already on; nothing changed.")
-    else:
+    if changed:
         print("The plugin's hooks are on."
               + (f" Took the earlier hooks out of {path}. Backup: {saved}" if saved else ""))
         print("Sessions started from now on are seen; restart running sessions to include them.")
+    if not _say_refreshed(state, changes, changed) and not changed:
+        print("The plugin's hooks are already on; nothing changed.")
     return _init_rest(args, state, python, previous_states)
 
 
@@ -309,38 +403,52 @@ def _init_agent(args):
         current = hooks.load_settings(path)
     except hooks.Refused as exc:
         return _refuse("init", exc)
-    print("orch init will:")
-    print(f"  - copy the hook script to {state.hook_script}")
-    print(f"  - add hooks for {len(adapter.CAPTURED)} {adapter.TITLE} events to {path}:")
-    print("\n".join("      " + line for line in json.dumps(block, indent=2).splitlines()))
-    if os.name == "nt" and not os.path.exists(state.hook_script) and not shell._plain(state.hook_script):
-        print("    (the hook script's path is written in its short 8.3 form, which needs no quotes, where the volume")
-        print("    keeps one: a path has it only once the script is there)")
-    previous_states = adapter.other_states(current, state.hook_script)
-    for root in previous_states:
-        print(f"  - take out of it the hooks of the state folder {root}, which an orch init with another ORCH_HOME")
-        print("    added, so no event is recorded twice (that folder itself stays)")
-    _show_push_hook_move(args, previous_states)
-    if os.path.exists(path):
-        print(f"    (other hooks there are kept; the current file is copied to {state.backups} first)")
-    print(_agent_scope(args, adapter) + " " + PRIVACY)
-    if args.project:
-        print("That file is inside your workspace: orch init writes it, and never commits it.")
-    if args.agent == "codex":
-        print("Codex runs a hook only once you trust it with /hooks; orch init does not trust it for you.")
-    if not confirm("Go ahead?", args.yes):
-        print("Nothing changed.")
-        return 1
+    plan = _plan_script(state)                     # only what this run changes
     try:
-        changed, saved = hooks.install_agent(state, adapter, path, python)
-    except hooks.Refused as exc:
-        return _refuse("init", exc)
+        same = os.path.exists(path) and adapter.merged(current, python, state.hook_script) == current
+    except ValueError:                             # install_agent refuses it, and says why
+        same = False
+    previous_states = adapter.other_states(current, state.hook_script)
+    if not same:
+        plan.append(("settings", f"  - add hooks for {len(adapter.CAPTURED)} {adapter.TITLE} events to {path}:\n"
+                     + "\n".join("      " + line for line in json.dumps(block, indent=2).splitlines())))
+        if os.name == "nt" and not os.path.exists(state.hook_script) and not shell._plain(state.hook_script):
+            plan.append(("settings", "    (the hook script's path is written in its short 8.3 form, which needs no "
+                                     "quotes, where the volume\n    keeps one: a path has it only once the script is "
+                                     "there)"))
+    for root in previous_states:
+        plan.append(("settings", f"  - take out of it the hooks of the state folder {root}, which an orch init with "
+                                 "another ORCH_HOME\n    added, so no event is recorded twice (that folder itself "
+                                 "stays)"))
+    changes = {key for key, _ in plan}
+    if not plan:
+        print(f"Already installed in {path}; nothing changed.")
+        changed = False
+    else:
+        print("orch init will:")
+        for _, line in plan:
+            print(line)
+        _show_push_hook_move(args, previous_states)
+        if "settings" in changes and os.path.exists(path):
+            print(f"    (other hooks there are kept; the current file is copied to {state.backups} first)")
+        print(_agent_scope(args, adapter) + " " + PRIVACY)
+        if args.project:
+            print("That file is inside your workspace: orch init writes it, and never commits it.")
+        if args.agent == "codex":
+            print("Codex runs a hook only once you trust it with /hooks; orch init does not trust it for you.")
+        if not confirm("Go ahead?", args.yes):
+            print("Nothing changed.")
+            return 1
+        try:
+            changed, saved = hooks.install_agent(state, adapter, path, python)
+        except hooks.Refused as exc:
+            return _refuse("init", exc)
+        if changed:
+            print(f"Installed in {path}." + (f" Backup: {saved}" if saved else ""))
+        if not _say_refreshed(state, changes, changed) and not changed:
+            print(f"Already installed in {path}; nothing changed.")
     from orchestraty import config
     config.remember_install(state, args.agent, path, changed=changed)
-    if not changed:
-        print(f"Already installed in {path}; nothing changed.")
-    else:
-        print(f"Installed in {path}." + (f" Backup: {saved}" if saved else ""))
     if args.agent == "codex":
         print("Review and trust Orchestraty's hooks in Codex desktop's Hooks settings or with /hooks in the CLI.")
     else:
@@ -462,10 +570,10 @@ def _git_chain_here(state, python, assume_yes):
     if why:
         print(f"No git hooks changed: {why}.")
         return
-    print("The push line: before each push, git prints one line when this push leaves callers of a")
-    print("changed function behind. It sets core.hooksPath in this repository's own git config to a")
-    print("folder inside .git; the hooks you have, and ones added to that folder later, keep running,")
-    print("and their exit codes still decide.")
+    print("The push line: before each push, git prints one line when a function changed in that worktree")
+    print("still has callers on its old form; it looks at the worktree, not at the commits being pushed.")
+    print("It sets core.hooksPath in this repository's own git config to a folder inside .git; the hooks")
+    print("you have, and ones added to that folder later, keep running, and their exit codes still decide.")
     if not confirm("Add it?", assume_yes):
         print("No git hooks changed (orch init --no-git-hooks skips this question).")
         return
@@ -487,11 +595,21 @@ def _say_left(chain):
               + ("; the push line does not run while that pre-push is there" if "pre-push" in left else "") + ".")
 
 
+def _folder_of(path):
+    """The folder orch watch and orch unwatch look in for `path`: a file's own folder."""
+    return os.path.dirname(path) if os.path.isfile(path) else path
+
+
 def _watch_here(state, path, quiet_outside=False):
-    """Watch the repository holding `path`. Returns an exit code."""
+    """Watch the repository holding `path` (a folder, or a file in it). Returns an exit code."""
     from orchestraty import config, gitio
+    from orchestraty.coordinator.record import repo_name
+    if not os.path.exists(path):
+        print(f"orch watch: {path} does not exist", file=sys.stderr)
+        return 2
+    a_file = os.path.isfile(path)
     try:
-        info = gitio.worktree_info(path)
+        info = gitio.worktree_info(_folder_of(path))
     except gitio.GitError as exc:
         if not gitio.missing():
             print(f"Not watched: {exc}", file=sys.stderr)
@@ -505,6 +623,10 @@ def _watch_here(state, path, quiet_outside=False):
     if info is None:
         if quiet_outside:                          # orch init outside a repository: tracking said what is followed
             return 0
+        if a_file:
+            print(f"orch watch: {path} is a file outside any git repository: name the folder to follow",
+                  file=sys.stderr)
+            return 2
         from orchestraty.livemap import snapshots
         ok, why = snapshots.can_follow(path, state.root)
         if not ok:
@@ -517,7 +639,7 @@ def _watch_here(state, path, quiet_outside=False):
               "state folder; nothing is written into it." if added else f"Already watching {name}.")
         return 0
     added = config.watch(state, info["common_dir"], former_folder=info["top"])
-    name = os.path.basename(info["top"])
+    name = repo_name(info["common_dir"])                 # the repository's, not the worktree's
     print(f"Watching {name} ({info['common_dir']})." if added else f"Already watching {name}.")
     return 0
 
@@ -530,8 +652,9 @@ def cmd_unwatch(args):
     from orchestraty import config, gitio
     state = State()
     path = os.path.abspath(args.path or os.getcwd())
+    folder = _folder_of(path)
     try:
-        info = gitio.worktree_info(path)
+        info = gitio.worktree_info(folder)
     except (gitio.GitError, gitio.UntrustedRepositoryError) as exc:
         return _refuse("unwatch", exc)
     common_dir = info["common_dir"] if info else path
@@ -542,7 +665,7 @@ def cmd_unwatch(args):
     if info:
         from orchestraty.capture import githooks
         try:
-            if githooks.uninstall(path):
+            if githooks.uninstall(folder):
                 print("Took the push line out of this repository's git hooks.")
         except gitio.GitError as exc:
             print(f"Could not take the push line out of the git hooks: {exc}", file=sys.stderr)
@@ -641,6 +764,12 @@ def cmd_findings(args):
     return 0
 
 
+def _cut(text, limit, what):
+    """The sentence that says the user's own words, `what`, were cut to `limit` characters, or ""."""
+    length = len((text or "").strip())
+    return f"{what} was cut to its first {limit} characters; it had {length}. " if length > limit else ""
+
+
 def cmd_label(args):
     from orchestraty import feedback
     state = State()
@@ -650,7 +779,7 @@ def cmd_label(args):
     except feedback.Refused as exc:
         return _refuse("label", exc)
     print(feedback.printable(f"{finding['rule']} {feedback.what(finding)}: labelled {args.verdict}. "
-                             f"{_recorded_when(state)}"))
+                             f"{_cut(args.why, feedback.MAX_WHY, 'Your reason')}{_recorded_when(state)}"))
     return 0
 
 
@@ -662,8 +791,9 @@ def cmd_missed(args):
         feedback.missed(state, args.text, sid)
     except feedback.Refused as exc:
         return _refuse("missed", exc)
-    print("Reported" + (f" for session {sid[:8]}" if sid else "") + ". Your words stay in the record on this "
-          f"machine; no note is made from them. {_recorded_when(state)}")
+    print("Reported" + (f" for session {sid[:8]}" if sid else "") + ". "
+          + _cut(args.text, feedback.MAX_TEXT, "Your report") + "Your words stay in the record on this machine; no note "
+          f"is made from them. {_recorded_when(state)}")
     return 0
 
 
@@ -674,7 +804,7 @@ def _same_folder(a, b):
 def _pick_session(sessions, top):
     """The session the person picks among several working in one worktree; asked in the terminal."""
     ids = ", ".join(s["id"][:8] for s in sessions)
-    if not (sys.stdin and sys.stdin.isatty()):
+    if not terminal_input():
         raise ValueError(f"{len(sessions)} live sessions work in {top}: pass --session, one of {ids}")
     print(f"{len(sessions)} live sessions work in {top}:")
     for n, s in enumerate(sessions, 1):
@@ -863,6 +993,9 @@ def cmd_release(args):
 def cmd_handoff(args):
     from orchestraty import handoff
     state = State()
+    out = os.path.abspath(args.out) if args.out else None
+    if out and os.path.exists(out):                     # before the tests, which can take minutes
+        return _refuse("handoff", f"{out} exists already: name a file that does not")
     try:
         session = handoff.pick_session(state, args.session, os.getcwd())
         if args.tests:
@@ -870,8 +1003,7 @@ def cmd_handoff(args):
         packet = handoff.build(state, session, task=args.task, tests=args.tests, timeout=args.timeout)
     except handoff.Refused as exc:
         return _refuse("handoff", exc)
-    out = os.path.abspath(args.out) if args.out else None
-    if out and os.path.exists(out):
+    if out and os.path.exists(out):                     # made while the tests ran
         return _refuse("handoff", f"{out} exists already: name a file that does not")
     packet_id, md = handoff.save(state, packet)
     if out:
@@ -955,6 +1087,8 @@ def cmd_stats(args):
     from orchestraty import stats
     if args.out and not args.summary:
         return _refuse("stats", "--out saves the summary: add --summary")
+    if args.out and os.path.exists(args.out):
+        return _refuse("stats", _taken(args.out))
     data = stats.collect(State(), days=args.days)
     if not args.summary:
         if args.json:
@@ -969,15 +1103,22 @@ def cmd_stats(args):
     return _save_shown("stats", text, args.out, args.yes, "this summary")
 
 
+def _taken(out):
+    return f"{os.path.abspath(out)} exists already: name a file that does not"
+
+
 def _save_shown(command, text, out, assume_yes, what):
-    """Save text the user has just been shown to the file they named, once they say yes."""
+    """Save text the user has just been shown to the file they named, once they say yes; never
+    over a file that is there."""
     path = os.path.abspath(out)
     if not confirm(f"Save {what} to {path}?", assume_yes):
         print("Not saved.")
         return 1
     try:
-        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        with open(path, "x", encoding="utf-8", newline="\n") as fh:
             fh.write(text)
+    except FileExistsError:
+        return _refuse(command, _taken(path))
     except OSError as exc:
         return _refuse(command, exc)
     print(f"Saved to {path}. Orchestraty sends it nowhere; sharing it is up to you.")
@@ -1002,14 +1143,19 @@ def _typed_comment():
 
 def cmd_feedback(args):
     from orchestraty import stats
+    if args.out and os.path.exists(args.out):           # before a comment is typed for nothing
+        return _refuse("feedback", _taken(args.out))
     comment = args.comment
     if comment is None:
-        if sys.stdin and sys.stdin.isatty():
+        if terminal_input():
             comment = _typed_comment()
         else:
             print("No terminal to type a comment in: --comment \"...\" adds one.", file=sys.stderr)
             comment = ""
     text = json.dumps(stats.feedback(stats.collect(State(), days=args.days), comment), indent=2) + "\n"
+    cut = _cut(comment, stats.MAX_COMMENT, "Your comment")
+    if cut:
+        print(cut.rstrip(), file=sys.stderr)
     sys.stdout.write(text)                              # first, so it is read before it is saved
     if not args.out:
         print("Not saved and not sent: copy it from here, or run again with --out FILE to save it. Orchestraty "
@@ -1240,7 +1386,12 @@ def cmd_coordinator(args):
     from orchestraty.coordinator import main as coordinator
     state = State()
     if args.action == "run":
-        return coordinator.run(state)
+        code = coordinator.run(state)
+        if code == coordinator.ALREADY_RUNNING:
+            pid = _coordinator_info(state).get("pid")
+            print("orch coordinator: another coordinator is running" + (f" (pid {pid})" if isinstance(pid, int) else "")
+                  + "; orch coordinator stop stops it.", file=sys.stderr)
+        return code
     stopped = stop_coordinator(state, args.wait)
     if stopped is None:
         print("The coordinator is not running.")
@@ -1252,10 +1403,32 @@ def cmd_coordinator(args):
     return 1
 
 
+def _coordinator_info(state):
+    """What the running coordinator wrote to its info file: {} when there is none to read."""
+    try:
+        with open(state.info, "r", encoding="utf-8") as fh:
+            info = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return info if isinstance(info, dict) else {}
+
+
+def _wait(text):
+    try:
+        value = float(text)
+    except ValueError:
+        value = -1.0
+    if not 0 <= value <= 3600:                           # nan and inf too
+        raise argparse.ArgumentTypeError("a number of seconds, from 0 to 3600")
+    return value
+
+
 def stop_coordinator(state, wait=10.0):
     """Ask the coordinator to stop and wait until it has: True when it stopped, False when it
     did not in time, None when none was running. The next agent event starts one again."""
     from orchestraty.coordinator.lock import Lock, touch
+    if not os.path.isdir(state.root):                    # no state folder, so no coordinator: none is made
+        return None
     lock = Lock(state.lock)
     if lock.acquire():
         lock.release()
@@ -1331,7 +1504,9 @@ def cmd_restore(args):
         changed, saved = hooks.uninstall(state, path)
     except hooks.Refused as exc:
         return _refuse("restore", exc)
-    if changed:
+    if changed and not os.path.exists(path):
+        print(f"Deleted {path}, which orch init made and which held nothing else. Backup: {saved}")
+    elif changed:
         print(f"Removed Orchestraty's hooks from {path}. Backup: {saved}")
     elif not switched:
         print(f"No Orchestraty hooks in {path}; nothing changed.")
@@ -1392,7 +1567,9 @@ def _restore_agent(args):
         changed, saved = hooks.uninstall_agent(state, adapter, path)
     except hooks.Refused as exc:
         return _refuse("restore", exc)
-    if changed:
+    if changed and not os.path.exists(path):
+        print(f"Deleted {path}, which orch init made and which held nothing else. Backup: {saved}")
+    elif changed:
         print(f"Removed Orchestraty's hooks from {path}; other hooks there are kept. Backup: {saved}")
     else:
         print(f"No Orchestraty hooks in {path}; nothing changed.")
@@ -1454,11 +1631,11 @@ def build_parser():
 
     watch = commands.add_parser("watch", help="compare the sessions of this repository",
                                 description="Watch a repository: its sessions are recorded and compared.")
-    watch.add_argument("path", nargs="?", help="a folder inside the repository (default: here)")
+    watch.add_argument("path", nargs="?", help="a folder or file inside the repository (default: here)")
     watch.set_defaults(handler=cmd_watch)
     unwatch = commands.add_parser("unwatch", help="stop watching this repository",
                                   description="Stop watching a repository.")
-    unwatch.add_argument("path", nargs="?", help="a folder inside the repository (default: here)")
+    unwatch.add_argument("path", nargs="?", help="a folder or file inside the repository (default: here)")
     unwatch.set_defaults(handler=cmd_unwatch)
 
     status = commands.add_parser("status", help="the sessions on each watched repository",
@@ -1670,7 +1847,8 @@ def build_parser():
                                       description="Hooks start the coordinator when needed; these are for "
                                                   "debugging.")
     coordinator.add_argument("action", choices=["run", "stop"])
-    coordinator.add_argument("--wait", type=float, default=10.0, help="seconds to wait for a stop (default 10)")
+    coordinator.add_argument("--wait", type=_wait, default=10.0, metavar="SECONDS",
+                             help="seconds to wait for a stop, from 0 to 3600 (default 10)")
     coordinator.set_defaults(handler=cmd_coordinator)
     return parser
 

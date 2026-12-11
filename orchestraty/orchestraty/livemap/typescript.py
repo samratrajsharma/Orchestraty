@@ -34,7 +34,6 @@ import os
 import re
 import shlex
 import shutil
-import subprocess
 import threading
 import time
 
@@ -49,6 +48,7 @@ KEEP_RUNS = 100
 OUTPUT_LINES = 20000               # lines of the compiler's output read for its errors
 EMPTY = {"exports": {}, "imports": {}, "stars": []}
 _DIAGNOSTIC = re.compile(r"^(?:(.+?)\(\d+,\d+\): )?error TS(\d+):")       # with --pretty false
+_CMD_SPECIAL = re.compile(r"[\s&|<>^(),;=]")     # cmd.exe reads these as its own outside double quotes
 
 
 # ------------------------------------------------------------------------------ settings
@@ -136,12 +136,24 @@ def project_problem(root):
     return ""
 
 
-def _command(tsc, root, out, buildinfo):
+def _cmd_quote(arg):
+    """An argument as cmd.exe passes it on whole: in double quotes when it holds a space or one of
+    cmd's own characters (& | < > ^ ( ) , ; =), which it reads as they are there, with the
+    backslashes that end it doubled so that none escapes the closing quote."""
+    if arg and not _CMD_SPECIAL.search(arg):
+        return arg
+    return '"' + arg + "\\" * (len(arg) - len(arg.rstrip("\\"))) + '"'
+
+
+def _command(tsc, root, out, buildinfo, windows=None):
+    """The line the compiler runs from: for cmd.exe on Windows (tsc.cmd is a batch file), else sh."""
     argv = [tsc, "-p", os.path.join(root, "tsconfig.json"), "--declaration", "--emitDeclarationOnly",
             "--noEmit", "false", "--noEmitOnError", "false", "--declarationMap", "false", "--sourceMap", "false",
             "--outDir", out, "--declarationDir", out, "--rootDir", root, "--incremental",
             "--tsBuildInfoFile", buildinfo, "--pretty", "false"]
-    return subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
+    if os.name == "nt" if windows is None else windows:
+        return " ".join(_cmd_quote(a) for a in argv)
+    return shlex.join(argv)
 
 
 def _has_output(out):

@@ -30,8 +30,9 @@ def record_sessions(state, repo, *events):
 
 
 def test_nothing_watched_and_no_coordinator(state):
-    data = status.collect(state)
-    assert data == {"schema": 1, "coordinator": {"running": False}, "repositories": [], "unwatched": []}
+    data = status.collect(state, now=1796896800)                    # 2026-12-10 10:00 UTC
+    assert data == {"schema": 1, "as_of": "2026-12-10T10:00:00Z", "coordinator": {"running": False},
+                    "repositories": [], "unwatched": []}
     text = status.render(data)
     assert "not running" in text and "No repository is watched" in text
 
@@ -147,6 +148,25 @@ def test_orch_watch_and_unwatch(state, repo, tmp_path, monkeypatch, capsys):
     assert "the home folder" in capsys.readouterr().err
 
 
+def test_orch_watch_takes_a_files_repository_and_names_the_repository(state, repo, git, tmp_path, capsys):
+    wt = tmp_path / "wt-feature"
+    git(repo, "worktree", "add", "-q", "-b", "feat", str(wt))
+    assert cli.main(["watch", str(wt)]) == 0                                  # a linked worktree
+    assert f"Watching repo ({repo / '.git'})." in capsys.readouterr().out
+    assert cli.main(["watch", str(wt / "a.py")]) == 0                         # a file in it
+    assert capsys.readouterr().out == "Already watching repo.\n"
+    assert cli.main(["unwatch", str(repo / "b.py")]) == 0
+    assert f"No longer watching {repo / '.git'}." in capsys.readouterr().out
+    assert config.load(state)["repos"] == []
+    loose = tmp_path / "loose.txt"
+    loose.write_text("x\n", encoding="utf-8")
+    assert cli.main(["watch", str(loose)]) == 2
+    assert f"{loose} is a file outside any git repository: name the folder to follow" in capsys.readouterr().err
+    assert cli.main(["watch", str(tmp_path / "nothere")]) == 2
+    assert f"{tmp_path / 'nothere'} does not exist" in capsys.readouterr().err
+    assert config.load(state)["repos"] == []
+
+
 def test_orch_init_watches_the_repository_it_runs_in(state, repo, monkeypatch, capsys):
     monkeypatch.chdir(repo)
     assert cli.main(["init", "--yes"]) == 0
@@ -205,9 +225,9 @@ def test_a_together_result_with_a_replacement_character_goes_through_a_pipe(stat
     from orchestraty import together, usercommand
     config.watch(state, str(repo / ".git"))
     record_sessions(state, repo, ("A", "SessionStart", repo), ("B", "SessionStart", repo))
-    script = tmp_path / "check.py"                   # a test run whose output is in the ANSI code page
-    script.write_text('import sys\nsys.stdout.buffer.write(b"test_caf\\xe9 FAILED: caf\\xe9 != cafe\\n")\nsys.exit(1)\n',
-                      encoding="utf-8")
+    script = tmp_path / "check.py"                   # a test run that printed a replacement character itself
+    script.write_text('import sys\nsys.stdout.buffer.write("test_caf\\ufffd FAILED: caf\\ufffd != cafe\\n".encode())\n'
+                      'sys.exit(1)\n', encoding="utf-8")
     ran = usercommand.run(f'"{sys.executable}" "{script}"', str(tmp_path), 60)
     line = together.first_failing_line(ran["last_lines"])
     assert "�" in line

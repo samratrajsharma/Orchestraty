@@ -552,6 +552,10 @@ class Record:
         self._log(ts, "claimed", session_id=session_id, ref=cur.lastrowid)
         return cur.lastrowid
 
+    def refresh_claim(self, claim_id, hard, expires):
+        """Give a claim that holds what a repeat of it asked for: its hardness, and its end."""
+        self.db.execute("UPDATE claims SET hard = ?, expires = ? WHERE id = ?", (int(bool(hard)), expires, claim_id))
+
     def end_claim(self, claim_id, ts, why):
         """End a claim that still holds at `ts` (a release). True when it did hold."""
         row = self.db.execute("SELECT session_id FROM claims WHERE id = ? AND ended IS NULL AND expires > ?",

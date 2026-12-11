@@ -1,6 +1,8 @@
 """orch ui --demo: the whole loop in a sandbox, step by step, with no agent running.
 
-Everything happens in a temporary folder made for this process, removed on close:
+Everything happens in a temporary folder made for this process, removed on close (and, when the
+process was killed and never closed it, by the next demo: a demo holds its sandbox's lock from
+the moment its folder is made, and the folders whose lock no process holds are left over):
 
 * a state folder of its own, never the user's, with the hook script copied in as orch init
   copies it; no Claude Code settings are written anywhere;
@@ -33,6 +35,8 @@ from orchestraty.coordinator.lock import Heartbeat, Lock
 from orchestraty.paths import State
 
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0         # CREATE_NO_WINDOW
+PREFIX = "orch-demo-"
+YOUNG_SECONDS = 60                                        # a folder with no lock yet may be another demo's, being made
 TIMEOUT = 60
 INDEX_WAIT = 120
 SESSION_TIMEOUT = 7 * 24 * 3600                           # the pretend sessions never time out while it is open
@@ -95,18 +99,51 @@ def _remove_tree(path):
     return not os.path.exists(path)
 
 
+def remove_leftovers(now=None):
+    """Remove the folders of demos whose process was killed before it removed its own: an
+    orch-demo- folder in the temporary folder whose sandbox lock no process holds, or, with no
+    lock in it, older than YOUNG_SECONDS. Returns the folders removed."""
+    now = time.time() if now is None else now
+    base = tempfile.gettempdir()
+    try:
+        entries = [e for e in os.scandir(base) if e.name.startswith(PREFIX) and e.is_dir(follow_symlinks=False)]
+    except OSError:
+        return []
+    removed = []
+    for entry in entries:
+        lock_path = os.path.join(entry.path, "state", "coordinator.lock")
+        try:
+            if os.path.exists(lock_path):
+                lock = Lock(lock_path)
+                if not lock.acquire():
+                    continue                             # a demo that runs
+                lock.release()
+            elif now - entry.stat(follow_symlinks=False).st_mtime < YOUNG_SECONDS:
+                continue                                 # being made now, perhaps
+        except OSError:
+            continue
+        if _remove_tree(entry.path):
+            removed.append(entry.path)
+    return removed
+
+
 class Demo:
     """The sandbox and its scenario. ``next_step`` runs one step; ``close`` removes it all."""
 
     def __init__(self):
         if shutil.which("git") is None:
             raise DemoError("the demo needs git on PATH")
-        self.root = os.path.realpath(tempfile.mkdtemp(prefix="orch-demo-"))
+        remove_leftovers()
+        self.root = os.path.realpath(tempfile.mkdtemp(prefix=PREFIX))
         self.coordinator = None
         self._heartbeat = None
         self._lock = None
         self._closed = False
         try:
+            self.state = State(os.path.join(self.root, "state"))
+            os.makedirs(self.state.root)
+            self._lock = Lock(self.state.lock)           # held as long as this demo lives: not a leftover
+            self._lock.acquire()
             self._build()
         except BaseException:
             self.close()
@@ -118,8 +155,6 @@ class Demo:
     # ------------------------------------------------------------------ the sandbox
     def _build(self):
         root = self.root
-        self.state = State(os.path.join(root, "state"))
-        os.makedirs(self.state.root)
         self._gitconfig = os.path.join(root, "gitconfig")
         _write(self._gitconfig, b"")
         self.python = install.hook_python()
@@ -148,8 +183,6 @@ class Demo:
         self.sessions = {"A": str(uuid.uuid4()), "B": str(uuid.uuid4())}
         self._hook_env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
         self._hook_env["ORCH_NO_COORDINATOR"] = "1"      # the coordinator runs here, stepped
-        self._lock = Lock(self.state.lock)
-        self._lock.acquire()
         self._heartbeat = Heartbeat(self.state.alive)
         self._heartbeat.start()
         with open(self.state.info, "w", encoding="utf-8") as fh:

@@ -48,6 +48,12 @@ dev = ["pytest>=8,<10"]
 [project.scripts]
 orch = "orchestraty.cli:main"
 
+[tool.setuptools]
+# The packages' files besides their modules are the ones package-data names below. Without this,
+# setuptools also looks for data in the sources' manifest, and warns that the folders holding it
+# (mod, mod/hooks, ui/static) are packages it was not told of ("Package would be ignored").
+include-package-data = false
+
 # The one place the version is kept.
 [tool.setuptools.dynamic]
 version = { attr = "orchestraty.__version__" }

@@ -129,6 +129,15 @@ def test_orch_init_adds_the_chain_and_unwatch_takes_it_out(state, repo, monkeypa
     assert not githooks.installed(str(repo)) and "Took the push line out" in capsys.readouterr().out
 
 
+def test_orch_init_says_the_push_line_is_about_the_worktree_not_the_commits_pushed(state, repo, monkeypatch, capsys):
+    monkeypatch.chdir(repo)
+    assert cli.main(["init", "--yes"]) == 0
+    offer = " ".join(capsys.readouterr().out.split())
+    assert ("The push line: before each push, git prints one line when a function changed in that worktree still "
+            "has callers on its old form; it looks at the worktree, not at the commits being pushed.") in offer
+    assert "this push leaves" not in offer
+
+
 def test_orch_init_can_skip_the_chain(state, repo, monkeypatch):
     monkeypatch.chdir(repo)
     assert cli.main(["init", "--yes", "--no-git-hooks"]) == 0

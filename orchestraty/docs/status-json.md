@@ -7,7 +7,7 @@ orch status --json          # live sessions, overlaps that are not latent
 orch status --json --all    # also ended sessions and latent overlaps
 ```
 
-The same object is in `<state>/status.json`, which the coordinator keeps current (at most once a second) for the Claude Code mod. The MCP tool `status` gives one repository of it (see [below](#the-mcp-tool-status)).
+The same object is in `<state>/status.json`, which the coordinator writes again whenever something changes (at most once a second) for the Claude Code mod. Its `as_of` is when it was written, and its `seconds_since_last_event` count to then: a reader works out the time since `last_event` for its own moment. The MCP tool `status` gives one repository of it (see [below](#the-mcp-tool-status)).
 
 ## Schema 1
 
@@ -22,6 +22,7 @@ Times are UTC, as `YYYY-MM-DDTHH:MM:SSZ`. Paths of files in a repository are rel
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `schema` | integer | `1` |
+| `as_of` | string (time) | The moment this object describes: the moment of the call for `orch status --json`; in `<state>/status.json`, when the coordinator wrote it. |
 | `coordinator` | object | Whether the coordinator runs. See [coordinator](#coordinator). |
 | `repositories` | array | One object per watched repository, in the order they were watched. See [repository](#repository). |
 | `unwatched` | array | Repositories Orchestraty does not watch that agent sessions work in now, so their sessions are not compared. Only while the coordinator runs; else empty. See [unwatched](#unwatched). |
@@ -64,10 +65,10 @@ A session is an agent session with hooks, or a plain-git one: a worktree with ch
 | `base_guessed` | boolean | It was first seen after it started, so `base_commit` is the commit at that time. |
 | `state` | string | `live` or `ended`. |
 | `turn` | string | For a live session with hooks: `working` (from a prompt to the end of the turn) or `idle`. Otherwise `""`. |
-| `note` | string | Why it is in its state: `""`, `plain git`, `ended`, `ended: <the agent's reason>`, `timed out`, `clean` (a plain-git worktree with nothing changed any more) or `a hooked session works here`; for a cloud branch, `merged into the default branch`, `the branch is gone`, `remote branches off` or `not watched`. |
+| `note` | string | Why it is in its state: `""`, `plain git`, `ended`, `ended: <the agent's reason>`, `timed out`, `clean` (a plain-git worktree with nothing changed any more) or `a hooked session works here`; for a cloud branch, `merged into the default branch`, `the branch is gone`, `no branch pattern matches it now`, `another remote is followed now`, `remote branches off` or `not watched`. |
 | `started` | string (time) | When it was first seen. |
 | `last_event` | string (time) | Its last event; for plain git, the last time its changes were read. |
-| `seconds_since_last_event` | integer | From `last_event` to the moment of the call. |
+| `seconds_since_last_event` | integer | From `last_event` to `as_of`: the moment of the call, or when `status.json` was written. |
 | `changes` | object | What it has changed since `base_commit`. See [changes](#changes). |
 | `declared` | array | What it says it is about to change (the MCP tool `declare`): the declarations that still hold, for live sessions; `[]` otherwise. See [declared](#declared). |
 | `claims` | array | What it has reserved (`orch claim`, the MCP tool `claim`): its claims that still hold, oldest first, for live sessions; `[]` otherwise. See [claims](#claims). |
@@ -147,7 +148,7 @@ A claim reserves a file, a folder or a Python function or class for one session:
 | `O5` the same HTTP route | strong | `method` and `path`: the route both changed; `framework`: `fastapi`, `flask` or `django`; `changes`: `{session id: {kind, from, to, handler, file, line}}`, what each did to it: `kind` is `added`, `removed` or `changed`; for a change, `to` is the method and path it became, or `from` the one that became it (else `""`); `handler`, `file` and `line` say where the route is declared in that session's copy (in the base commit, for a removal) |
 | `O6` callers no session has updated | strong | `symbol`; `kind`; `reasons`; `left`: `[{symbol, file, lines}]`, the callers in the base commit that still use the old form |
 | `W1` two sessions with hooks in one worktree | medium | `worktree`: its top |
-| `O7` the work two sessions declared or claimed overlaps | medium | `what`: the narrower of the two overlapping items, a path or `path::name`; `kind`: `path` or `symbol`; `how`: `{session id: "declared" or "claimed"}`, how each named it (`claimed` when it did both) |
+| `O7` the work two sessions declared or claimed overlaps | medium | `what`: the narrower of the two overlapping items, a path or `path::name`; `kind`: `path` or `symbol`; `how`: `{session id: "declared" or "claimed"}`, how each named it (`claimed` when it did both); `named`, only when a session named more than `what` (a claimed folder that holds a declared file): `{session id: {"kind", "path", "symbol"}}`, the item it named, of kind `path` or `symbol` when declared and `file`, `area` (a folder) or `symbol` when claimed |
 
 A latent finding is left out of `overlaps` unless `--all` is given.
 

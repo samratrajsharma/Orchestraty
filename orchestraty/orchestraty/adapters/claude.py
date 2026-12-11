@@ -251,18 +251,70 @@ def mod_in(settings, mod_dir):
     return any(_same(d, mod_dir) for d in _plugin_dirs(env)[1])
 
 
+def _mod_files(folder):
+    """{posix path: full path} of the mod's files in `folder`, as install_mod copies them."""
+    out = {}
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if d != "__pycache__"]
+        for name in files:
+            if not name.endswith(".test.ts"):
+                full = os.path.join(root, name)
+                out[os.path.relpath(full, folder).replace(os.sep, "/")] = full
+    return out
+
+
+def mod_current(state):
+    """Whether the state folder's copy of the mod is this version's, file for file."""
+    if not os.path.isdir(state.mod):
+        return False
+    ours, there = _mod_files(MOD_SOURCE), _mod_files(state.mod)
+    if set(ours) != set(there):
+        return False
+    try:
+        for rel, full in ours.items():
+            with open(full, "rb") as a, open(there[rel], "rb") as b:
+                if a.read() != b.read():
+                    return False
+    except OSError:
+        return False
+    return True
+
+
 def install_mod(state):
-    """Copy the mod into the state folder (replacing an older copy); returns its folder."""
+    """Copy the mod into the state folder, unless this version's copy is there, replacing an
+    older copy only once the new one is made whole beside it, so a copy that fails leaves the
+    older one in place; returns its folder."""
     from orchestraty import gitio
     target = state.mod
-    if os.path.isdir(target):
-        gitio.remove_tree(target)          # an older copy may carry a read-only attribute (Windows)
-    shutil.copytree(MOD_SOURCE, target, ignore=shutil.ignore_patterns("__pycache__", "*.test.ts"))
-    os.chmod(target, os.stat(target).st_mode | stat.S_IWRITE)   # the folder too: copytree copies its attribute
-    for root, dirs, files in os.walk(target):  # the copy stays writable, so the next copy can replace it
-        for name in dirs + files:              # (and the state folder can be deleted)
-            p = os.path.join(root, name)
-            os.chmod(p, os.stat(p).st_mode | stat.S_IWRITE)
+    if mod_current(state):
+        return target
+    fresh, old = target + ".orch-tmp", target + ".orch-old"
+    for leftover in (fresh, old):              # of a copy that stopped half-way
+        if os.path.isdir(leftover):
+            gitio.remove_tree(leftover)
+    try:
+        shutil.copytree(MOD_SOURCE, fresh, ignore=shutil.ignore_patterns("__pycache__", "*.test.ts"))
+        os.chmod(fresh, os.stat(fresh).st_mode | stat.S_IWRITE)   # the folder too: copytree copies its attribute
+        for root, dirs, files in os.walk(fresh):  # the copy stays writable, so the next copy can replace it
+            for name in dirs + files:             # (and the state folder can be deleted)
+                p = os.path.join(root, name)
+                os.chmod(p, os.stat(p).st_mode | stat.S_IWRITE)
+    except OSError:
+        if os.path.isdir(fresh):
+            gitio.remove_tree(fresh)
+        raise
+    try:
+        if os.path.isdir(target):
+            os.replace(target, old)            # an older copy may carry a read-only attribute (Windows)
+        os.replace(fresh, target)
+    except OSError:                            # a folder in use, say: the older copy stays, the new one goes
+        if os.path.isdir(old) and not os.path.exists(target):
+            os.replace(old, target)
+        if os.path.isdir(fresh):
+            gitio.remove_tree(fresh)
+        raise
+    if os.path.isdir(old):
+        gitio.remove_tree(old)
     return target
 
 

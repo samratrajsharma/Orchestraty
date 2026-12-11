@@ -365,6 +365,33 @@ def test_only_one_coordinator_runs_and_stop_works(state):
             first.kill()
 
 
+def test_a_second_run_says_one_runs_and_stop_makes_no_state_folder(state, tmp_path, monkeypatch, capsys):
+    fast_config(state, idle_seconds=600)
+    first = subprocess.Popen([sys.executable, "-m", "orchestraty", "coordinator", "run"], env=child_env(state),
+                             cwd=str(PACKAGE_ROOT))
+    try:
+        assert wait_for(lambda: os.path.exists(state.info))
+        second = subprocess.run([sys.executable, "-m", "orchestraty", "coordinator", "run"], env=child_env(state),
+                                cwd=str(PACKAGE_ROOT), capture_output=True, text=True, timeout=60)
+        assert second.returncode == cmain.ALREADY_RUNNING
+        assert f"another coordinator is running (pid {first.pid})" in second.stderr, second.stderr
+        assert "orch coordinator stop" in second.stderr
+    finally:
+        stop_coordinator(state)
+        if first.poll() is None:
+            first.kill()
+    nowhere = tmp_path / "no-state-yet"
+    monkeypatch.setenv("ORCH_HOME", str(nowhere))
+    capsys.readouterr()
+    assert cli.main(["coordinator", "stop"]) == 0
+    assert "not running" in capsys.readouterr().out and not nowhere.exists()      # nothing made to say so
+    for wait in ("-1", "nan", "inf", "x"):
+        with pytest.raises(SystemExit):
+            cli.main(["coordinator", "stop", "--wait", wait])
+        assert "--wait" in capsys.readouterr().err
+    assert cli.main(["coordinator", "stop", "--wait", "0"]) == 0
+
+
 def test_the_hook_starts_the_coordinator_once(state, watched, hook_script, monkeypatch):
     fast_config(state, repos=[str(watched / ".git")])
     install.write_launch(state)

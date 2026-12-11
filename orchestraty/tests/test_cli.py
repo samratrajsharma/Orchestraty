@@ -87,3 +87,52 @@ def test_days_runs_from_one_to_ten_years(capsys):
         with pytest.raises(SystemExit):
             main(["stats", "--days", bad])
         assert "from 1 to 3650" in capsys.readouterr().err
+
+
+class FromNul:
+    """Standard input redirected from NUL, as Windows has it: a character device, so isatty() is
+    true, but no console; reading it ends at once."""
+
+    def __init__(self, fh):
+        self.fh = fh
+
+    def isatty(self):
+        return True
+
+    def fileno(self):
+        return self.fh.fileno()
+
+    def readline(self, *args):
+        return ""
+
+    read = readline
+
+
+def test_input_redirected_from_nul_is_no_terminal_to_ask_in(monkeypatch, capsys, tmp_path):
+    from orchestraty import cli
+
+    def asked(*args):
+        raise AssertionError("orch asked a question with no terminal to answer it in")
+    monkeypatch.setattr(cli, "_console", lambda fd: False, raising=False)     # as Windows says of NUL
+    monkeypatch.setattr("builtins.input", asked)
+    with open(os.devnull, "r", encoding="utf-8") as null:
+        monkeypatch.setattr(sys, "stdin", FromNul(null))
+        assert main(["init"]) == 1
+        assert "No terminal to ask in: run again with --yes to go ahead." in capsys.readouterr().out
+        assert main(["feedback", "--days", "1"]) == 0
+        assert "No terminal to type a comment in" in capsys.readouterr().err
+        assert not cli.terminal_input()
+    monkeypatch.setattr(cli, "_console", lambda fd: True)
+    with open(os.devnull, "r", encoding="utf-8") as null:
+        monkeypatch.setattr(sys, "stdin", FromNul(null))
+        assert cli.terminal_input()                                            # a console: asked there
+
+
+@pytest.mark.skipif(os.name != "nt", reason="NUL counts as a terminal on Windows only")
+def test_orch_asks_nothing_with_its_input_from_nul(tmp_path):
+    from orchestraty.capture import install
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONPATH=install.launch_lines()[1])   # installed or not
+    result = subprocess.run([sys.executable, "-m", "orchestraty", "init", "--no-git-hooks"], stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, env=env, timeout=120, cwd=tmp_path)
+    assert result.returncode == 1, result.stderr
+    assert "No terminal to ask in" in result.stdout and "[y/N]" not in result.stdout

@@ -18,6 +18,7 @@ NAME = "orchestraty"
 AGENTS_LINE = ("Before you edit a file that other sessions may also be changing, call the orchestraty MCP tool "
                "check_before_edit with its path, and follow what it says.")
 UNTESTED = "Built; not yet tested with the real agent."
+TESTED_CLAUDE = "Tested with Claude Code, whose agent called the server's tools in a real session."
 
 
 def _importable(python):
@@ -92,5 +93,5 @@ def text(agent, argv=None, env=None):
                   "(--folder).",
               "", "Then, to have the agent check before it edits, add this line to your repository's AGENTS.md (or "
                   "to the file your agent reads its project instructions from):", "", _indent(AGENTS_LINE)]
-    parts += where + ["", UNTESTED, "orch mcp --config writes nothing."]
+    parts += where + ["", TESTED_CLAUDE if agent == "claude" else UNTESTED, "orch mcp --config writes nothing."]
     return "\n".join(parts) + "\n"

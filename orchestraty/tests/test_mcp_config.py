@@ -26,7 +26,10 @@ def test_mcp_config_prints_how_to_register_and_writes_nothing(agent, tmp_path, c
     out = capsys.readouterr().out
     assert tree(tmp_path) == before
     assert register.AGENTS_LINE in out and "check_before_edit" in out and out.endswith("writes nothing.\n")
-    assert register.UNTESTED in out
+    if agent == "claude":                         # as the README says: its agent called the tools in a real session
+        assert register.TESTED_CLAUDE in out and register.UNTESTED not in out and "not yet tested" not in out
+    else:
+        assert register.UNTESTED in out
     assert ('"args": ["-m", "orchestraty", "mcp"]' if agent == "antigravity" else " -m orchestraty mcp") in out
 
 

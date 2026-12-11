@@ -3,7 +3,10 @@
 Where it stopped in each file is kept as (file identity, offset), and the caller saves those
 with the events it records, so a restarted coordinator neither loses nor repeats a line. A
 line still being written (no newline yet) waits for the next pass. A file that was replaced
-or truncated is read again from its start.
+or truncated is read again from its start. A line cut off by a writer that stopped half-way
+has the next writer's line appended to it: every line starts with ``{"ts":``, so the last
+such start in a line is where the line that is whole begins, and what comes before it is
+dropped (counted in ``skipped``).
 
 The identity is the file's device and inode numbers plus the last bytes read before the
 offset: a file deleted and created again can get the same inode at once (Linux reuses them),
@@ -14,6 +17,7 @@ import os
 MAX_READ = 4 << 20          # bytes read from one file per pass
 MAX_LINE = 1 << 20          # a "line" longer than this without a newline is skipped
 TAIL = 16                   # bytes before the offset kept to recognise the file
+START = b'{"ts":'           # how every line begins (the hooks', orch's): no string in one can hold it unescaped
 
 
 def _identity(st, tail):
@@ -39,7 +43,7 @@ class SpoolReader:
         self.spool = spool
         self.positions = dict(positions or {})     # path -> (file identity, offset)
         self.changed = {}                          # path -> (file identity, offset) not yet saved
-        self.skipped = 0                           # overlong partial lines dropped
+        self.skipped = 0                           # overlong and cut-off partial lines dropped
 
     def _files(self):
         try:
@@ -94,7 +98,15 @@ class SpoolReader:
                 self._move(path, _identity(st, before), offset)
             return []
         self._move(path, _identity(st, (before + data[:end + 1])[-TAIL:]), offset + end + 1)
-        return [line for line in data[:end].split(b"\n") if line.strip()]
+        lines = []
+        for line in data[:end].split(b"\n"):
+            start = line.rfind(START)
+            if start > 0:                                  # a cut-off line, with the next one glued to it
+                self.skipped += 1
+                line = line[start:]
+            if line.strip():
+                lines.append(line)
+        return lines
 
     def _move(self, path, fid, offset):
         self.positions[path] = (fid, offset)

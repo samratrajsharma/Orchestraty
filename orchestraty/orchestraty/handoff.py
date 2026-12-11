@@ -40,10 +40,16 @@ def folder(state):
     return os.path.join(state.root, "handoffs")
 
 
+def _one_line(text):
+    """The task as one line: its line breaks and other control characters are spaces, so that
+    it cannot end the packet's list item or start a heading or a code block of its own."""
+    return " ".join("".join(c if c.isprintable() else " " for c in text).split())
+
+
 def _task(task, declared, branch):
     """(text, where it came from) for the task line."""
-    if task and task.strip():
-        return task.strip()[:MAX_TASK], "user"
+    if task and _one_line(task):
+        return _one_line(task)[:MAX_TASK], "user"
     said = [d for d in declared if d.get("task")]
     if said:
         return said[-1]["task"][:MAX_TASK], "declared"
@@ -75,6 +81,10 @@ def build(state, session, task=None, tests=None, timeout=TEST_TIMEOUT, now=None)
         sessions = {s["id"]: s for s in record.sessions()}
         repo = next((r for r in record.repos() if r["id"] == session["repo_id"]), None)
         files, unattributed, symbols = record.changes(session["id"])
+        # in a folder it shares, what the other sessions there changed is theirs, not part of this work
+        sharing = [o for o in sessions.values() if o["id"] != session["id"] and o["worktree"] and session["worktree"]
+                   and _same(o["worktree"], session["worktree"])]
+        theirs = set().union(*(record.changes(o["id"])[0] for o in sharing))
         declared = [d for d in record.declarations() if d["session_id"] == session["id"]]
         mine = [f for f in record.findings(repo_id=session["repo_id"])
                 if session["id"] in f["sessions"] or session["id"] in (f["changer"], f["receiver"])]
@@ -84,6 +94,7 @@ def build(state, session, task=None, tests=None, timeout=TEST_TIMEOUT, now=None)
         record.close()
     text, source = _task(task, declared, session["branch"])
     head, uncommitted = _git(session["worktree"])
+    uncommitted = [p for p in uncommitted if p in files or p not in theirs]
     mine.sort(key=lambda f: ({"strong": 0, "medium": 1, "weak": 2}.get(f["strength"], 9), f["rule"], f["key"]))
     packet = {
         "schema": PACKET_SCHEMA, "id": "", "made": _iso(now),
