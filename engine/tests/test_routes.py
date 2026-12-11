@@ -376,12 +376,37 @@ def test_a_file_that_imports_no_framework_is_walked_once(monkeypatch):
     assert parse_python("app/x.py", _FRAMEWORKS[0]).routes["objects"] and made
 
 
-def test_the_parser_s_imports_give_the_facts_the_file_s_own_walk_gives():
+def test_the_parser_s_statements_give_the_facts_the_file_s_own_walks_give():
     import ast
-    from orch_engine.parsing import _module_scope
-    for text in [_NO_FRAMEWORK] + _FRAMEWORKS:
+    from orch_engine.parsing import _module_scope, _statements
+    shaped = ["from .api import r\n\n\n@r.post('/p')\ndef p():\n    pass\n",
+              "from .web import app\nfrom .api import r\n\napp.include_router(r, prefix='/v')\n",
+              "from django.conf import settings\nROOT_URLCONF = 'site.urls'\n",
+              "from . import views\nurlpatterns = []\nurlpatterns += [views.page]\n",
+              "from .views import page\n\n\nclass C:\n    @page.route('/in-a-class')\n    def m(self):\n        pass\n"]
+    for text in [_NO_FRAMEWORK] + _FRAMEWORKS + shaped:
         tree = ast.parse(text)
         mscope = _module_scope(tree, ["app"])
-        imports = [n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))]
         facts = routes.file_facts(tree, mscope, ["app"], text)
-        assert facts and routes.file_facts(tree, mscope, ["app"], text, imports) == facts, text
+        assert routes.file_facts(tree, mscope, ["app"], text, list(_statements(tree.body))) == facts, text
+
+
+def test_a_file_with_nothing_shaped_like_a_route_fact_is_not_walked(monkeypatch):
+    """A decorator and a .get( call let a file past the text check, yet with no framework import
+    and no decorator, mount or URL setting shaped like a route fact it holds none: it is not
+    walked. A file with any one of them is (a decorator that is not a call, or a mount inside
+    another statement, is no fact, and the walk would find none in them)."""
+    from orch_engine.parsing import parse_python
+    walked, real = [], routes._Facts.walk
+    monkeypatch.setattr(routes._Facts, "walk", lambda self, *a, **k: (walked.append(1), real(self, *a, **k))[1])
+    plain = ("from dataclasses import dataclass\n\n\n@dataclass\nclass C:\n    x: int = 0\n\n\n"
+             "def get(d):\n    return d.get('k')\n")
+    assert parse_python("app/plain.py", plain).routes == {} and walked == []
+    assert parse_python("app/items.py", _NO_FRAMEWORK).routes["routes"] and walked
+    for one in ("from .web import app\n\n\n@app.get('/x')\ndef f():\n    return 1\n",
+                "from .web import app\napp.include_router(None)\n\n\n@x\ndef f():\n    return x.get(1)\n",
+                "from . import views\nurlpatterns = []\n\n\n@x\ndef f():\n    return x.get(1)\n",
+                "from . import views\nurlpatterns += []\n\n\n@x\ndef f():\n    return x.get(1)\n"):
+        walked.clear()
+        parse_python("app/one.py", one)
+        assert walked, one
