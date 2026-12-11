@@ -335,49 +335,54 @@ def _stored_names(stmt):
     return []
 
 
+def _count_stores(stores, names):
+    for name in names:
+        stores[name] = stores.get(name, 0) + 1
+
+
+def _visit_module_scope(stmts, pkg, scope):
+    """_module_scope's walk over module-level statements and the suites of compound ones. A
+    function of the module, not a closure: a recursive closure is a reference cycle, which
+    would keep the syntax tree alive for the cycle collector."""
+    bindings, stars, defs, assigned, stores, lines = scope
+    for stmt in stmts:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            defs.add(stmt.name)
+            _count_stores(stores, [stmt.name])
+        elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            for name, b in _import_binds(stmt, pkg):
+                if name == "*":
+                    if b not in stars:
+                        stars.append(b)
+                else:
+                    _bind(bindings, name, b)
+                    lines.setdefault(name, stmt.lineno)
+                    _count_stores(stores, [name])
+        elif isinstance(stmt, _BLOCK_STMTS):
+            names = []
+            if isinstance(stmt, (ast.For, ast.AsyncFor)):
+                names = _names_in(stmt.target)
+            elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                names = [n for item in stmt.items if item.optional_vars is not None
+                         for n in _names_in(item.optional_vars)]
+            names += [h.name for h in getattr(stmt, "handlers", []) if h.name]
+            assigned.update(names)
+            _count_stores(stores, names)
+            for suite in _block_suites(stmt):
+                _visit_module_scope(suite, pkg, scope)
+        else:
+            names = _stored_names(stmt)
+            assigned.update(names)
+            _count_stores(stores, names)
+
+
 def _module_scope(tree, pkg):
     """What names mean at module level: import bindings, star imports, the top-level defs
     and classes, other assigned names, and how often each name is bound. A name both
     imported and bound another way (a def, an assignment, or an import of something else)
     is ambiguous."""
     bindings, stars, defs, assigned, stores, lines = {}, [], set(), set(), {}, {}
-
-    def store(names):
-        for name in names:
-            stores[name] = stores.get(name, 0) + 1
-
-    def visit(stmts):
-        for stmt in stmts:
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                defs.add(stmt.name)
-                store([stmt.name])
-            elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
-                for name, b in _import_binds(stmt, pkg):
-                    if name == "*":
-                        if b not in stars:
-                            stars.append(b)
-                    else:
-                        _bind(bindings, name, b)
-                        lines.setdefault(name, stmt.lineno)
-                        store([name])
-            elif isinstance(stmt, _BLOCK_STMTS):
-                names = []
-                if isinstance(stmt, (ast.For, ast.AsyncFor)):
-                    names = _names_in(stmt.target)
-                elif isinstance(stmt, (ast.With, ast.AsyncWith)):
-                    names = [n for item in stmt.items if item.optional_vars is not None
-                             for n in _names_in(item.optional_vars)]
-                names += [h.name for h in getattr(stmt, "handlers", []) if h.name]
-                assigned.update(names)
-                store(names)
-                for suite in _block_suites(stmt):
-                    visit(suite)
-            else:
-                names = _stored_names(stmt)
-                assigned.update(names)
-                store(names)
-
-    visit(tree.body)
+    _visit_module_scope(tree.body, pkg, (bindings, stars, defs, assigned, stores, lines))
     for name in bindings:
         if name in defs or name in assigned:
             bindings[name] = AMBIGUOUS
@@ -753,32 +758,35 @@ def _assigned_kinds(stmts):
     constructors count, so a `d = {}` literal never gives `d` a class; the graph also requires
     the name to be a real repo CLASS, so factory functions and builtins produce no edge."""
     out = {}
-
-    def kind_of(value, annotation=None):
-        if value is None:
-            return annotation.id if isinstance(annotation, ast.Name) else "other"
-        if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
-            return value.func.id
-        if isinstance(value, ast.Constant) and value.value is None:
-            return "None"
-        return "other"
-
-    def visit(body):
-        for s in body:
-            if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                continue
-            if isinstance(s, ast.Assign):
-                for tgt in s.targets:
-                    if isinstance(tgt, ast.Name):
-                        out.setdefault(tgt.id, []).append(kind_of(s.value))
-            elif isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name):
-                out.setdefault(s.target.id, []).append(kind_of(s.value, s.annotation))
-            elif isinstance(s, _BLOCK_STMTS):
-                for suite in _block_suites(s):
-                    visit(suite)
-
-    visit(stmts)
+    _visit_assigned(stmts, out)
     return out
+
+
+def _assigned_kind(value, annotation=None):
+    """What one assignment to a name holds, for _assigned_kinds."""
+    if value is None:
+        return annotation.id if isinstance(annotation, ast.Name) else "other"
+    if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
+        return value.func.id
+    if isinstance(value, ast.Constant) and value.value is None:
+        return "None"
+    return "other"
+
+
+def _visit_assigned(body, out):
+    """_assigned_kinds' walk (a function of the module, so no reference cycle holds the tree)."""
+    for s in body:
+        if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(s, ast.Assign):
+            for tgt in s.targets:
+                if isinstance(tgt, ast.Name):
+                    out.setdefault(tgt.id, []).append(_assigned_kind(s.value))
+        elif isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name):
+            out.setdefault(s.target.id, []).append(_assigned_kind(s.value, s.annotation))
+        elif isinstance(s, _BLOCK_STMTS):
+            for suite in _block_suites(s):
+                _visit_assigned(suite, out)
 
 
 def _known_classes(kinds, stores):
@@ -808,6 +816,17 @@ def _param_types(node):
         if isinstance(ann, ast.Name):
             out[a.arg] = ann.id
     return out
+
+
+def _add_methods(add_symbol, cls, qual):
+    """parse_python's symbols for a class's methods, which follow the class. add_symbol does not
+    call itself for them: a recursive closure is a reference cycle, which would keep the syntax
+    tree for the cycle collector. This call stands where that one stood, so a method is hashed
+    with as many frames above it as before: a body nested past the recursion limit falls back
+    to its text hash exactly where it did."""
+    for b in cls.body:
+        if isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            add_symbol(b, qual + ".", parent=qual)
 
 
 def parse_python(rel_path, source):
@@ -896,14 +915,13 @@ def parse_python(rel_path, source):
         )
         pf.symbols.append(sym)
         groups.setdefault(base_qual, []).append((sym, node))
-        if is_class:
-            for b in node.body:
-                if isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    add_symbol(b, qual + ".", parent=qual)
+        return qual
 
     defs = list(_module_defs(tree.body))
     for node in defs:
-        add_symbol(node, "", parent=None)
+        qual = add_symbol(node, "", parent=None)
+        if isinstance(node, ast.ClassDef):
+            _add_methods(add_symbol, node, qual)
     for cls in [x for x in pf.symbols if x.kind == "class"]:
         cls.complexity = sum(m.complexity for m in pf.symbols
                              if m.parent == cls.qualname) or 1
