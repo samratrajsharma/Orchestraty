@@ -150,3 +150,31 @@ def test_idempotent_add_node():
     g.add_node("a", "file", {"v": 1})
     g.add_node("a", "file", {"v": 2})  # ignored once present
     assert g.get("a")["data"]["v"] == 1
+
+
+def test_the_resolver_answers_from_its_caches_what_it_works_out_each_time(monkeypatch):
+    """The resolver works out each module name, relative specifier and import binding once and
+    keeps the answer: a graph built that way is the graph built working each out every time."""
+    import os
+    from orch_engine import graph
+    from orch_engine.parsing import parse_file
+    monkeypatch.syspath_prepend(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "benchmarks"))
+    import index_bench
+    sample = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sample_repo")
+    parsed = [parse_file(rel, None, text=text) for rel, text in index_bench.files(400, 5, packages=3, modules=6)
+              if rel.endswith((".py", ".ts"))]
+    parsed += [parse_file(name, os.path.join(sample, name)) for name in sorted(os.listdir(sample)) if name.endswith(".py")]
+
+    def everything(g):
+        return (list(g.nodes.items()), list(g._out.items()), list(g._in.items()), list(g._info.items()),
+                list(g.unresolved.items()), g.not_analysed, g.resolution)
+
+    cached = everything(graph.build_graph(parsed))
+    monkeypatch.setattr(graph._Resolver, "module_for", lambda self, name, importer=None: self._module_for(name, importer))
+    monkeypatch.setattr(graph._Resolver, "js_module",
+                        lambda self, importer, spec, any_language=False: self._js_module(importer, spec, any_language))
+    monkeypatch.setattr(graph._Resolver, "py_binding", lambda self, b, hops=0, importer=None: self._py_binding(b, hops, importer))
+    monkeypatch.setattr(graph._Resolver, "js_binding", lambda self, b, importer, hops=0: self._js_binding(b, importer, hops))
+    monkeypatch.setattr(graph._Resolver, "external", lambda self, b, file: self._is_external(b, file))
+    assert everything(graph.build_graph(parsed)) == cached
+    assert len(cached[3]) > 500

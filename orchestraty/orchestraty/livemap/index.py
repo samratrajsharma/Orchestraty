@@ -26,6 +26,7 @@ import threading
 import time
 from collections import OrderedDict
 
+from orch_engine import collector
 from orch_engine.config import Config
 from orch_engine.graph import build_graph
 from orch_engine.ingest import _git_bytes, blob_text, commit_files, read_blobs, resolve_commit
@@ -54,9 +55,10 @@ def index_from_objects(git_dir, commit, config):
     code, docs, not_analysed = commit_files(git_dir, sha)
     files = code + docs
     blobs = read_blobs(git_dir, [blob for _, blob in files])
-    parsed = [parse_file(rel, None, text=blob_text(blobs[blob])) for rel, blob in files]
     meta = RepoMeta(name=os.path.basename(git_dir.rstrip("/\\")), path=git_dir, commit=sha, is_git=True)
-    return RepoIndex(meta, parsed, build_graph(parsed), config, not_analysed)
+    with collector.paused():                        # see orch_engine.collector
+        parsed = [parse_file(rel, None, text=blob_text(blobs[blob])) for rel, blob in files]
+        return RepoIndex(meta, parsed, build_graph(parsed), config, not_analysed)
 
 
 def area(path):
@@ -168,12 +170,13 @@ def build_commit(source, commit, config, wanted=frozenset(), previous=None, cap=
     kept = {pf.file: pf for pf in previous.parsed_files} if previous is not None else {}
     unread = [(rel, blob) for rel, blob in files if rel not in kept]
     blobs = read_blobs(source, [blob for _, blob in unread])
-    fresh = {rel: parse_file(rel, None, text=blob_text(blobs[blob])) for rel, blob in unread}
-    parsed = [kept[rel] if rel in kept else fresh[rel] for rel, _ in files]
     not_analysed.append({"path": "", "reason": f"file cap ({cap}) reached: {total - len(files)} files outside "
                                                "the areas sessions change are not analysed"})
     meta = RepoMeta(name=os.path.basename(source.rstrip("/\\")), path=source, commit=sha, is_git=True)
-    return RepoIndex(meta, parsed, build_graph(parsed), config, not_analysed), True
+    with collector.paused():                        # see orch_engine.collector
+        fresh = {rel: parse_file(rel, None, text=blob_text(blobs[blob])) for rel, blob in unread}
+        parsed = [kept[rel] if rel in kept else fresh[rel] for rel, _ in files]
+        return RepoIndex(meta, parsed, build_graph(parsed), config, not_analysed), True
 
 
 def blob_id(data):

@@ -35,6 +35,10 @@ Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestr
 - `--days` runs from 1 to 3650: `orch stats` and `orch feedback` crashed past that on Windows.
 - SECURITY.md says that `orch config wake` and the dashboard's wake switch change the hook entries at once, with a backup.
 
+### Changed
+
+- The first index of a large repository takes a third less time: of a synthetic repository of 200,000 files, the 20,000 the engine reads are indexed in 46 s where they took 68 s, with the same parsed files, hashes and graph. Parsing no longer leaves a reference cycle that keeps a file's syntax tree, body hashes and the call scan do less for each node, the graph's resolver works out each import once, the cycle collector waits while an index is built, and a file with nothing shaped like a route is not walked for routes. `engine/benchmarks/` holds the benchmark and a check that two engines index a repository identically.
+
 ## 0.1.5 (23 November 2026)
 
 Every agent's sessions land in the project they work in, and you can see whether each agent is connected. A session that starts in a folder holding a git repository moves to that repository at its first edit there, Antigravity's current edits are read, and a git failure is reported instead of hidden. `orch init --agent all` sets up Claude Code, Codex and Antigravity together, and `orch ui`'s dark theme is black with red accents.

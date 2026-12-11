@@ -179,7 +179,7 @@ class _Facts:
     """The route facts of one file, read in two passes over its statements: first the apps and
     routers it makes, then the routes, mounts and URL patterns that name them."""
 
-    def __init__(self, tree, mscope, pkg):
+    def __init__(self, tree, mscope, pkg, statements=None):
         self.pkg = pkg
         self.bindings = mscope["bindings"]
         self.stores = mscope["stores"]
@@ -192,15 +192,21 @@ class _Facts:
         # the names an import anywhere in the file binds to something of fastapi, flask or django:
         # only a call through one of them can make an app or a router
         self.framework_names = {name for name, b in self.bindings.items() if _framework(b)}
-        for st in _statements(tree.body):
-            if isinstance(st, (ast.Import, ast.ImportFrom)):
+        shaped = statements is None             # given every statement, look for one shaped like a fact
+        for st in _statements(tree.body) if statements is None else statements:
+            if isinstance(st, _IMPORTS):
                 self.framework_names.update(name for name, b in _import_binds(st, pkg) if name != "*" and _framework(b))
+            elif not shaped and isinstance(st, _FACT_STATEMENTS):
+                shaped = _shaped_like_a_fact(st)
+        if not (self.framework_names or shaped):
+            return                              # no app or router can be made, and nothing names one
         for st in tree.body:
             name, value = _single_assign(st)
             if (name and isinstance(value, ast.Constant) and isinstance(value.value, str)
                     and self.stores.get(name) == 1):
                 self.constants[name] = value.value
-        self.walk(tree.body, [], "", first=True)
+        if self.framework_names:                # the first pass finds apps and routers, which need one (make)
+            self.walk(tree.body, [], "", first=True)
         self.walk(tree.body, [], "", first=False)
 
     def result(self):
@@ -471,14 +477,41 @@ class _Facts:
         return {"ref": r} if r else {"expr": _source(arg) if arg is not None else ""}
 
 
-def file_facts(tree, mscope, pkg, source=None):
+def file_facts(tree, mscope, pkg, source=None, statements=None):
     """The route facts of one parsed Python file ({} when it has none), from its syntax tree and
     the module scope the parser worked out. They are kept in ParsedFile.routes. A file whose
-    source holds none of the text a fact needs is not walked."""
+    source holds none of the text a fact needs is not walked. `statements` is every statement
+    of the file at any depth (parsing._statements), when the caller has them already: a file
+    that imports no framework and has no statement shaped like a fact is not walked either."""
     if source is not None and not (any(m in source for m in MARKERS)
                                    or ("@" in source and any(f".{a}(" in source for a in ROUTE_ATTRS))):
         return {}
-    return _Facts(tree, mscope, pkg).result()
+    return _Facts(tree, mscope, pkg, statements).result()
+
+
+_IMPORTS = (ast.Import, ast.ImportFrom)
+_FACT_STATEMENTS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Expr, ast.AugAssign, ast.Assign, ast.AnnAssign)
+_URL_SETTINGS = frozenset(("ROOT_URLCONF", "urlpatterns"))
+
+
+def _shaped_like_a_fact(st):
+    """Whether a statement could give a route, a mount or a URL setting (decorator, use and
+    module_level ask for more): a function decorated with x.get(...) and the like, a call of
+    x.include_router(...) and the like, or an assignment to ROOT_URLCONF or urlpatterns (as
+    _single_assign reads one, or +=)."""
+    if isinstance(st, ast.Assign):
+        t = st.targets
+        return len(t) == 1 and isinstance(t[0], ast.Name) and t[0].id in _URL_SETTINGS
+    if isinstance(st, ast.Expr):
+        v = st.value
+        return isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute) and v.func.attr in MOUNTS
+    if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return any(isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and d.func.attr in ROUTE_ATTRS
+                   for d in st.decorator_list)
+    if isinstance(st, ast.AugAssign):
+        return isinstance(st.target, ast.Name) and st.target.id == "urlpatterns"
+    return isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name) and st.value is not None and \
+        st.target.id in _URL_SETTINGS
 
 
 # ------------------------------------------------------------------------------ linking
