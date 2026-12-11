@@ -6,8 +6,10 @@ A use needs import evidence: the file imports the module (directly, or through r
 most ``MAX_HOPS`` of them), and names what it imported outside the import itself (a named or
 default import by its local name, a namespace import as ``ns.name``). Which of those are calls,
 and what they pass, is not resolved: uses are heuristic. A change can say which uses it breaks
-(``dts``): then a use counts only where it meets one of its conditions, such as a change to one
-method of a class, which counts only in a file that names that method.
+(``dts``): then a use counts only where it meets one of its conditions, read from the tokens
+around it: a change to one method of a class counts only in a file that names that method, a
+return type that now holds a string only where the call's result meets arithmetic
+(``total(p) * 1.2``), and a parameter whose type changed only where a call passes it.
 
 tsconfig files are read leniently (comments and trailing commas allowed) and their ``extends``
 chain is followed through relative paths; a package's config (``"@scope/base"``) is not read.
@@ -28,6 +30,9 @@ TRY = (".ts", ".tsx", ".d.ts", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 JS_TO_TS = {".js": (".ts", ".tsx"), ".jsx": (".tsx",), ".mjs": (".mts",), ".cjs": (".cts",)}
 MAX_HOPS = 3
 MAX_EXTENDS = 8
+_ARITHMETIC = {"-", "*", "/", "%"}                 # "**" is two "*"; a "+" takes a string too
+_COMPARE = {"<", ">"}                              # with a number: "<=" is "<", "="
+_COMMON = {"toString", "valueOf", "toLocaleString"}    # members every primitive has
 _COMMENT = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.S)
 _TRAILING_COMMA = re.compile(r'"(?:\\.|[^"\\])*"|,(\s*[}\]])', re.S)
 
@@ -204,12 +209,14 @@ def _substitutions(template, line):
 
 
 def _with_substitutions(toks):
-    """The tokens, each template literal followed by the tokens of its ${...} expressions."""
+    """The tokens, each template literal followed by the tokens of its ${...} expressions, each
+    closed by a ";" so that nothing after the literal reads as an operand of what is inside."""
     out = []
     for tok in toks:
         out.append(tok)
         if tok[0] == "str" and tok[1].startswith("`") and "${" in tok[1]:
-            out += _with_substitutions(_substitutions(tok[1], tok[2]))
+            inner = _with_substitutions(_substitutions(tok[1], tok[2]))
+            out += inner + [("p", ";", inner[-1][2])] if inner else []
     return out
 
 
@@ -247,13 +254,121 @@ def names(toks):
     return {v if kind == "id" else v[1:-1] for kind, v, _line in toks if kind in ("id", "str")}
 
 
+def _close(toks, i):
+    """The index of the bracket matching the one at i."""
+    depth = 0
+    for j in range(i, len(toks)):
+        if toks[j][0] == "p" and toks[j][1] in ("(", "[", "{"):
+            depth += 1
+        elif toks[j][0] == "p" and toks[j][1] in (")", "]", "}"):
+            depth -= 1
+            if depth == 0:
+                return j
+    return len(toks) - 1
+
+
+def _call(toks, k):
+    """(index of "(", index of its ")") when the name at k is called: k(...) or k<T>(...)."""
+    n, j = len(toks), k + 1
+    if j < n and toks[j][:2] == ("p", "<"):
+        depth = 0
+        while j < n and not (toks[j][0] == "p" and toks[j][1] in (";", "{", "}")):
+            depth += {"<": 1, ">": -1}.get(toks[j][1], 0) if toks[j][0] == "p" else 0
+            j += 1
+            if depth == 0:
+                break
+    if j < n and toks[j][:2] == ("p", "("):
+        return j, _close(toks, j)
+    return None
+
+
+def _arguments(toks, start, end):
+    """How many arguments the call between the parentheses at start and end passes; None when
+    one is spread (...args), which can be any number."""
+    count, depth, empty = 0, 0, True
+    for kind, v, _line in toks[start + 1:end]:
+        punct = v if kind == "p" else None
+        if depth == 0 and punct == ",":
+            count, empty = count + (0 if empty else 1), True
+            continue
+        if depth == 0 and punct == "..." and empty:
+            return None
+        depth += 1 if punct in ("(", "[", "{") else -1 if punct in (")", "]", "}") else 0
+        empty = False
+    return count + (0 if empty else 1)
+
+
+def _operand(toks, first, end):
+    """Whether the result of the call from `first` (its name, or its namespace's) to the ")" at
+    `end` meets arithmetic or a comparison that takes numbers only: a "-", "*", "/" or "%" on
+    either side (and -=, *=), a "+" with a number on the other side, or "<", ">" with a number.
+    A unary minus is not counted: it takes a string too."""
+    n, after = len(toks), end + 1
+    while after < n and toks[after][:2] == ("p", "!"):                  # a non-null assertion
+        after += 1
+    nxt = toks[after][1] if after < n and toks[after][0] == "p" else None
+    if nxt in (".", "?.", "[", "("):
+        return False                                                   # what is used is a part of the result
+    beyond = after + 2 if after + 1 < n and toks[after + 1][:2] == ("p", "=") else after + 1
+    if nxt in _ARITHMETIC or (nxt in _COMPARE | {"+"} and beyond < n and toks[beyond][0] == "num"):
+        return True
+    prev = toks[first - 1] if first > 0 and toks[first - 1][0] == "p" else None
+    before = toks[first - 2] if first > 1 else None
+    if prev is None or before is None:
+        return False
+    if prev[1] == "=" and before[:2] in {("p", op) for op in _ARITHMETIC}:     # x -= f()
+        return True
+    if prev[1] == "=" and before[:2] in (("p", "<"), ("p", ">")):            # 1 <= f()
+        prev, before = before, toks[first - 3] if first > 2 else None
+    if before is None:
+        return False
+    ends_operand = before[0] in ("id", "num", "str") or before[:2] in (("p", ")"), ("p", "]"))
+    if prev[1] in _ARITHMETIC:
+        return ends_operand and before[1] not in ("return", "typeof", "case", "in", "of", "void", "await", "yield")
+    return prev[1] in _COMPARE | {"+"} and before[0] == "num"
+
+
+def _result_member(toks, end):
+    """Whether the call's result (its ")" at `end`) is used through a member most kinds of
+    value lack: f().length, f()?.toFixed(2)."""
+    n, after = len(toks), end + 1
+    while after < n and toks[after][:2] == ("p", "!"):
+        after += 1
+    return (after + 1 < n and toks[after][0] == "p" and toks[after][1] in (".", "?.")
+            and toks[after + 1][0] == "id" and toks[after + 1][1] not in _COMMON)
+
+
 def meets(toks, k, condition, named):
     """Whether the use at index k of `toks` can break under one condition of a change (dts):
-    ["any"], every use; ["member", m], a use in a file that names m (`named`: names(toks)). A
-    condition this version does not know is met."""
-    if condition[0] == "member":
+    ["any"], every use; ["member", m], a use in a file that names m (`named`: names(toks));
+    ["at", m, c], one in a file that names m, where a call of .m(...) meets c or none is
+    there to tell; ["args_at_least", n], a call that passes n arguments or more; ["operand",
+    kind], a call whose result meets arithmetic or a comparison with a number;
+    ["result_member"], a call whose result is used through a member. A use that is not a call,
+    or a call that spreads its arguments, meets every condition about calls: what it does is
+    not known. So does a condition this version does not know."""
+    what = condition[0]
+    if what == "member":
         return condition[1] in named
-    return True
+    if what == "at":
+        if condition[1] not in named:
+            return False
+        spots = [i for i in range(1, len(toks)) if toks[i][:2] == ("id", condition[1])
+                 and toks[i - 1][:2] in (("p", "."), ("p", "?."))]
+        return not spots or any(meets(toks, i, condition[2], named) for i in spots)
+    if what not in ("args_at_least", "operand", "result_member"):
+        return True
+    call = _call(toks, k)
+    if call is None:
+        return True
+    start, end = call
+    if what == "operand":
+        first = k - 2 if k > 1 and toks[k - 1][:2] in (("p", "."), ("p", "?.")) else k    # ns.total(...)
+        return _operand(toks, first, end)
+    if what == "result_member":
+        return _result_member(toks, end)
+    count = _arguments(toks, start, end)
+    return count is None or count >= condition[1]
 
 
 class Imports:
