@@ -831,6 +831,8 @@ class _Reader:
         for exported, local in aliases:
             if local in locals_:
                 exports[exported] = locals_[local]
+            elif local in exports:                        # export { collect as charge }, collect exported too
+                exports[exported] = exports[local]
             elif local in imports:
                 spec, name = imports[local]
                 exports[exported] = {"kind": "reexport", "from": spec, "name": name, "line": 0}

@@ -21,8 +21,6 @@ _BOTH = {
     "P5.swapped": "parameters are compared by position: from and to swapped read as no change",
     "P7.type_kind": "a parameter's type changed from string to number is for review",
     "R1.return_kind_arithmetic": "a return type changed is for review, whatever the caller does with the result",
-    "E4.alias_kept": "export { collect as charge } is looked up among local declarations and imports only, "
-                     "not exports: charge reads as removed",
     "C2.method_not_called": "a change to one method counts in every file that uses the class",
     "V3.overload_removed_not_called": "an overload removed counts in every file that uses the function, "
                                       "whatever its calls pass",
@@ -31,8 +29,8 @@ _BOTH = {
 }
 WRONG = {"fallback": dict(_BOTH, **{"R3.return_inferred": "the return type is not written in the source"}),
          "compiler": dict(_BOTH, **{"R3.return_inferred": "a return type changed is for review"})}
-# Pinned at the first measurement: on both paths 13 of the 16 findings are right, 13 of the 19 found.
-FLOORS = {"fallback": {"precision": 13 / 16, "recall": 13 / 19}, "compiler": {"precision": 13 / 16, "recall": 13 / 19}}
+# Pinned at the last measurement: on both paths 13 of the 15 findings are right, 13 of the 19 found.
+FLOORS = {"fallback": {"precision": 13 / 15, "recall": 13 / 19}, "compiler": {"precision": 13 / 15, "recall": 13 / 19}}
 
 
 @pytest.fixture(scope="module", params=["fallback", "compiler"])
