@@ -139,14 +139,37 @@ _NORM_FIELD = """
 """
 
 
+# The commonest nodes written whole when their fields hold what the parser puts there: the same
+# text as field by field, in the same call (so with the same depth), with the same repr() calls.
+_CONTEXTS = frozenset((ast.Load, ast.Store, ast.Del))
+_NORM_WHOLE = {
+    ("Name", ("id", "ctx")): """
+    i, x = node.id, node.ctx
+    if i.__class__ is str and x.__class__ in contexts:
+        append("Name(id=" + repr(i) + x.__class__.__name__ + ")")
+        return""",
+    ("Constant", ("value", "kind")): """
+    v = node.value
+    if v is None:
+        append("Constant()")
+        return
+    if get(v.__class__) is leaf:
+        append("Constant(value=" + repr(v) + ")")
+        return""",
+}
+
+
 def _norm_function(cls):
     """The function that writes a node of class `cls` in canonical form (see above) by calling
     append(text), or _LEAF for a class that is not a node; made once and kept in _NORMS."""
     if not issubclass(cls, ast.AST):
         _NORMS[cls] = _LEAF
         return _LEAF
-    source = ["def norm(node, append, skip, get=_NORMS.get, make=_norm_function, leaf=_LEAF):",
-              "    append(%r)" % (cls.__name__ + "(")]
+    source = ["def norm(node, append, skip, get=_NORMS.get, make=_norm_function, leaf=_LEAF, contexts=_CONTEXTS):"]
+    whole = _NORM_WHOLE.get((cls.__name__, cls._fields)) if cls.__module__ == "ast" else None
+    if whole:
+        source.append(whole)
+    source.append("    append(%r)" % (cls.__name__ + "("))
     for field in cls._fields:
         if field in _NORM_SKIP_FIELDS:
             continue
@@ -154,7 +177,7 @@ def _norm_function(cls):
             field + "=")
         source.append(_NORM_FIELD.format(field=field, list_prefix=field + "=[", prefix=field + "=", node=node))
     source.append("    append(')')")
-    namespace = {"_NORMS": _NORMS, "_norm_function": _norm_function, "_LEAF": _LEAF}
+    namespace = {"_NORMS": _NORMS, "_norm_function": _norm_function, "_LEAF": _LEAF, "_CONTEXTS": _CONTEXTS}
     exec(compile("\n".join(source), "<orch_engine.parsing normaliser of %s>" % cls.__name__, "exec"), namespace)
     _NORMS[cls] = namespace["norm"]
     return _NORMS[cls]
