@@ -66,6 +66,10 @@ Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestr
 - `orch ui` answers HEAD as GET without the body, where it answered 501, and a HEAD of the one-time link does not use it up; an HTTP/0.9 request (no version, so no headers) gets no answer, where it got a bare body with none of the security headers (or, on Python 3.13, made the request fail), and a request line that cannot be read is answered with them.
 - `orch ui --demo` removes the temporary folders earlier demos left when their process was killed (nothing removed them): a demo holds its sandbox's lock from the start, and the next demo removes the folders whose lock no process holds.
 
+### Changed
+
+- The first index of a large repository takes a third less time: of a synthetic repository of 200,000 files, the 20,000 the engine reads are indexed in 46 s where they took 68 s, with the same parsed files, hashes and graph. Parsing no longer leaves a reference cycle that keeps a file's syntax tree, body hashes and the call scan do less for each node, the graph's resolver works out each import once, the cycle collector waits while an index is built, and a file with nothing shaped like a route is not walked for routes. `engine/benchmarks/` holds the benchmark and a check that two engines index a repository identically.
+
 ## 0.1.5 (23 November 2026)
 
 Every agent's sessions land in the project they work in, and you can see whether each agent is connected. A session that starts in a folder holding a git repository moves to that repository at its first edit there, Antigravity's current edits are read, and a git failure is reported instead of hidden. `orch init --agent all` sets up Claude Code, Codex and Antigravity together, and `orch ui`'s dark theme is black with red accents.
