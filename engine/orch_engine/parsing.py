@@ -917,11 +917,14 @@ def parse_python(rel_path, source):
     pkg = rel_path[:-3].replace(os.sep, "/").split("/")[:-1] if rel_path.endswith(".py") else []
     mods = set()        # module-level imports (display + graph resolution)
     targets = set()     # from-import name candidates (graph file-matching only)
+    imports = []        # every import statement, for the route facts
     for n in _statements(tree.body):                    # imports are statements, never expressions
         if isinstance(n, ast.Import):
+            imports.append(n)
             for a in n.names:
                 mods.add(a.name)                        # absolute: import a.b.c -> "a.b.c"
         elif isinstance(n, ast.ImportFrom):
+            imports.append(n)
             mod = _from_module(n, pkg)
             if mod is None:
                 continue                                # climbs above the indexed folder
@@ -937,7 +940,7 @@ def parse_python(rel_path, source):
     pf.bindings = mscope["bindings"]
     pf.binding_lines = mscope["binding_lines"]
     from .routes import file_facts              # here, not at the top: routes reads this module's helpers
-    pf.routes = file_facts(tree, mscope, pkg, source)
+    pf.routes = file_facts(tree, mscope, pkg, source, imports)
     pf.star_imports = list(mscope["stars"])
     pf.assigned = sorted(mscope["assigned"])
     module_types = _known_classes(_assigned_kinds(tree.body), mscope["stores"])  # `_MODEL = Detector()`
