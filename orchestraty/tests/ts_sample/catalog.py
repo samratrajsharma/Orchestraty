@@ -4,7 +4,9 @@ Each scenario is two sessions in worktrees of their own, both from the shop's on
 session A changes the shop's exported API (`change`), and session B edits a file of the shop
 (`edits`), most often one that uses what A changed, without touching that use. The ids group
 them: P parameters, E exports, D a default export, C a class, Y types, V overloads, R return
-types, X controls where A's change breaks nothing B does, N a new file of B's.
+types, X controls where A's change breaks nothing B does, N a new file of B's. The H scenarios
+(HELD_OUT) were written after the fixes the first forty led to, and labelled before they first
+ran: whether those fixes hold on scenarios they were not made from.
 """
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -191,3 +193,51 @@ SCENARIOS = [
              {"src/credit.ts": 'import { refund } from "./billing"\n\nexport function credit(id: string): boolean {\n'
                                "  return refund(id, 100)\n}\n"}),
 ]
+
+HELD_OUT = [
+    Scenario("H1.renamed_in_place", "transfer's three parameters renamed where they are",
+             billing((TRANSFER_BODY, "export function transfer(source: string, target: string, amount: Cents): string {\n"
+                                     "  return `${source}->${target}:${amount}`\n}\n")),
+             touch("src/support.ts")),
+    Scenario("H2.literal_kind", 'charge\'s currency narrowed to "EUR" | "USD"; checkout.ts passes "EUR"',
+             billing((CHARGE, CHARGE.replace("currency: string", 'currency: "EUR" | "USD"'))), touch("src/checkout.ts")),
+    Scenario("H3.result_passed_on", "subtotal returns a string; legacy.ts passes its result to a number parameter",
+             billing((SUBTOTAL, "export function subtotal(prices: Cents[]): string {\n"
+                                "  return prices.reduce((sum, price) => sum + price, 0).toFixed(2)\n}")),
+             touch("src/legacy.ts")),
+    Scenario("H4.input_read_only", "ChargeOptions gets a required region; B's new file only reads one it is given",
+             billing((OPTIONS, OPTIONS + "  region: string\n")),
+             {"src/describe.ts": 'import type { ChargeOptions } from "./billing"\n\n'
+                                 "export function describe(options: ChargeOptions): string {\n"
+                                 "  return options.currency\n}\n"}),
+    Scenario("H5.namespace_call", "charge's currency removed; B's new file calls billing.charge through a namespace",
+             billing((CHARGE, CHARGE.replace(", currency: string", ""))),
+             {"src/express.ts": 'import * as billing from "./billing"\n\n'
+                                'export const express = (amount: number) => billing.charge(amount, "EUR")\n'}),
+    Scenario("H6.two_changes", "transfer removed, and refund takes a required reason",
+             billing((TRANSFER_BODY + "\n", ""),
+                     (REFUND, "export function refund(id: string, amount: Cents, reason: string): boolean {")),
+             touch("src/support.ts")),
+    Scenario("H7.inferred_required", "rate, its return type not written, takes a required date",
+             {"src/money.ts": edit(MONEY, ("export function rate(currency: string) {",
+                                           "export function rate(currency: string, on: Date) {"))},
+             touch("src/report.ts")),
+    Scenario("H8.method_made_optional", "Ledger.post's memo made optional",
+             billing((POST, "  post(amount: Cents, memo?: string): void {")), touch("src/checkout.ts")),
+    Scenario("H9.overload_one_removed", "parse's one-argument overload removed; audit.ts calls parse(line)",
+             billing(("export function parse(text: string): Cents\n" + PARSE_TWO, PARSE_TWO)), touch("src/audit.ts")),
+    Scenario("H10.optional_chain", "Ledger.post takes a required date; B's new file calls ledger?.post",
+             billing((POST, "  post(amount: Cents, memo: string, at: Date): void {")),
+             {"src/batch.ts": 'import { Ledger } from "./billing"\n\n'
+                              "export function batch(ledger: Ledger | undefined): void {\n"
+                              '  ledger?.post(1, "batch")\n}\n'}),
+    Scenario("H11.default_param_kind", "the default export receipt takes its total as a string",
+             {"src/receipt.ts": edit(RECEIPT, (RECEIPT_SIG, RECEIPT_SIG.replace("total: number", "total: string")))},
+             touch("src/report.ts")),
+    Scenario("H12.compared", "subtotal returns a string; B's new file compares its result with a number",
+             billing((SUBTOTAL, "export function subtotal(prices: Cents[]): string {\n"
+                                "  return prices.reduce((sum, price) => sum + price, 0).toFixed(2)\n}")),
+             {"src/limit.ts": 'import { subtotal } from "./billing"\n\n'
+                              "export const over = (prices: number[]) => subtotal(prices) > 100\n"}),
+]
+ALL = SCENARIOS + HELD_OUT

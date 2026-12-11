@@ -52,4 +52,17 @@ ORACLE = {
     "X5.elsewhere": [],                           # checkout.ts does not use transfer
     "X6.same_name": [],                           # legacy.ts's charge is its own; the others are text
     "N1.new_file": [("O3", "src/credit.ts")],     # refund(id, 100) lacks the reason
+    # held out: written after the fixes the forty above led to, and labelled before they first ran
+    "H1.renamed_in_place": [],
+    "H2.literal_kind": [],                        # "EUR" is still one of them
+    "H3.result_passed_on": [("O3", "src/legacy.ts")],   # its own charge(amount: number) gets a string
+    "H4.input_read_only": [],                     # describe reads currency, which every ChargeOptions has
+    "H5.namespace_call": [("O3", "src/express.ts")],    # billing.charge(amount, "EUR"): one argument too many
+    "H6.two_changes": [("O4", SUPPORT), ("O3", SUPPORT)],
+    "H7.inferred_required": [("O3", REPORT)],     # rate(currency) lacks the date
+    "H8.method_made_optional": [],
+    "H9.overload_one_removed": [("O3", AUDIT)],   # parse(line): no overload takes one argument
+    "H10.optional_chain": [("O3", "src/batch.ts")],     # ledger?.post(1, "batch") lacks the date
+    "H11.default_param_kind": [("O3", REPORT)],   # receipt(id, prices.length): a number is no string
+    "H12.compared": [("O3", "src/limit.ts")],     # subtotal(prices) > 100 on a string
 }
