@@ -800,9 +800,20 @@ _BLOCK_STMTS = (ast.If, ast.Try, ast.With, ast.AsyncWith,
                 ast.For, ast.AsyncFor, ast.While)
 
 
+_SUITES = {}                     # statement class -> (its fields of body, orelse, finalbody; "handlers", "cases" or None)
+
+
+def _suites_of(cls):
+    """Which of a statement class's fields can hold suites, so a walk asks only for those."""
+    fields = getattr(cls, "_fields", ())
+    found = _SUITES[cls] = (tuple(a for a in ("body", "orelse", "finalbody") if a in fields),
+                            "handlers" if "handlers" in fields else "cases" if "cases" in fields else None)
+    return found
+
+
 def _block_suites(node):
     suites = []
-    for attr in ("body", "orelse", "finalbody"):
+    for attr in (_SUITES.get(node.__class__) or _suites_of(node.__class__))[0]:
         v = getattr(node, attr, None)
         if isinstance(v, list):
             suites.append(v)
@@ -816,15 +827,18 @@ def _statements(body):
     """Every statement in a body, at any depth: the suites of compound statements, function
     and class bodies included. Expressions are never entered, so this is cheap."""
     stack = list(body)
+    suites = _SUITES
     while stack:
         s = stack.pop()
         yield s
-        for attr in ("body", "orelse", "finalbody"):
+        lists, parts = suites.get(s.__class__) or _suites_of(s.__class__)
+        for attr in lists:
             v = getattr(s, attr, None)
             if v.__class__ is list:
                 stack.extend(v)
-        for part in getattr(s, "handlers", ()) or getattr(s, "cases", ()):
-            stack.extend(part.body)
+        if parts is not None:
+            for part in getattr(s, parts, ()):
+                stack.extend(part.body)
 
 
 def _module_defs(body):

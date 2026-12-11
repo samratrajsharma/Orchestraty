@@ -245,3 +245,42 @@ def test_a_tree_nested_past_the_recursion_limit_falls_back_where_it_did(kind):
         assert new == old, (kind, n)
         fell_back.append(new == _ref_digest("text:" + "".join(text.split())))
     assert fell_back and not fell_back[0] and fell_back[-1], kind      # both sides of the limit were seen
+
+
+def _ref_statements(body):
+    stack = list(body)
+    while stack:
+        s = stack.pop()
+        yield s
+        for attr in ("body", "orelse", "finalbody"):
+            v = getattr(s, attr, None)
+            if v.__class__ is list:
+                stack.extend(v)
+        for part in getattr(s, "handlers", ()) or getattr(s, "cases", ()):
+            stack.extend(part.body)
+
+
+def _ref_block_suites(node):
+    suites = []
+    for attr in ("body", "orelse", "finalbody"):
+        v = getattr(node, attr, None)
+        if isinstance(v, list):
+            suites.append(v)
+    if isinstance(node, ast.Try):
+        for h in node.handlers:
+            suites.append(h.body)
+    return suites
+
+
+def test_statements_and_their_suites_are_walked_as_they_were():
+    """The statement walks, which now ask a class only for the suites it has, against the earlier
+    implementation: every statement in the same order, every suite of every compound statement."""
+    statements = 0
+    for name, text in _corpus():
+        tree = ast.parse(text)
+        new, old = list(parsing._statements(tree.body)), list(_ref_statements(tree.body))
+        assert [id(s) for s in new] == [id(s) for s in old], name
+        for s in new:
+            assert [id(x) for x in parsing._block_suites(s)] == [id(x) for x in _ref_block_suites(s)], (name, s)
+        statements += len(new)
+    assert statements > 20000
