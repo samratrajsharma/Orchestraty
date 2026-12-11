@@ -225,9 +225,9 @@ def test_a_together_result_with_a_replacement_character_goes_through_a_pipe(stat
     from orchestraty import together, usercommand
     config.watch(state, str(repo / ".git"))
     record_sessions(state, repo, ("A", "SessionStart", repo), ("B", "SessionStart", repo))
-    script = tmp_path / "check.py"                   # a test run whose output is in the ANSI code page
-    script.write_text('import sys\nsys.stdout.buffer.write(b"test_caf\\xe9 FAILED: caf\\xe9 != cafe\\n")\nsys.exit(1)\n',
-                      encoding="utf-8")
+    script = tmp_path / "check.py"                   # a test run that printed a replacement character itself
+    script.write_text('import sys\nsys.stdout.buffer.write("test_caf\\ufffd FAILED: caf\\ufffd != cafe\\n".encode())\n'
+                      'sys.exit(1)\n', encoding="utf-8")
     ran = usercommand.run(f'"{sys.executable}" "{script}"', str(tmp_path), 60)
     line = together.first_failing_line(ran["last_lines"])
     assert "�" in line
