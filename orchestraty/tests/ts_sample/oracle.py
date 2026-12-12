@@ -65,4 +65,25 @@ ORACLE = {
     "H10.optional_chain": [("O3", "src/batch.ts")],     # ledger?.post(1, "batch") lacks the date
     "H11.default_param_kind": [("O3", REPORT)],   # receipt(id, prices.length): a number is no string
     "H12.compared": [("O3", "src/limit.ts")],     # subtotal(prices) > 100 on a string
+    # the second round: common refactors the 52 above do not cover, labelled before they first ran
+    "J1.moved_star": [],                          # billing.ts still exports refund, through export *
+    "J2.reexport_broken": [("O4", "src/index.ts")],     # export { cents } from "./money": there is none
+    "J3.return_nullable": [("O3", REPORT)],       # subtotal(prices) * 1.2: possibly undefined
+    "J4.return_nullable_text": [],                # a template takes undefined as well
+    "J5.made_async": [("O3", REPORT)],            # subtotal(prices) * 1.2 on a Promise
+    "J6.async_condition": [("O3", SUPPORT)],      # if (refund(id, 500)): a Promise is always true
+    "J7.arrow_function": [],
+    "J8.alias_const": [],                         # charge is still exported, the same function
+    "J9.options_object": [("O3", SUPPORT)],       # refund(id, 500): one object expected
+    "J10.property_read_removed": [("O3", "src/notes.ts")],   # options.note is gone
+    "J11.import_renamed": [("O3", "src/pay.ts")],        # pay(amount, "EUR"): one argument too many
+    "J12.rest_parameter": [("O3", REPORT)],       # subtotal(prices): an array is no Cents
+    "J13.getter": [("O3", AUDIT)],                # ledger.balance(): a number is not callable
+    "J14.alias_narrowed": [],                     # "EUR" is a Currency
+    "J15.readonly_array": [],                     # a Cents[] is a readonly Cents[]
+    "J16.result_returned": [("O3", "src/total.ts")],     # a string returned as a number
+    "J17.type_renamed": [("O4", "src/options.ts")],      # the import of ChargeOptions fails
+    "J18.constructor_optional": [],
+    "J19.default_and_named": [],
+    "J20.strict_equal": [("O3", "src/empty.ts")],        # subtotal(prices) === 0: a string is never 0
 }
