@@ -374,4 +374,4 @@ THIRD = [
                       "  post = (amount: Cents, memo: string): void => {\n    this.entries.push(amount)\n  }\n")),
              touch("src/checkout.ts")),
 ]
-ALL = SCENARIOS + HELD_OUT + SECOND
+ALL = SCENARIOS + HELD_OUT + SECOND + THIRD
