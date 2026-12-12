@@ -11,7 +11,8 @@ around it: a change to one method of a class counts only in a file that names th
 return type that now holds a string only where the call's result meets arithmetic
 (``total(p) * 1.2``), ``=== 0``, or goes on unchanged to where a string is not taken
 (``return total(p)``, ``const n: number = total(p)``, a function of the same file taking a
-number there), and a parameter whose type changed only where a call passes it.
+number there), and a parameter whose type changed only where a call passes it. An export
+removed also breaks the files that re-export it by name (``export { total } from "./cart"``).
 
 tsconfig files are read leniently (comments and trailing commas allowed) and their ``extends``
 chain is followed through relative paths; a package's config (``"@scope/base"``) is not read.
@@ -599,16 +600,24 @@ class Imports:
                     return found
         return file, name
 
-    def uses(self, module, name, conditions=None):
+    def uses(self, module, name, conditions=None, removed=False):
         """{file: sorted lines} of the files of this copy that import `name` from `module` (or from
         a file re-exporting it) and use it; with `conditions` (a breaking reason's, from dts), only
-        the uses that meet one of them. Heuristic: calls are not resolved."""
+        the uses that meet one of them. With `removed` (the export is gone), a file that
+        re-exports it by name (export { name } from) uses it there. Heuristic: calls are not
+        resolved."""
         out = {}
         needle = name if name not in ("default", "*") else posixpath.splitext(posixpath.basename(module))[0]
         for path, text in sorted(self.texts.items()):
             if path == module or needle not in (text or ""):
                 continue
             lines = set()
+            if removed:
+                for d in self.module(path)["exports"].values():
+                    if d["kind"] == "reexport" and d["name"] != "*":
+                        target = self._resolve(path, d["from"])
+                        if target is not None and self.origin(target, d["name"]) == (module, name):
+                            lines.add(d["line"])
             for local, (spec, imported) in self.module(path)["imports"].items():
                 target = self._resolve(path, spec)
                 if target is None:

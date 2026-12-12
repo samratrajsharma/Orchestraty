@@ -40,9 +40,9 @@ it while that copy's graph is not known. Calls made at module level, outside any
 For TypeScript (``orch ts on``), the changes are those of a module's exports (``livemap.typescript``)
 and a use needs import evidence: a file of the other session's copy that imports the export (or
 a module re-exporting it) and names it, in a way the change can break (a change to one method of
-a class counts only in a file that names that method). Which of those uses are calls is not
-resolved, so an O3 or O4 about TypeScript is medium, never strong, and says so (``heuristic``);
-O6 does not run for it.
+a class counts only in a file that names that method); an export removed also breaks a file that
+re-exports it by name. Which of those uses are calls is not resolved, so an O3 or O4 about
+TypeScript is medium, never strong, and says so (``heuristic``); O6 does not run for it.
 
 O5 compares the routes of each session's copy of the code with its base commit's
 (``livemap.routes``: FastAPI, Flask and Django routes, from the engine). A route is one app's
@@ -304,12 +304,13 @@ def _ts_uses(change, sym, imports):
     module, name = sym.split("::", 1)
     if imports is None or name == "*":
         return {}, {}
+    removed = change.kind == "removed"                   # a re-export by name breaks as well
     if not change.breaks:
-        found = imports.uses(module, name)
+        found = imports.uses(module, name, removed=removed)
         return {path: [{"symbol": path, "lines": lines}] for path, lines in found.items()}, {p: set() for p in found}
     lines, why = {}, {}
     for reason, conditions in change.breaks.items():
-        for path, found in imports.uses(module, name, conditions).items():
+        for path, found in imports.uses(module, name, conditions, removed=removed).items():
             lines.setdefault(path, set()).update(found)
             why.setdefault(path, set()).add(reason)
     return {path: [{"symbol": path, "lines": sorted(found)}] for path, found in sorted(lines.items())}, why
