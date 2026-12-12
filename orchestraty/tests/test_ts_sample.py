@@ -25,9 +25,6 @@ _HELD_OUT = {
 _SECOND = {
     "J1.moved_star": "an export gone from a module counts as removed, though export * still exports it",
     "J2.reexport_broken": "a named re-export of a removed export is not a use",
-    "J3.return_nullable": "a return type that may now be undefined is a change for review only",
-    "J5.made_async": "a return type that is now a Promise is a change for review only",
-    "J6.async_condition": "a return type that is now a Promise is a change for review only",
     "J12.rest_parameter": "a parameter made a rest parameter is a change for review only",
     "J13.getter": "a method made a getter is a change for review only",
 }

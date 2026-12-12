@@ -379,10 +379,13 @@ def _operand(toks, first, end, kind="number"):
     return prev[1] in _COMPARE | {"+"} and before[0] == "num"
 
 
-def _result_member(toks, end):
+def _result_member(toks, end, every=False):
     """Whether the call's result (its ")" at `end`) is used through a member most kinds of
-    value lack: f().length, f()?.toFixed(2)."""
+    value lack: f().length, f()?.toFixed(2). With `every`, through any member or an index, but
+    not ?. or after a "!": what a value that may be undefined breaks."""
     n, after = len(toks), end + 1
+    if every:
+        return after < n and toks[after][:2] in (("p", "."), ("p", "["))
     while after < n and toks[after][:2] == ("p", "!"):
         after += 1
     return (after + 1 < n and toks[after][0] == "p" and toks[after][1] in (".", "?.")
@@ -491,10 +494,11 @@ def meets(toks, k, condition, named, functions=None):
     kind], a call whose result meets arithmetic or a comparison with a number, or === with a
     literal of kind; ["args_between", low, high], a call that passes from low to high
     arguments (high None: no end); ["result_member"], a call whose result is used through a
-    member; ["passed_on", kind], a call whose result goes on to where kind may not be taken
-    (`functions`: {name: [signature]} of the file's own functions). A use that is not a call,
-    or a call that spreads its arguments, meets every condition about calls: what it does is
-    not known. So does a condition this version does not know."""
+    member (["result_member", "all"]: any member); ["passed_on", kind], a call whose result goes
+    on to where kind may not be taken (`functions`: {name: [signature]} of the file's own
+    functions). A use that is not a call, or a call that spreads its arguments, meets every
+    condition about calls: what it does is not known. So does a condition this version does
+    not know."""
     what = condition[0]
     if what == "member":
         return condition[1] in named
@@ -514,7 +518,7 @@ def meets(toks, k, condition, named, functions=None):
     if what == "operand":
         return _operand(toks, first, end, condition[1] if len(condition) > 1 else "number")
     if what == "result_member":
-        return _result_member(toks, end)
+        return _result_member(toks, end, every=condition[1:] == ["all"])
     if what == "passed_on":
         return _passed_on(toks, first, end, condition[1], functions)
     count = _arguments(toks, start, end)

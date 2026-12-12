@@ -94,7 +94,7 @@ def test_a_type_that_holds_another_kind_of_value():
         "parameter currency: type changed from string to number": [["args_at_least", 2]]}}
     assert changes(old, old.replace("): number", "): boolean")) == {"charge": (
         "modified", "breaking", ["return type changed from number to boolean"])}
-    for same_kind in ("): 1 | 2", "): Cents", "): number | undefined", "): string | number"):   # not another kind
+    for same_kind in ("): 1 | 2", "): Cents", "): string | number"):              # not another kind
         assert breaks(old, old.replace("): number", same_kind)) == {}
     method = "export declare class Cart {\n    total(): number;\n}\n"         # a method's: where it is called
     assert breaks(method, method.replace("): number", "): string")) == {"Cart": {
@@ -105,6 +105,40 @@ def test_a_type_that_holds_another_kind_of_value():
     source = "export function total(prices: number[]): number {\n  return 0\n}\n"
     assert changes(source, source.replace("): number", "): string"), source=True) == {"total": (
         "modified", "breaking", ["return type changed from number to string"])}
+
+
+def test_a_return_type_that_is_now_a_promise_breaks_every_call():
+    """A function made async: whatever a call did with its result, it now has a Promise, and it
+    waits for nothing (J5, J6 of the sample)."""
+    old = "export declare function refund(id: string): boolean;\n"
+    assert breaks(old, old.replace("): boolean", "): Promise<boolean>")) == {"refund": {
+        "return type changed to a Promise": [["any"]]}}
+    void = "export declare function save(): void;\n"
+    assert changes(void, void.replace("): void", "): Promise<void>")) == {"save": (
+        "modified", "breaking", ["return type changed to a Promise"])}
+    already = "export declare function load(): Promise<number>;\n"                # a Promise before as well
+    assert changes(already, already.replace("Promise<number>", "Promise<string>")) == {"load": (
+        "modified", "review", ["return type changed"])}
+    source = "export function refund(id: string): boolean {\n  return true\n}\n"
+    assert changes(source, source.replace("function refund(id: string): boolean", "async function refund(id: string): "
+                                          "Promise<boolean>"), source=True) == {"refund": (
+        "modified", "breaking", ["return type changed to a Promise"])}
+
+
+def test_a_return_type_that_may_now_be_undefined_breaks_what_needs_a_value():
+    """number to number | undefined: arithmetic, a member, or a place that takes no undefined
+    breaks; a template, f()?.x and f() ?? 0 do not (J3, J4 of the sample)."""
+    old = "export declare function subtotal(p: number[]): number;\n"
+    assert breaks(old, old.replace("): number", "): number | undefined")) == {"subtotal": {
+        "return type may now be undefined": [["operand", "number"], ["result_member", "all"],
+                                             ["passed_on", "undefined"]]}}
+    user = "export declare function find(id: string): User;\n"
+    assert breaks(user, user.replace("): User", "): User | null")) == {"find": {
+        "return type may now be null": [["result_member", "all"], ["passed_on", "null"]]}}
+    assert changes(user, user.replace("): User", "): Admin | undefined")) == {"find": (   # not the same type
+        "modified", "review", ["return type changed"])}
+    maybe = "export declare function find(id: string): User | undefined;\n"         # undefined before as well
+    assert changes(maybe, maybe.replace("User | undefined", "undefined | User")) == {}
 
 
 def test_which_types_take_a_value_of_a_kind():

@@ -19,7 +19,9 @@ there are not known, and nothing is said about them.
   position; names say which parameter is which); an overload removed; a property or method
   removed from an exported interface, object type or class; a required property added to an
   interface used as an input (``inputs``: a parameter's type names it), which changes the
-  functions that take it too (``taking``); an enum member removed; a class made abstract;
+  functions that take it too (``taking``); an enum member removed; a class made abstract; a
+  return type that is now a Promise (a function made async), or that may now be undefined or
+  null;
 * review: a return type changed (but from one kind of value to another, below); a type changed
   or narrowed (a union that lost members), where it can be told; a required property added to
   an interface not known to be an input; a property made optional or read-only; a base class or
@@ -33,7 +35,8 @@ an input; for a function's return type, it breaks the calls whose result meets a
 comparison with a number, ``===`` with a literal of the old kind, a member the new kind lacks
 (``f() * 2``, ``f() === 0``, ``f().length``), or goes on unchanged to where the new kind is
 not taken (``return f()``, ``const n: number = f()``, a function of the same file whose
-parameter there takes the old kind).
+parameter there takes the old kind). A return type that may now be undefined breaks the same
+calls, and those whose result is used through any member (``f().toString()``, not ``f()?.x``).
 
 For each breaking reason it also says which uses it can break (``breaks``), as conditions that
 ``tsimports`` checks in each file that uses the export: a change to one member of a class, an
@@ -1081,7 +1084,9 @@ class _Found:
     * ``["operand", kind]``: a call whose result meets arithmetic or a comparison that only
       ``kind`` ("number" or "bigint") takes, or ``===`` (``!==``, ``==``, ``!=``) with a literal
       of ``kind``;
-    * ``["result_member"]``: a call whose result is used through a member (``f().length``).
+    * ``["result_member"]``: a call whose result is used through a member most kinds of value
+      lack (``f().length``); ``["result_member", "all"]``: through any member, or an index,
+      without ``?.`` (``f().toString()``, ``f()[0]``);
     * ``["passed_on", kind]``: a call whose result goes on unchanged to where a value of
       ``kind`` may not be taken: returned (``return f()``, ``=> f()``), given a declared type
       that does not take it (``const n: number = f()``), or passed to a function of the same
@@ -1208,13 +1213,29 @@ def _params(old, new, owner=""):
     return found
 
 
+def _promise(found):
+    return any(p == "Promise" or p.startswith("Promise<") for p in found)
+
+
 def _returns(found, pre, old, new):
     """Add what a changed return type does to the calls (a _Found): breaking where what a call
     gets now breaks what it does with the result, else for review."""
-    was, now = _kind_of(old), _kind_of(new)
+    po, pn = parts(old), parts(new)
+    if set(po) == set(pn):                               # a union's members in another order
+        return
+    if _promise(pn) and not _promise(po):                # made async: whatever a call did with it, it waits for nothing
+        found.add(BREAKING, pre + "return type changed to a Promise", ANY)
+        return
+    core_o, core_n = [p for p in po if p not in _NULLISH], [p for p in pn if p not in _NULLISH]
+    was, now = _kind_of_parts(core_o), _kind_of_parts(core_n)
+    gained = [p for p in _NULLISH if p in pn and p not in po]
     if was and now and was != now:                       # number to string: f() * 2 breaks, `${f()}` does not
         found.add(BREAKING, pre + f"return type changed from {was} to {now}", ["operand", was], ["result_member"],
                   ["passed_on", now])
+    elif gained and core_o and set(core_o) == set(core_n):    # f() * 2 and f().x break, `${f()}` and f()?.x do not
+        found.add(BREAKING, pre + f"return type may now be {' or '.join(gained)}",
+                  *([["operand", was]] if was in ("number", "bigint") else []), ["result_member", "all"],
+                  ["passed_on", gained[0]])
     else:
         found.add(REVIEW, pre + "return type changed")
 
