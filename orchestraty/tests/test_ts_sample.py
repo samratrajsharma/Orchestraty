@@ -25,7 +25,6 @@ _HELD_OUT = {
 _SECOND = {
     "J1.moved_star": "an export gone from a module counts as removed, though export * still exports it",
     "J2.reexport_broken": "a named re-export of a removed export is not a use",
-    "J13.getter": "a method made a getter is a change for review only",
 }
 WRONG = {"fallback": dict(_HELD_OUT, **_SECOND, **{"R3.return_inferred": "the return type is not written in the source"}),
          "compiler": dict(_HELD_OUT, **_SECOND)}
