@@ -3,7 +3,8 @@ compiler's output) or, as the fallback, from ``.ts`` source, and compared betwee
 versions of the code. Standard library only; nothing is run.
 
 ``read(text, source=False)`` gives a module: ``{"exports": {name: declaration}, "imports":
-{local name: [specifier, imported name]}, "stars": [specifiers]}``. A declaration is a plain
+{local name: [specifier, imported name]}, "stars": [specifiers], "locals": {name: declaration}}``
+(locals: what it declares without exporting it). A declaration is a plain
 dict (functions with their signatures, classes, interfaces, type aliases, variables, enums,
 namespaces, re-exports); a signature is its parameters (name, optional, rest, type) and return
 type, and a type keeps its text (tokens joined by spaces, so formatting never matters), its
@@ -29,7 +30,10 @@ there are not known, and nothing is said about them.
 A type changed from one kind of value to another (``string`` to ``number``; a kind is a
 primitive, a literal of one or a union of those) is breaking for a parameter or a property of
 an input; for a function's return type, it breaks the calls whose result meets arithmetic or a
-comparison with a number, or a member the new kind lacks (``f() * 2``, ``f().length``).
+comparison with a number, ``===`` with a literal of the old kind, a member the new kind lacks
+(``f() * 2``, ``f() === 0``, ``f().length``), or goes on unchanged to where the new kind is
+not taken (``return f()``, ``const n: number = f()``, a function of the same file whose
+parameter there takes the old kind).
 
 For each breaking reason it also says which uses it can break (``breaks``), as conditions that
 ``tsimports`` checks in each file that uses the export: a change to one member of a class, an
@@ -858,7 +862,7 @@ class _Reader:
             elif local in imports:
                 spec, name = imports[local]
                 exports[exported] = {"kind": "reexport", "from": spec, "name": name, "line": 0}
-        return {"exports": exports, "imports": imports, "stars": stars}
+        return {"exports": exports, "imports": imports, "stars": stars, "locals": locals_}
 
     @staticmethod
     def merge(table, name, d):
@@ -994,7 +998,7 @@ def _overloaded(d):
 
 def read(text, source=False):
     """The module a declaration file (or, with source, a .ts file) declares: {"exports", "imports",
-    "stars"}. Never raises: what it cannot read is left out."""
+    "stars", "locals"}. Never raises: what it cannot read is left out."""
     return read_tokens(tokens(text, source), source)
 
 
@@ -1008,6 +1012,7 @@ def read_tokens(toks, source=False):
 
 # ------------------------------------------------------------------------------ comparing
 ANY = ["any"]
+_NULLISH = ("undefined", "null")
 _PRIMITIVES = {"number": "number", "string": "string", "boolean": "boolean", "bigint": "bigint", "true": "boolean",
                "false": "boolean"}
 _NUMBER = re.compile(r"-?\s*(?:0[xXbBoO][0-9a-fA-F_]+|\d[\d_]*(?:\.[\d_]*)?(?:[eE][+-]?\d+)?|\.\d[\d_]*"
@@ -1018,14 +1023,23 @@ def _member(name):
     return ["member", name]
 
 
+def parts(text):
+    """A type's parts, from its text: the members of a union, else the type alone."""
+    toks = tokens(text or "")
+    info = _Reader(toks, False).type_info(0, len(toks))
+    return info["union"] or [info["text"]]
+
+
 def _kind_of(text):
     """The one kind of value a type allows, from its text: "number", "string", "boolean" or
     "bigint" for a primitive, a literal of one, or a union of those; None for anything else (an
     alias, an object, a union of kinds, null)."""
-    toks = tokens(text or "")
-    info = _Reader(toks, False).type_info(0, len(toks))
+    return _kind_of_parts(parts(text))
+
+
+def _kind_of_parts(found):
     kinds = set()
-    for part in info["union"] or [info["text"]]:
+    for part in found:
         m = _NUMBER.fullmatch(part)
         if part in _PRIMITIVES:
             kinds.add(_PRIMITIVES[part])
@@ -1036,6 +1050,20 @@ def _kind_of(text):
         else:
             return None
     return kinds.pop() if len(kinds) == 1 else None
+
+
+def accepts(text, kind):
+    """Whether a type, from its text, takes a value of `kind` (a kind, "undefined" or "null"):
+    one with no type written does, any and unknown do, as does a union with a part of that kind
+    (void for undefined); an alias or an object type is taken not to."""
+    if not text:
+        return True
+    for part in parts(text):
+        if part in ("any", "unknown") or part == kind or (kind == "undefined" and part == "void"):
+            return True
+        if kind not in _NULLISH and part in ("{ }", "Object"):
+            return True
+    return False
 
 
 class _Found:
@@ -1051,8 +1079,13 @@ class _Found:
     * ``["args_between", low, high]``: a call that passes from ``low`` to ``high`` arguments
       (``high`` None: no end);
     * ``["operand", kind]``: a call whose result meets arithmetic or a comparison that only
-      ``kind`` ("number" or "bigint") takes;
+      ``kind`` ("number" or "bigint") takes, or ``===`` (``!==``, ``==``, ``!=``) with a literal
+      of ``kind``;
     * ``["result_member"]``: a call whose result is used through a member (``f().length``).
+    * ``["passed_on", kind]``: a call whose result goes on unchanged to where a value of
+      ``kind`` may not be taken: returned (``return f()``, ``=> f()``), given a declared type
+      that does not take it (``const n: number = f()``), or passed to a function of the same
+      file whose parameter there does not take it.
 
     A use that is not a call (the function passed on, or named in a type) meets every condition
     about calls: what it does is not known.
@@ -1175,16 +1208,22 @@ def _params(old, new, owner=""):
     return found
 
 
+def _returns(found, pre, old, new):
+    """Add what a changed return type does to the calls (a _Found): breaking where what a call
+    gets now breaks what it does with the result, else for review."""
+    was, now = _kind_of(old), _kind_of(new)
+    if was and now and was != now:                       # number to string: f() * 2 breaks, `${f()}` does not
+        found.add(BREAKING, pre + f"return type changed from {was} to {now}", ["operand", was], ["result_member"],
+                  ["passed_on", now])
+    else:
+        found.add(REVIEW, pre + "return type changed")
+
+
 def _signature(old, new, owner=""):
     pre = f"{owner}: " if owner else ""
     found = _params(old["params"], new["params"], owner)
     if old["ret"] and new["ret"] and old["ret"] != new["ret"]:
-        was, now = _kind_of(old["ret"]), _kind_of(new["ret"])
-        if was and now and was != now:                   # number to string: f() * 2 breaks, `${f()}` does not
-            found.add(BREAKING, pre + f"return type changed from {was} to {now}", *(
-                [["operand", was]] if was in ("number", "bigint") else []), ["result_member"])
-        else:
-            found.add(REVIEW, pre + "return type changed")
+        _returns(found, pre, old["ret"], new["ret"])
     if old.get("tparams", "") != new.get("tparams", ""):
         found.add(REVIEW, pre + "type parameters changed")
     return found
@@ -1276,6 +1315,12 @@ def _members(old, new, is_input, owner, cls=False):
         if r:
             add(v, r, _member(name))
     return found
+
+
+def signatures(d):
+    """The signatures an export can be called with (a function, or a variable or type of a
+    function type), else None."""
+    return _callable(d)
 
 
 def _callable(d):

@@ -80,14 +80,16 @@ def test_a_return_type_changed_or_a_type_narrowed_is_for_review():
 
 def test_a_type_that_holds_another_kind_of_value():
     """number to string: a parameter's breaks the calls that pass it; a return type's, the calls
-    whose result meets arithmetic or a comparison with a number, or a member the new kind lacks."""
+    whose result meets arithmetic or a comparison with a number, or a member the new kind lacks,
+    or goes on to where a string is not taken."""
     old = "export declare function charge(amount: number, currency: string): number;\n"
     assert breaks(old, old.replace("currency: string", "currency: number")) == {"charge": {
         "parameter currency: type changed from string to number": [["args_at_least", 2]]}}
+    kind = [["operand", "number"], ["result_member"], ["passed_on", "string"]]
     assert breaks(old, old.replace("): number", "): string")) == {"charge": {
-        "return type changed from number to string": [["operand", "number"], ["result_member"]]}}
+        "return type changed from number to string": kind}}
     assert breaks(old, old.replace("): number", '): "ok" | "failed"')) == {"charge": {
-        "return type changed from number to string": [["operand", "number"], ["result_member"]]}}
+        "return type changed from number to string": kind}}
     assert breaks(old, old.replace("currency: string", "currency: 1 | 2")) == {"charge": {   # literals
         "parameter currency: type changed from string to number": [["args_at_least", 2]]}}
     assert changes(old, old.replace("): number", "): boolean")) == {"charge": (
@@ -96,14 +98,22 @@ def test_a_type_that_holds_another_kind_of_value():
         assert breaks(old, old.replace("): number", same_kind)) == {}
     method = "export declare class Cart {\n    total(): number;\n}\n"         # a method's: where it is called
     assert breaks(method, method.replace("): number", "): string")) == {"Cart": {
-        "Cart.total: return type changed from number to string": [["at", "total", ["operand", "number"]],
-                                                                  ["at", "total", ["result_member"]]]}}
+        "Cart.total: return type changed from number to string": [["at", "total", c] for c in kind]}}
     typed = "export interface Opts {\n    currency: string;\n}\nexport declare function f(o: Opts): void;\n"
     assert breaks(typed, typed.replace("currency: string", "currency: number")) == {"Opts": {
         "property Opts.currency: type changed from string to number": [["member", "currency"]]}}
     source = "export function total(prices: number[]): number {\n  return 0\n}\n"
     assert changes(source, source.replace("): number", "): string"), source=True) == {"total": (
         "modified", "breaking", ["return type changed from number to string"])}
+
+
+def test_which_types_take_a_value_of_a_kind():
+    assert [dts.accepts(t, "string") for t in ("number", "Cents", "string | number", "", "any", "unknown", "{}",
+                                               '"EUR" | "USD"')] == [False, False, True, True, True, True, True, False]
+    assert [dts.accepts(t, "undefined") for t in ("number", "number | undefined", "void", "{}", "any")] == [
+        False, True, True, False, True]
+    module = dts.read("function own(a: number): number {\n  return a\n}\nexport const x = own(1)\n", source=True)
+    assert set(module["locals"]) == {"own"} and set(module["exports"]) == {"x"}
 
 
 def test_a_required_property_added_to_an_interface_used_as_an_input_is_breaking():
@@ -249,7 +259,7 @@ def test_the_source_fallback_reads_exports_and_skips_bodies():
 
 def test_what_cannot_be_read_is_left_out_rather_than_guessed():
     broken = dts.read("export declare function (((\nexport declare function ok(a: number): void;\n")
-    assert set(broken) == {"exports", "imports", "stars"} and "ok" not in broken["exports"] or broken["exports"]["ok"]
+    assert set(broken) == {"exports", "imports", "stars", "locals"} and "ok" not in broken["exports"] or broken["exports"]["ok"]
     weird = "export const x = make()\nexport const y: Foo = 1\n"
     old, new = dts.read(weird, source=True), dts.read(weird.replace("make()", "other()"), source=True)
     assert dts.compare(old, new) == []                        # the type of x is not written: nothing is said

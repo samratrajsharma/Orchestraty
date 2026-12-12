@@ -126,6 +126,49 @@ def test_a_return_type_of_another_kind_counts_where_the_result_meets_what_it_too
         "src/fixed.ts": [2], "src/passed.ts": [2]}               # passed on: what it does with it is not known
 
 
+def test_a_result_compared_with_a_literal_of_the_kind_it_was_counts():
+    """total() === 0 and 0 !== total() break once total returns a string (J20 of the sample);
+    total() === "0" does not, nor total() === limit (what limit holds is not known)."""
+    files = {"src/cart.ts": "export function total(p: number[]): number { return 0 }\n",
+             "src/a.ts": 'import { total } from "./cart"\nexport const a = total([]) === 0\n',
+             "src/b.ts": 'import { total } from "./cart"\nexport const b = 0 !== total([])\n',
+             "src/c.ts": 'import { total } from "./cart"\nexport const c = total([]) != -1 || total([]) == 2\n',
+             "src/d.ts": 'import { total } from "./cart"\nexport const d = total([]) === "0"\n',
+             "src/e.ts": 'import { total } from "./cart"\nconst limit = 3\nexport const e = total([]) === limit\n'}
+    _, imports = copy(files)
+    assert imports.uses("src/cart.ts", "total", [["operand", "number"]]) == {
+        "src/a.ts": [2], "src/b.ts": [2], "src/c.ts": [2]}
+    assert imports.uses("src/cart.ts", "total", [["operand", "string"]]) == {"src/d.ts": [2]}
+
+
+def test_a_result_that_goes_on_unchanged_counts_where_its_new_kind_is_not_taken():
+    """A result returned (J16 of the sample), given a declared type, or passed to a function of
+    the same file (H3) goes on unchanged: it breaks where a string is not taken."""
+    files = {"src/cart.ts": "export function total(p: number[]): number { return 0 }\n",
+             "src/back.ts": 'import { total } from "./cart"\nexport function t(p: number[]): number {\n'
+                            "  return total(p)\n}\n",
+             "src/arrow.ts": 'import { total } from "./cart"\nexport const a = (p: number[]): number => total(p)\n',
+             "src/typed.ts": 'import { total } from "./cart"\nconst n: number = total([])\nexport const x = n\n',
+             "src/text.ts": 'import { total } from "./cart"\nconst s: string | number = total([])\nexport const y = s\n',
+             "src/field.ts": 'import { total } from "./cart"\nexport class A {\n  t?: number = total([])\n}\n',
+             "src/default.ts": 'import { total } from "./cart"\nexport function d(x: number = total([])) {\n'
+                               "  return x >= total([])\n}\n",
+             "src/loose.ts": 'import { total } from "./cart"\nconst u = total([])\nexport const z = u\n'
+                             "export class B {\n  x: number = 0\n  t = total([])\n}\n",
+             "src/own.ts": 'import { total } from "./cart"\nfunction round(n: number): number {\n  return n\n}\n'
+                           "function show(n: string | number): string {\n  return `${n}`\n}\n"
+                           "export const r = round(total([])) + show(total([]))\n",
+             "src/far.ts": 'import { total } from "./cart"\nimport { round } from "./round"\n'
+                           "export const f = round(total([]))\n"}
+    _, imports = copy(files)
+    assert imports.uses("src/cart.ts", "total", [["passed_on", "string"]]) == {
+        "src/back.ts": [3], "src/arrow.ts": [2], "src/typed.ts": [2], "src/own.ts": [8], "src/field.ts": [3],
+        "src/default.ts": [2]}
+    assert imports.uses("src/cart.ts", "total", [["passed_on", "undefined"]]) == {     # an optional field takes it
+        "src/back.ts": [3], "src/arrow.ts": [2], "src/typed.ts": [2], "src/text.ts": [2], "src/own.ts": [8],
+        "src/default.ts": [2]}
+
+
 def test_a_call_that_passes_an_argument_counts_for_a_change_to_it():
     files = {"src/pay.ts": "export function charge(a: number, c?: string) { return a }\n",
              "src/one.ts": 'import { charge } from "./pay"\nexport const one = charge(1)\n',
