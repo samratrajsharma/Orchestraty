@@ -167,6 +167,15 @@ def test_a_result_that_goes_on_unchanged_counts_where_its_new_kind_is_not_taken(
     assert imports.uses("src/cart.ts", "total", [["passed_on", "undefined"]]) == {     # an optional field takes it
         "src/back.ts": [3], "src/arrow.ts": [2], "src/typed.ts": [2], "src/text.ts": [2], "src/own.ts": [8],
         "src/default.ts": [2]}
+    nullable = {"src/cart.ts": files["src/cart.ts"],
+                "src/opt.ts": 'import { total } from "./cart"\nfunction f(n?: number) {\n  return n\n}\n'
+                              "export const o = f(total([]))\n",
+                "src/member.ts": 'import { total } from "./cart"\nexport const a = total([]).toString()\n'
+                                 "export const b = total([])?.toFixed()\nexport const c = total([])!.toFixed()\n"}
+    _, imports = copy(nullable)
+    assert imports.uses("src/cart.ts", "total", [["passed_on", "undefined"]]) == {}
+    assert imports.uses("src/cart.ts", "total", [["result_member", "all"]]) == {"src/member.ts": [2]}
+    assert imports.uses("src/cart.ts", "total", [["result_member"]]) == {"src/member.ts": [3, 4]}   # toFixed: ?. and !
 
 
 def test_a_call_that_passes_an_argument_counts_for_a_change_to_it():
