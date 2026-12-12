@@ -10,7 +10,8 @@ ran: whether those fixes hold on scenarios they were not made from. The J scenar
 were written once all of those were measured, from common refactors the first 52 do not cover
 (a function made async, a return value that may be undefined, a move behind export *, an
 arrow function, a getter, a rest parameter, a result returned or compared), and labelled before
-they first ran.
+they first ran. The K scenarios (THIRD) were written after the fixes those led to, and labelled
+before they first ran, as the H scenarios were.
 """
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -320,5 +321,57 @@ SECOND = [
              billing((SUBTOTAL, SUBTOTAL_TEXT)),
              {"src/empty.ts": 'import { subtotal } from "./billing"\n\n'
                               "export const empty = (prices: number[]) => subtotal(prices) === 0\n"}),
+]
+NULLABLE = ("export function subtotal(prices: Cents[]): number | undefined {\n"
+            "  return prices.length ? prices.reduce((sum, price) => sum + price, 0) : undefined\n}")
+CENTS = "export function cents(amount: number): Cents {\n  return Math.round(amount * 100)\n}\n"
+
+THIRD = [
+    Scenario("K1.method_async_returned", "Ledger.balance made async; B's new file returns its result as Cents",
+             billing(("  balance(): Cents {", "  async balance(): Promise<Cents> {")),
+             {"src/closing.ts": 'import { Ledger } from "./billing"\nimport type { Cents } from "./money"\n\n'
+                                "export function closing(ledger: Ledger): Cents {\n  return ledger.balance()\n}\n"}),
+    Scenario("K2.method_nullable_text", "Ledger.balance may return undefined; audit.ts puts it in a template",
+             billing(("  balance(): Cents {", "  balance(): Cents | undefined {")), touch("src/audit.ts")),
+    Scenario("K3.nullable_passed_own", "subtotal may return undefined; B's new file passes it to a function of its own",
+             billing((SUBTOTAL, NULLABLE)),
+             {"src/round.ts": 'import { subtotal } from "./billing"\n\nfunction whole(amount: number): number {\n'
+                              "  return Math.round(amount)\n}\n\n"
+                              "export const rounded = (prices: number[]) => whole(subtotal(prices))\n"}),
+    Scenario("K4.nullable_defaulted", "subtotal may return undefined; B's new file defaults it with ?? 0",
+             billing((SUBTOTAL, NULLABLE)),
+             {"src/safe.ts": 'import { subtotal } from "./billing"\n\n'
+                             "export const gross = (prices: number[]) => (subtotal(prices) ?? 0) * 1.2\n"}),
+    Scenario("K5.moved_star_reexported", "cents moved to units.ts, money.ts re-exporting it with export *; "
+                                         'index.ts names it in export { cents } from "./money"',
+             {"src/money.ts": edit(MONEY, (CENTS + "\n", 'export * from "./units"\n\n')),
+              "src/units.ts": 'import type { Cents } from "./money"\n\n' + CENTS},
+             touch("src/index.ts")),
+    Scenario("K6.reexport_renamed_removed", "transfer removed; B's new file re-exports it as send",
+             billing((TRANSFER_BODY + "\n", "")), {"src/api.ts": 'export { transfer as send } from "./billing"\n'}),
+    Scenario("K7.rest_of_element", "refund's amount made a rest parameter of amounts; support.ts passes one", billing(
+        (REFUND_BODY, "export function refund(id: string, ...amounts: Cents[]): boolean {\n"
+                      "  return id.length > 0 && amounts.every((amount) => amount > 0)\n}\n")),
+        touch("src/support.ts")),
+    Scenario("K8.compared_with_variable", "subtotal returns a string; B's new file compares it with a number it is given",
+             billing((SUBTOTAL, SUBTOTAL_TEXT)),
+             {"src/cap.ts": 'import { subtotal } from "./billing"\n\n'
+                            "export const capped = (prices: number[], cap: number) => subtotal(prices) > cap\n"}),
+    Scenario("K9.assigned_then_used", "subtotal returns a string; B's new file keeps it in a const and multiplies it",
+             billing((SUBTOTAL, SUBTOTAL_TEXT)),
+             {"src/vat.ts": 'import { subtotal } from "./billing"\n\nexport function vat(prices: number[]): number {\n'
+                            "  const net = subtotal(prices)\n  return net * 0.2\n}\n"}),
+    Scenario("K10.async_callback", "cents made async; B's new file maps amounts with it into a number[]",
+             {"src/money.ts": edit(MONEY, ("export function cents(amount: number): Cents {",
+                                           "export async function cents(amount: number): Promise<Cents> {"))},
+             {"src/prices.ts": 'import { cents } from "./money"\n\n'
+                               "export const inCents = (amounts: number[]): number[] => amounts.map(cents)\n"}),
+    Scenario("K11.input_made_optional_read", "ChargeOptions.currency made optional; B's new file upper-cases it",
+             billing((OPTIONS, "  currency?: string\n  note?: string\n")),
+             {"src/code.ts": OPTIONS_TS + "export const code = (options: ChargeOptions) => options.currency.toUpperCase()\n"}),
+    Scenario("K12.method_to_arrow", "Ledger.post made an arrow function property, its signature the same",
+             billing((POST + "\n    this.entries.push(amount)\n  }\n",
+                      "  post = (amount: Cents, memo: string): void => {\n    this.entries.push(amount)\n  }\n")),
+             touch("src/checkout.ts")),
 ]
 ALL = SCENARIOS + HELD_OUT + SECOND
