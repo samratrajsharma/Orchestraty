@@ -156,6 +156,25 @@ def test_a_parameter_that_took_an_array_made_a_rest_parameter_is_breaking():
         "modified", "review", ["parameter price became rest parameter prices"])}
 
 
+def test_a_method_made_a_property_that_cannot_be_called_is_breaking():
+    """ledger.balance() on a getter is no call (J13 of the sample), and a value read from what
+    is now a method is a function: both break the files that name the member. A method made a
+    property of a function type is compared by its signatures."""
+    old = "export declare class Ledger {\n    balance(): number;\n    total: number;\n}\n"
+    assert breaks(old, old.replace("    balance(): number;", "    get balance(): number;")) == {"Ledger": {
+        "Ledger.balance changed from a method to a property": [["member", "balance"]]}}
+    assert breaks(old, old.replace("    total: number;", "    total(): number;")) == {"Ledger": {
+        "Ledger.total changed from a property to a method": [["member", "total"]]}}
+    assert changes(old, old.replace("balance(): number;", "balance: () => number;")) == {}
+    assert changes(old, old.replace("balance(): number;", "balance: (at: Date) => number;")) == {"Ledger": (
+        "modified", "breaking", ["Ledger.balance: required parameter at added"])}
+    source = "export class Ledger {\n  post(amount: number): void {}\n  total(): number {\n    return 0\n  }\n}\n"
+    assert changes(source, source.replace("post(amount: number): void {}", "post = (amount: number): void => {}"),
+                   source=True) == {}                                           # an arrow function: the same calls
+    assert changes(source, source.replace("total(): number {", "get total() {"), source=True) == {"Ledger": (
+        "modified", "review", ["Ledger.total changed from a method to a property"])}   # what it holds is not written
+
+
 def test_which_types_take_a_value_of_a_kind():
     assert [dts.accepts(t, "string") for t in ("number", "Cents", "string | number", "", "any", "unknown", "{}",
                                                '"EUR" | "USD"')] == [False, False, True, True, True, True, True, False]

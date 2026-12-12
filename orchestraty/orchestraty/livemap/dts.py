@@ -18,9 +18,10 @@ there are not known, and nothing is said about them.
   parameters reordered, or a new one placed before the others (calls pass arguments by
   position; names say which parameter is which); a parameter that took an array made a rest
   parameter of the same array; an overload removed; a property or method removed from an
-  exported interface, object type or class; a required property added to an interface used as
-  an input (``inputs``: a parameter's type names it), which changes the functions that take it
-  too (``taking``); an enum member removed; a class made abstract; a return type that is now a
+  exported interface, object type or class, or a method made a property that cannot be called
+  (a getter) and the reverse; a required property added to an interface used as an input
+  (``inputs``: a parameter's type names it), which changes the functions that take it too
+  (``taking``); an enum member removed; a class made abstract; a return type that is now a
   Promise (a function made async), or that may now be undefined or null;
 * review: a return type changed (but from one kind of value to another, below); a type changed
   or narrowed (a union that lost members), where it can be told; a required property added to
@@ -573,6 +574,9 @@ class _Reader:
                 typ = self.type_info(i + 1, end)
                 i = end
             if self.v(i) == "=":                            # an initializer (source)
+                sig = self.arrow(i + 1) if self.source and not typ["text"] else None
+                if sig is not None:                          # post = (amount: number): void => {...}
+                    typ = {"text": "", "union": None, "members": None, "sig": sig}
                 i = self.member_end(i, b)
             else:
                 i = self.member_end(i, b)
@@ -1330,7 +1334,13 @@ def _members(old, new, is_input, owner, cls=False):
         a, b = old[name], new[name]
         label = f"{owner}.{name}"
         if a["kind"] != b["kind"]:
-            add(REVIEW, f"{label} changed from a {a['kind']} to a {b['kind']}")
+            sa, sb = _member_sigs(a), _member_sigs(b)
+            if sa and sb:                                # a method and a property of a function type
+                found.take(_signatures(sa, sb, label), member=name)
+            elif (b if sa else a)["type"] and (b if sa else a)["type"].get("text"):    # .balance() on a getter
+                add(BREAKING, f"{label} changed from a {a['kind']} to a {b['kind']}", _member(name))
+            else:                                        # what the property holds is not written
+                add(REVIEW, f"{label} changed from a {a['kind']} to a {b['kind']}")
             continue
         if a["kind"] == "method":
             found.take(_signatures(a["sigs"], b["sigs"], label), member=name)
@@ -1352,6 +1362,14 @@ def _members(old, new, is_input, owner, cls=False):
         if r:
             add(v, r, _member(name))
     return found
+
+
+def _member_sigs(m):
+    """The signatures a member can be called with: a method's, or a property's of a function type."""
+    if m["kind"] == "method":
+        return m["sigs"]
+    sig = (m["type"] or {}).get("sig")
+    return [sig] if sig else []
 
 
 def signatures(d):
