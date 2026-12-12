@@ -248,3 +248,23 @@ def test_a_breaking_change_to_an_input_reaches_the_functions_that_take_it_in_oth
          {"required property Opts.region added": [["any"]]}, 1),
         ("src/pay.ts::quote", "breaking", ["parameter o: required property Opts.region added"],
          {"parameter o: required property Opts.region added": [["any"]]}, 3)]
+
+
+def test_an_export_moved_behind_export_star_is_not_removed():
+    """refund moves to refunds.ts and billing.ts re-exports it with export *: its importers still
+    find it there (J1 of the sample). An export * added whose module is not known may re-export
+    it; one that does not hold it leaves it removed."""
+    refund = "export function refund(id: string): boolean {\n  return true\n}\n"
+    base = {"src/billing.ts": typescript._source_module(refund)}
+
+    def found(head):
+        return [(c["symbol"], c["kind"], c["contract"], c["reasons"]) for c in typescript.compare_modules(
+            base, {p: typescript._source_module(t) for p, t in head.items()}, lambda p: False, heuristic=True)]
+    assert found({"src/billing.ts": 'export * from "./refunds"\n', "src/refunds.ts": refund}) == [
+        ("src/billing.ts::refund", "modified", "review", ["re-exported through export * from ./refunds"]),
+        ("src/refunds.ts::refund", "added", "compatible", ["export added"])]
+    assert found({"src/billing.ts": 'export * from "./refunds"\n'}) == [
+        ("src/billing.ts::refund", "modified", "review", ["may be re-exported through an export * added"])]
+    assert found({"src/billing.ts": 'export * from "./other"\n', "src/other.ts": "export const x = 1\n"}) == [
+        ("src/billing.ts::refund", "removed", "breaking", ["export removed"]),
+        ("src/other.ts::x", "added", "compatible", ["export added"])]

@@ -319,6 +319,39 @@ def _module_of(path, spec, modules):
     return None
 
 
+def _through_stars(path, name, modules, hops=0):
+    """The specifier of the export * of `modules[path]` that still exports `name` (from a module
+    of `modules` that exports it, at most tsimports.MAX_HOPS re-exports away): "" when none
+    does, None when one may (its module is not among them: a package, or a file not read)."""
+    module = modules.get(path)
+    if module is None or hops >= tsimports.MAX_HOPS:
+        return None
+    unknown = False
+    for spec in module.get("stars", ()):
+        target = _module_of(path, spec, modules)
+        if target is None or target == path:
+            unknown = unknown or target is None
+            continue
+        deeper = "" if name in modules[target]["exports"] else _through_stars(target, name, modules, hops + 1)
+        if name in modules[target]["exports"] or deeper:
+            return spec
+        unknown = unknown or deeper is None
+    return None if unknown else ""
+
+
+def _kept(path, name, base, head):
+    """Why an export gone from a module's own exports is still there: its module re-exports it
+    with export * (a function moved, its old module re-exporting the new one), or added an
+    export * whose module is not known. None when it is gone."""
+    spec = _through_stars(path, name, head)
+    if spec:
+        return f"re-exported through export * from {spec}"
+    added = set(head[path].get("stars", ())) - set((base.get(path) or EMPTY).get("stars", ()))
+    if spec is None and any(_module_of(path, s, head) is None for s in added):
+        return "may be re-exported through an export * added"
+    return None
+
+
 def _inputs(modules):
     """{(module, name)} of the interfaces and object types an exported function, method or
     constructor of some module takes: in its own module, or imported from another."""
@@ -378,6 +411,8 @@ def compare_modules(base, head, present, heuristic, skip=frozenset()):
     "line", "heuristic", "breaks"}; breaks says which uses each breaking reason it gives breaks
     (dts), or is None when none of those reasons is among the six it gives: then every use
     counts. A function that takes an interface with a breaking change is changed too (_taking).
+    An export gone from a module that still re-exports it through export * is not removed, only
+    changed for review (_kept).
     A module the working copy lacks while its source is `present(path)` was not compiled this
     time, and one in `skip` could not be read: nothing is said about them."""
     used = _inputs(base) | _inputs(head)
@@ -390,11 +425,14 @@ def compare_modules(base, head, present, heuristic, skip=frozenset()):
                                                                 {n for (m, n) in used if m == path}):
             if verdict == dts.NONE or name == "*":
                 continue
+            kept = _kept(path, name, base, head) if kind == "removed" and new is not None else None
+            if kept:                                     # the export is still there: nothing to break
+                kind, verdict, reasons, breaks = "modified", dts.REVIEW, [kept], {}
             lines = ((old or {}) if kind == "removed" else (new or {})).get("lines", {})
-            kept = reasons[:6]
-            out.append({"symbol": f"{path}::{name}", "kind": kind, "contract": verdict, "reasons": kept,
+            shown = reasons[:6]
+            out.append({"symbol": f"{path}::{name}", "kind": kind, "contract": verdict, "reasons": shown,
                         "file": path, "line": lines.get(name, 0), "heuristic": heuristic,
-                        "breaks": {r: c for r, c in breaks.items() if r in kept} or None})
+                        "breaks": {r: c for r, c in breaks.items() if r in shown} or None})
     return _taking(out, base, {p: m for p, m in head.items() if p not in skip}, heuristic)
 
 
