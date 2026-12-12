@@ -5,9 +5,10 @@ fallback, and with the compiler (the pinned TypeScript in tests/fixtures/ts, whi
 with npm ci; skipped without it, unless ORCH_TS_REQUIRED is set). Each scenario is a test of its
 own, one a path still gets wrong is expected to fail (and fails the run once it passes), no
 finding about TypeScript may be strong, and precision and recall must stay at or above the floors
-pinned at the last measurement, for the first forty scenarios (the first fixes were made from
-them), for the twelve held out from those fixes, and for the twenty of the second round (common
-refactors none of those covers), apart. Run with -s for the tables."""
+pinned at the last measurement, for each group apart: the first forty scenarios (the first fixes
+were made from them), the twelve held out from those fixes, the twenty of the second round
+(common refactors none of those covers; the second fixes were made from them), and the twelve
+held out from the second fixes. Run with -s for the tables."""
 import os
 
 import pytest
@@ -21,21 +22,26 @@ pytestmark = pytest.mark.heavy        # git-heavy: the quick Windows run in CI l
 _HELD_OUT = {
     "H4.input_read_only": "a required property added to an input counts in every file that imports the input, "
                           "though one that only reads it does not break",
+    "K8.compared_with_variable": "a result's comparison counts only with a number written there",
+    "K9.assigned_then_used": "a result kept in a const without a type is not followed",
+    "K11.input_made_optional_read": "a property of an input made optional is compatible, though reading it breaks",
 }
-_SECOND = {}
-WRONG = {"fallback": dict(_HELD_OUT, **_SECOND, **{"R3.return_inferred": "the return type is not written in the source"}),
-         "compiler": dict(_HELD_OUT, **_SECOND)}
-GROUPS = {"first forty": catalog.SCENARIOS, "held out": catalog.HELD_OUT, "second round": catalog.SECOND}
+WRONG = {"fallback": dict(_HELD_OUT, **{"R3.return_inferred": "the return type is not written in the source"}),
+         "compiler": dict(_HELD_OUT)}
+GROUPS = {"first forty": catalog.SCENARIOS, "held out": catalog.HELD_OUT, "second round": catalog.SECOND,
+          "third round": catalog.THIRD}
 # Pinned at the last measurement. The first forty: every finding right, 18 of the 19 expected found
-# with the fallback, all 19 with the compiler. Held out: 8 of the 9 findings right, 8 of the 9
-# expected found, on both paths. The second round: 4 of the 5 findings right, 4 of the 12
-# expected found, on both paths.
+# with the fallback, all 19 with the compiler. Held out: 9 of the 10 findings right, all 9
+# expected found. The second round: all 12 right and found. The third round, held out from the
+# second fixes: all 4 findings right, 4 of the 7 expected found. The last three on both paths.
 FLOORS = {("fallback", "first forty"): {"precision": 1.0, "recall": 18 / 19},
           ("compiler", "first forty"): {"precision": 1.0, "recall": 1.0},
-          ("fallback", "held out"): {"precision": 8 / 9, "recall": 8 / 9},
-          ("compiler", "held out"): {"precision": 8 / 9, "recall": 8 / 9},
-          ("fallback", "second round"): {"precision": 4 / 5, "recall": 4 / 12},
-          ("compiler", "second round"): {"precision": 4 / 5, "recall": 4 / 12}}
+          ("fallback", "held out"): {"precision": 9 / 10, "recall": 1.0},
+          ("compiler", "held out"): {"precision": 9 / 10, "recall": 1.0},
+          ("fallback", "second round"): {"precision": 1.0, "recall": 1.0},
+          ("compiler", "second round"): {"precision": 1.0, "recall": 1.0},
+          ("fallback", "third round"): {"precision": 1.0, "recall": 4 / 7},
+          ("compiler", "third round"): {"precision": 1.0, "recall": 4 / 7}}
 
 
 @pytest.fixture(scope="module", params=["fallback", "compiler"])
