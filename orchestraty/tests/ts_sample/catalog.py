@@ -6,7 +6,11 @@ session A changes the shop's exported API (`change`), and session B edits a file
 them: P parameters, E exports, D a default export, C a class, Y types, V overloads, R return
 types, X controls where A's change breaks nothing B does, N a new file of B's. The H scenarios
 (HELD_OUT) were written after the fixes the first forty led to, and labelled before they first
-ran: whether those fixes hold on scenarios they were not made from.
+ran: whether those fixes hold on scenarios they were not made from. The J scenarios (SECOND)
+were written once all of those were measured, from common refactors the first 52 do not cover
+(a function made async, a return value that may be undefined, a move behind export *, an
+arrow function, a getter, a rest parameter, a result returned or compared), and labelled before
+they first ran.
 """
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -239,5 +243,82 @@ HELD_OUT = [
                                 "  return prices.reduce((sum, price) => sum + price, 0).toFixed(2)\n}")),
              {"src/limit.ts": 'import { subtotal } from "./billing"\n\n'
                               "export const over = (prices: number[]) => subtotal(prices) > 100\n"}),
+]
+
+SUBTOTAL_TEXT = ("export function subtotal(prices: Cents[]): string {\n"
+                 "  return prices.reduce((sum, price) => sum + price, 0).toFixed(2)\n}")
+OPTIONS_TS = 'import type { ChargeOptions } from "./billing"\n\n'
+
+SECOND = [
+    Scenario("J1.moved_star", "refund moved to refunds.ts, billing.ts re-exporting all of it with export *",
+             {"src/billing.ts": edit(BILLING, (REFUND_BODY + "\n", 'export * from "./refunds"\n\n')),
+              "src/refunds.ts": REFUNDS_TS},
+             touch("src/support.ts")),
+    Scenario("J2.reexport_broken", 'cents removed from money.ts; index.ts names it in export { cents } from "./money"',
+             {"src/money.ts": edit(MONEY, ("export function cents(amount: number): Cents {\n"
+                                           "  return Math.round(amount * 100)\n}\n\n", ""))},
+             touch("src/index.ts")),
+    Scenario("J3.return_nullable", "subtotal may return undefined; report.ts multiplies its result", billing(
+        (SUBTOTAL, "export function subtotal(prices: Cents[]): number | undefined {\n"
+                   "  return prices.length ? prices.reduce((sum, price) => sum + price, 0) : undefined\n}")),
+        touch("src/report.ts")),
+    Scenario("J4.return_nullable_text", "subtotal may return undefined; audit.ts puts its result in a template", billing(
+        (SUBTOTAL, "export function subtotal(prices: Cents[]): number | undefined {\n"
+                   "  return prices.length ? prices.reduce((sum, price) => sum + price, 0) : undefined\n}")),
+        touch("src/audit.ts")),
+    Scenario("J5.made_async", "subtotal made async; report.ts multiplies its result", billing(
+        (SUBTOTAL, SUBTOTAL.replace("export function subtotal(prices: Cents[]): number",
+                                    "export async function subtotal(prices: Cents[]): Promise<number>"))),
+        touch("src/report.ts")),
+    Scenario("J6.async_condition", "refund made async; support.ts tests its result in an if", billing(
+        (REFUND, "export async function refund(id: string, amount: Cents): Promise<boolean> {")),
+        touch("src/support.ts")),
+    Scenario("J7.arrow_function", "charge rewritten as an arrow function, its signature the same",
+             billing((CHARGE, "export const charge = (amount: Cents, currency: string): Cents => amount + fee(amount)\n")),
+             touch("src/checkout.ts")),
+    Scenario("J8.alias_const", "charge renamed collect, kept as export const charge = collect", billing(
+        (CHARGE, CHARGE.replace("function charge", "function collect") + "\nexport const charge = collect\n")),
+        touch("src/checkout.ts")),
+    Scenario("J9.options_object", "refund takes one object { id, amount } instead of two parameters", billing(
+        (REFUND, "export function refund({ id, amount }: { id: string; amount: Cents }): boolean {")),
+        touch("src/support.ts")),
+    Scenario("J10.property_read_removed", "ChargeOptions loses note; B's new file reads options.note",
+             billing((OPTIONS, "  currency: string\n")),
+             {"src/notes.ts": OPTIONS_TS + "export function noteOf(options: ChargeOptions): string {\n"
+                                           '  return options.note ?? ""\n}\n'}),
+    Scenario("J11.import_renamed", "charge's currency removed; B's new file imports charge as pay and calls it",
+             billing((CHARGE, CHARGE.replace(", currency: string", ""))),
+             {"src/pay.ts": 'import { charge as pay } from "./billing"\n\n'
+                            'export const settle = (amount: number) => pay(amount, "EUR")\n'}),
+    Scenario("J12.rest_parameter", "subtotal takes its prices as a rest parameter; report.ts passes an array",
+             billing((SUBTOTAL, SUBTOTAL.replace("(prices: Cents[])", "(...prices: Cents[])"))),
+             touch("src/report.ts")),
+    Scenario("J13.getter", "Ledger.balance made a getter; audit.ts calls ledger.balance()",
+             billing(("  balance(): Cents {", "  get balance(): Cents {")), touch("src/audit.ts")),
+    Scenario("J14.alias_narrowed", 'charge\'s currency typed Currency, "EUR" | "USD"; checkout.ts passes "EUR"',
+             billing((CHARGE, 'export type Currency = "EUR" | "USD"\n\n' + CHARGE.replace("currency: string",
+                                                                                       "currency: Currency"))),
+             touch("src/checkout.ts")),
+    Scenario("J15.readonly_array", "subtotal takes readonly Cents[]",
+             billing((SUBTOTAL, SUBTOTAL.replace("(prices: Cents[])", "(prices: readonly Cents[])"))),
+             touch("src/report.ts")),
+    Scenario("J16.result_returned", "subtotal returns a string; B's new file returns its result as a number",
+             billing((SUBTOTAL, SUBTOTAL_TEXT)),
+             {"src/total.ts": 'import { subtotal } from "./billing"\n\n'
+                              "export function total(prices: number[]): number {\n  return subtotal(prices)\n}\n"}),
+    Scenario("J17.type_renamed", "ChargeOptions renamed QuoteOptions; B's new file types a constant ChargeOptions",
+             billing(("export interface ChargeOptions {", "export interface QuoteOptions {"),
+                     ("options: ChargeOptions", "options: QuoteOptions")),
+             {"src/options.ts": OPTIONS_TS + 'export const euros: ChargeOptions = { currency: "EUR" }\n'}),
+    Scenario("J18.constructor_optional", "Ledger's constructor takes an optional owner; audit.ts constructs one",
+             billing(("  private entries: Cents[] = []\n",
+                      "  private entries: Cents[] = []\n\n  constructor(readonly owner?: string) {}\n")),
+             touch("src/audit.ts")),
+    Scenario("J19.default_and_named", "receipt exported by name as well as by default",
+             {"src/receipt.ts": RECEIPT + "\nexport { receipt }\n"}, touch("src/report.ts")),
+    Scenario("J20.strict_equal", "subtotal returns a string; B's new file checks whether its result === 0",
+             billing((SUBTOTAL, SUBTOTAL_TEXT)),
+             {"src/empty.ts": 'import { subtotal } from "./billing"\n\n'
+                              "export const empty = (prices: number[]) => subtotal(prices) === 0\n"}),
 ]
 ALL = SCENARIOS + HELD_OUT
