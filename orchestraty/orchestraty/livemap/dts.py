@@ -16,18 +16,19 @@ there are not known, and nothing is said about them.
 
 * breaking: an export removed; a parameter removed or made required (a required one added);
   parameters reordered, or a new one placed before the others (calls pass arguments by
-  position; names say which parameter is which); an overload removed; a property or method
-  removed from an exported interface, object type or class; a required property added to an
-  interface used as an input (``inputs``: a parameter's type names it), which changes the
-  functions that take it too (``taking``); an enum member removed; a class made abstract; a
-  return type that is now a Promise (a function made async), or that may now be undefined or
-  null;
+  position; names say which parameter is which); a parameter that took an array made a rest
+  parameter of the same array; an overload removed; a property or method removed from an
+  exported interface, object type or class; a required property added to an interface used as
+  an input (``inputs``: a parameter's type names it), which changes the functions that take it
+  too (``taking``); an enum member removed; a class made abstract; a return type that is now a
+  Promise (a function made async), or that may now be undefined or null;
 * review: a return type changed (but from one kind of value to another, below); a type changed
   or narrowed (a union that lost members), where it can be told; a required property added to
   an interface not known to be an input; a property made optional or read-only; a base class or
   an export's kind changed;
 * compatible: an optional parameter, a new export, an optional property, an enum member added;
-  a parameter made optional, or its union type widened.
+  a parameter made optional, or its union type widened; a parameter made a rest parameter of
+  its own type.
 
 A type changed from one kind of value to another (``string`` to ``number``; a kind is a
 primitive, a literal of one or a union of those) is breaking for a parameter or a property of
@@ -1192,7 +1193,13 @@ def _params(old, new, owner=""):
             add(BREAKING, f"rest parameter {p['name']} removed")
             continue
         if q["rest"] and not p["rest"]:
-            add(REVIEW, f"parameter {p['name']} became rest parameter {q['name']}")
+            was, now = p["type"]["text"], q["type"]["text"]
+            if was and was == now:                       # f(prices) passes the array where a price goes
+                add(BREAKING, f"parameter {p['name']} made a rest parameter", ["args_at_least", pairs[k] + 1])
+            elif was and was == _element(now):           # f(price) still passes one
+                add(COMPATIBLE, f"parameter {p['name']} became rest parameter {q['name']}")
+            else:
+                add(REVIEW, f"parameter {p['name']} became rest parameter {q['name']}")
             continue
         if p["optional"] and not q["optional"] and not q["rest"]:
             add(BREAKING, f"parameter {q['name']} made required")
@@ -1211,6 +1218,15 @@ def _params(old, new, owner=""):
         else:
             add(BREAKING, f"required parameter {q['name']} added")
     return found
+
+
+def _element(text):
+    """The type of an array's elements, from the array type's text ("T[]", "Array<T>"), or ""."""
+    if text.endswith("[]"):
+        return text[:-2]
+    if text.startswith("Array<") and text.endswith(">"):
+        return text[6:-1]
+    return ""
 
 
 def _promise(found):

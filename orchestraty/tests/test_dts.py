@@ -141,6 +141,21 @@ def test_a_return_type_that_may_now_be_undefined_breaks_what_needs_a_value():
     assert changes(maybe, maybe.replace("User | undefined", "undefined | User")) == {}
 
 
+def test_a_parameter_that_took_an_array_made_a_rest_parameter_is_breaking():
+    """subtotal(prices) passes the array where one price goes now (J12 of the sample); a
+    parameter that took one value made a rest parameter of them still takes it."""
+    old = "export declare function subtotal(prices: number[]): number;\n"
+    assert breaks(old, old.replace("(prices", "(...prices")) == {"subtotal": {
+        "parameter prices made a rest parameter": [["args_at_least", 1]]}}
+    one = "export declare function add(price: number): number;\n"
+    assert changes(one, one.replace("price: number", "...prices: number[]")) == {"add": (
+        "modified", "compatible", ["parameter price became rest parameter prices"])}
+    assert changes(one, one.replace("price: number", "...prices: Array<number>")) == {"add": (
+        "modified", "compatible", ["parameter price became rest parameter prices"])}
+    assert changes(one, one.replace("price: number", "...prices: string[]")) == {"add": (
+        "modified", "review", ["parameter price became rest parameter prices"])}
+
+
 def test_which_types_take_a_value_of_a_kind():
     assert [dts.accepts(t, "string") for t in ("number", "Cents", "string | number", "", "any", "unknown", "{}",
                                                '"EUR" | "USD"')] == [False, False, True, True, True, True, True, False]
