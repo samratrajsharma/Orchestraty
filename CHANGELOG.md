@@ -34,6 +34,16 @@ Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestr
 - `orch init` refuses a settings file whose `hooks` is not an object of lists, before writing anything, instead of a traceback or a dropped entry.
 - `--days` runs from 1 to 3650: `orch stats` and `orch feedback` crashed past that on Windows.
 - SECURITY.md says that `orch config wake` and the dashboard's wake switch change the hook entries at once, with a backup.
+- TypeScript contracts (`orch ts on`), measured on a labelled sample of two-session scenarios, in two rounds of fixes. First: on the forty the fixes were made from, the findings that are right went from 13 of 16 to all of them, and those found from 13 of the 19 expected to 18 with the source and all 19 with the compiler; on twelve written after those fixes, from 6 of 7 right and 6 of 9 found to 8 of 9 and 8. Second: on twenty common refactors none of those covers, from 4 of 5 right and 4 of 12 found to all 12 right and found, on both paths; the twelve held out from the first fixes now have 9 of 10 right and all 9 found; on twelve written after the second fixes, all 4 findings are right and 4 of the 7 expected are found.
+  - Parameters reordered, or a new one placed before the others, are a breaking change. A reorder read as types changed, for review, and `from` and `to` swapped as no change at all.
+  - A parameter whose type now holds another kind of value (`string` to `number`) breaks the calls that pass it. A return type that does breaks the calls whose result meets arithmetic or a comparison with a number, or a member the new kind lacks (`subtotal(prices) * 1.2`), and not `` `${subtotal(prices)}` ``.
+  - A breaking change to an interface a function takes, as a required property added, reaches that function's callers, who pass an object without naming its type.
+  - A change to one method or property of a class or an interface, an enum member or a namespace's export is told only to files that name it, and an overload removed only to files whose calls pass as many arguments as it took.
+  - `export { collect as charge }`, with `collect` exported too, no longer reads as `charge` removed. In source, an overloaded function's implementation is no overload of its own, as in its declarations.
+  - A function made async (a return type that is now a `Promise`) breaks every call of it. A return type that may now be `undefined` or `null` breaks a call whose result meets arithmetic, a member without `?.`, or a place that takes no `undefined`; not `` `${f()}` `` or `f() ?? 0`.
+  - A return type of another kind also breaks a call whose result is compared with `===` to a literal of the old kind (`subtotal(prices) === 0`), returned, given a declared type, or passed to a function of the same file that takes the old kind.
+  - A parameter that took an array made a rest parameter of it (`subtotal(...prices)`) breaks the calls that pass the array. A method made a getter, or a property made a method, breaks the files that name it; a method made an arrow function property is compared by its signature, also in source.
+  - An export moved to another module that its old module re-exports with `export *` is no longer read as removed, and a file that re-exports a removed export by name (`export { cents } from "./money"`) gets the O4.
 
 ## 0.1.5 (23 November 2026)
 

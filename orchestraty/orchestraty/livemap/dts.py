@@ -3,7 +3,8 @@ compiler's output) or, as the fallback, from ``.ts`` source, and compared betwee
 versions of the code. Standard library only; nothing is run.
 
 ``read(text, source=False)`` gives a module: ``{"exports": {name: declaration}, "imports":
-{local name: [specifier, imported name]}, "stars": [specifiers]}``. A declaration is a plain
+{local name: [specifier, imported name]}, "stars": [specifiers], "locals": {name: declaration}}``
+(locals: what it declares without exporting it). A declaration is a plain
 dict (functions with their signatures, classes, interfaces, type aliases, variables, enums,
 namespaces, re-exports); a signature is its parameters (name, optional, rest, type) and return
 type, and a type keeps its text (tokens joined by spaces, so formatting never matters), its
@@ -13,15 +14,37 @@ there are not known, and nothing is said about them.
 
 ``compare(old, new, inputs)`` says what changed in one module's exports, each export rated:
 
-* breaking: an export removed; a parameter removed or made required (a required one added); a
-  property or method removed from an exported interface, object type or class; a required
-  property added to an interface used as an input (``inputs``: a parameter's type names it);
-  an enum member removed; a class made abstract;
-* review: a return type changed; a type changed or narrowed (a union that lost members), where
-  it can be told; a required property added to an interface not known to be an input; a
-  property made optional or read-only; a base class or an export's kind changed;
+* breaking: an export removed; a parameter removed or made required (a required one added);
+  parameters reordered, or a new one placed before the others (calls pass arguments by
+  position; names say which parameter is which); a parameter that took an array made a rest
+  parameter of the same array; an overload removed; a property or method removed from an
+  exported interface, object type or class, or a method made a property that cannot be called
+  (a getter) and the reverse; a required property added to an interface used as an input
+  (``inputs``: a parameter's type names it), which changes the functions that take it too
+  (``taking``); an enum member removed; a class made abstract; a return type that is now a
+  Promise (a function made async), or that may now be undefined or null;
+* review: a return type changed (but from one kind of value to another, below); a type changed
+  or narrowed (a union that lost members), where it can be told; a required property added to
+  an interface not known to be an input; a property made optional or read-only; a base class or
+  an export's kind changed;
 * compatible: an optional parameter, a new export, an optional property, an enum member added;
-  a parameter made optional, or its union type widened.
+  a parameter made optional, or its union type widened; a parameter made a rest parameter of
+  its own type.
+
+A type changed from one kind of value to another (``string`` to ``number``; a kind is a
+primitive, a literal of one or a union of those) is breaking for a parameter or a property of
+an input; for a function's return type, it breaks the calls whose result meets arithmetic or a
+comparison with a number, ``===`` with a literal of the old kind, a member the new kind lacks
+(``f() * 2``, ``f() === 0``, ``f().length``), or goes on unchanged to where the new kind is
+not taken (``return f()``, ``const n: number = f()``, a function of the same file whose
+parameter there takes the old kind). A return type that may now be undefined breaks the same
+calls, and those whose result is used through any member (``f().toString()``, not ``f()?.x``).
+
+For each breaking reason it also says which uses it can break (``breaks``), as conditions that
+``tsimports`` checks in each file that uses the export: a change to one member of a class, an
+interface, an enum or a namespace breaks only the files that name that member; a return type's
+kind, only the calls whose result meets what the old kind takes; a parameter's kind, only the
+calls that pass it.
 """
 import re
 
@@ -522,6 +545,8 @@ class _Reader:
                 sig, j = self.signature(i, b)
                 if self.v(j) == "{":
                     j = self.close(j)
+                    if sig is not None:
+                        sig["implementation"] = True
                 i = self.member_end(j, b)
                 if sig is None or private:
                     continue
@@ -549,6 +574,9 @@ class _Reader:
                 typ = self.type_info(i + 1, end)
                 i = end
             if self.v(i) == "=":                            # an initializer (source)
+                sig = self.arrow(i + 1) if self.source and not typ["text"] else None
+                if sig is not None:                          # post = (amount: number): void => {...}
+                    typ = {"text": "", "union": None, "members": None, "sig": sig}
                 i = self.member_end(i, b)
             else:
                 i = self.member_end(i, b)
@@ -558,6 +586,8 @@ class _Reader:
                 "get" in mods and "set" not in mods), "type": typ, "sigs": [], "static": "static" in mods, "line": line}
             if i == start:
                 i += 1
+        for m in out.values():
+            _overloaded(m)
         return out
 
     def member_end(self, i, b):
@@ -619,6 +649,8 @@ class _Reader:
         sig, j = self.signature(i, self.n)
         if self.v(j) == "{":
             j = self.close(j)
+            if sig is not None:
+                sig["implementation"] = True
         elif self.v(j) == ";":
             j += 1
         if sig is None:
@@ -828,13 +860,17 @@ class _Reader:
                 i = max(end, i + 1)
                 continue
             i = self.statement_end(i + 1)
+        for d in list(exports.values()) + list(locals_.values()):
+            _overloaded(d)
         for exported, local in aliases:
             if local in locals_:
                 exports[exported] = locals_[local]
+            elif local in exports:                        # export { collect as charge }, collect exported too
+                exports[exported] = exports[local]
             elif local in imports:
                 spec, name = imports[local]
                 exports[exported] = {"kind": "reexport", "from": spec, "name": name, "line": 0}
-        return {"exports": exports, "imports": imports, "stars": stars}
+        return {"exports": exports, "imports": imports, "stars": stars, "locals": locals_}
 
     @staticmethod
     def merge(table, name, d):
@@ -959,9 +995,18 @@ class _Reader:
         return max(end, i + 1)
 
 
+def _overloaded(d):
+    """A function or method declared by overloads (source): its implementation's signature, the
+    one with a body, cannot be called from outside, so it is left out."""
+    sigs = d.get("sigs") or []
+    declared = [s for s in sigs if not s.get("implementation")]
+    if declared and len(declared) < len(sigs):
+        d["sigs"] = declared
+
+
 def read(text, source=False):
     """The module a declaration file (or, with source, a .ts file) declares: {"exports", "imports",
-    "stars"}. Never raises: what it cannot read is left out."""
+    "stars", "locals"}. Never raises: what it cannot read is left out."""
     return read_tokens(tokens(text, source), source)
 
 
@@ -974,6 +1019,120 @@ def read_tokens(toks, source=False):
 
 
 # ------------------------------------------------------------------------------ comparing
+ANY = ["any"]
+_NULLISH = ("undefined", "null")
+_PRIMITIVES = {"number": "number", "string": "string", "boolean": "boolean", "bigint": "bigint", "true": "boolean",
+               "false": "boolean"}
+_NUMBER = re.compile(r"-?\s*(?:0[xXbBoO][0-9a-fA-F_]+|\d[\d_]*(?:\.[\d_]*)?(?:[eE][+-]?\d+)?|\.\d[\d_]*"
+                     r"(?:[eE][+-]?\d+)?)(n?)")
+
+
+def _member(name):
+    return ["member", name]
+
+
+def parts(text):
+    """A type's parts, from its text: the members of a union, else the type alone."""
+    toks = tokens(text or "")
+    info = _Reader(toks, False).type_info(0, len(toks))
+    return info["union"] or [info["text"]]
+
+
+def _kind_of(text):
+    """The one kind of value a type allows, from its text: "number", "string", "boolean" or
+    "bigint" for a primitive, a literal of one, or a union of those; None for anything else (an
+    alias, an object, a union of kinds, null)."""
+    return _kind_of_parts(parts(text))
+
+
+def _kind_of_parts(found):
+    kinds = set()
+    for part in found:
+        m = _NUMBER.fullmatch(part)
+        if part in _PRIMITIVES:
+            kinds.add(_PRIMITIVES[part])
+        elif m:
+            kinds.add("bigint" if m.group(1) else "number")
+        elif len(part) >= 2 and part[0] in "'\"`" and part[-1] == part[0]:
+            kinds.add("string")
+        else:
+            return None
+    return kinds.pop() if len(kinds) == 1 else None
+
+
+def accepts(text, kind):
+    """Whether a type, from its text, takes a value of `kind` (a kind, "undefined" or "null"):
+    one with no type written does, any and unknown do, as does a union with a part of that kind
+    (void for undefined); an alias or an object type is taken not to."""
+    if not text:
+        return True
+    for part in parts(text):
+        if part in ("any", "unknown") or part == kind or (kind == "undefined" and part == "void"):
+            return True
+        if kind not in _NULLISH and part in ("{ }", "Object"):
+            return True
+    return False
+
+
+class _Found:
+    """What one comparison found: {reason: verdict}, in the order found, and for each breaking
+    reason the uses it can break, as conditions ``tsimports`` reads ({reason: [condition]}):
+
+    * ``["any"]``: every use;
+    * ``["member", m]``: a use in a file that names ``m`` (a method or property of a class or
+      an interface, an enum member, a namespace's export);
+    * ``["at", m, condition]``: a use in a file that names ``m`` where a call of ``.m(...)``
+      meets the condition (one for a call, below), or that has no such call to tell by;
+    * ``["args_at_least", n]``: a call that passes ``n`` arguments or more;
+    * ``["args_between", low, high]``: a call that passes from ``low`` to ``high`` arguments
+      (``high`` None: no end);
+    * ``["operand", kind]``: a call whose result meets arithmetic or a comparison that only
+      ``kind`` ("number" or "bigint") takes, or ``===`` (``!==``, ``==``, ``!=``) with a literal
+      of ``kind``;
+    * ``["result_member"]``: a call whose result is used through a member most kinds of value
+      lack (``f().length``); ``["result_member", "all"]``: through any member, or an index,
+      without ``?.`` (``f().toString()``, ``f()[0]``);
+    * ``["passed_on", kind]``: a call whose result goes on unchanged to where a value of
+      ``kind`` may not be taken: returned (``return f()``, ``=> f()``), given a declared type
+      that does not take it (``const n: number = f()``), or passed to a function of the same
+      file whose parameter there does not take it.
+
+    A use that is not a call (the function passed on, or named in a type) meets every condition
+    about calls: what it does is not known.
+    """
+
+    def __init__(self):
+        self.found, self.breaks = {}, {}
+
+    @property
+    def verdict(self):
+        return worst(*self.found.values())
+
+    @property
+    def reasons(self):
+        return list(self.found)
+
+    def add(self, verdict, reason, *conditions):
+        self.found[reason] = worst(self.found.get(reason, NONE), verdict)
+        if verdict == BREAKING:
+            known = self.breaks.setdefault(reason, [])
+            for c in conditions or (ANY,):
+                if c not in known:
+                    known.append(c)
+        return self
+
+    def take(self, other, prefix="", member=None):
+        """Add another comparison's findings, each reason after `prefix`; with `member`, they are
+        about that member of the export: its uses are the files that name it, and a condition
+        about calls is met where the file calls it (.member(...))."""
+        for reason, verdict in other.found.items():
+            conditions = other.breaks.get(reason, ())
+            if member is not None:
+                conditions = [_member(member) if c == ANY else ["at", member, c] for c in conditions or (ANY,)]
+            self.add(verdict, prefix + reason, *conditions)
+        return self
+
+
 def _param_type_change(name, old, new, as_input=True):
     """(verdict, reason) of a parameter's (or property's) type change."""
     if not old["text"] or not new["text"] or old["text"] == new["text"]:
@@ -985,30 +1144,66 @@ def _param_type_change(name, old, new, as_input=True):
         return (COMPATIBLE if as_input else REVIEW), f"{name}: type widened" if ou and nu else f"{name}: type narrowed"
     if nu and old["text"] in nu:
         return (COMPATIBLE if as_input else REVIEW), f"{name}: type widened"
+    was, now = _kind_of(old["text"]), _kind_of(new["text"])
+    if was and now and was != now:                       # "EUR" passed where a number is wanted
+        return (BREAKING if as_input else REVIEW), f"{name}: type changed from {was} to {now}"
     return REVIEW, f"{name}: type changed"
 
 
+def _named(params):
+    """Whether a parameter list's names tell its parameters apart: each a plain name, once."""
+    names = [p["name"] for p in params]
+    return all(_ID.fullmatch(n or "") for n in names) and len(set(names)) == len(names)
+
+
+def _pairs(po, pn):
+    """{old index: new index} of the parameters both lists have. Calls pass arguments by
+    position, so names only say which parameter is which: a name kept is the same parameter,
+    wherever it is now, and one renamed in place (the same position, neither name on the
+    other side) is too. Where names cannot tell them apart, parameters pair by position."""
+    if not (_named(po) and _named(pn)):
+        return {k: k for k in range(min(len(po), len(pn)))}
+    names_o, names_n = [p["name"] for p in po], [p["name"] for p in pn]
+    pairs = {k: names_n.index(n) for k, n in enumerate(names_o) if n in names_n}
+    for k in range(min(len(po), len(pn))):
+        if k not in pairs and k not in pairs.values() and names_o[k] not in names_n and names_n[k] not in names_o:
+            pairs[k] = k
+    return pairs
+
+
 def _params(old, new, owner=""):
-    """(verdict, reasons) between two parameter lists."""
+    """What changed between two parameter lists (a _Found). A parameter that moved breaks the
+    calls that pass it, whatever its type: the arguments go where they went before."""
     pre = f"{owner}: " if owner else ""
     po = [p for p in old if p["name"] != "this"]
     pn = [p for p in new if p["name"] != "this"]
-    verdict, reasons = NONE, []
+    found = _Found()
 
-    def add(v, r):
-        nonlocal verdict
-        verdict = worst(verdict, v)
-        reasons.append(pre + r)
+    def add(v, r, *conditions):
+        found.add(v, pre + r, *conditions)
+    pairs = _pairs(po, pn)
+    order = [pairs[k] for k in sorted(pairs)]
+    if order != sorted(order):
+        add(BREAKING, "parameters reordered")
+    before = {j for j in range(len(pn)) if j not in pairs.values() and any(i > j for i in pairs.values())}
+    for j in sorted(before):
+        add(BREAKING, f"parameter {pn[j]['name']} placed before existing ones")
     for k, p in enumerate(po):
-        q = pn[k] if k < len(pn) else None
+        q = pn[pairs[k]] if k in pairs else None
         if q is None:
-            add(BREAKING, f"parameter {p['name']} removed")
+            add(BREAKING, f"{'rest ' if p['rest'] else ''}parameter {p['name']} removed")
             continue
         if p["rest"] and not q["rest"]:
             add(BREAKING, f"rest parameter {p['name']} removed")
             continue
         if q["rest"] and not p["rest"]:
-            add(REVIEW, f"parameter {p['name']} became rest parameter {q['name']}")
+            was, now = p["type"]["text"], q["type"]["text"]
+            if was and was == now:                       # f(prices) passes the array where a price goes
+                add(BREAKING, f"parameter {p['name']} made a rest parameter", ["args_at_least", pairs[k] + 1])
+            elif was and was == _element(now):           # f(price) still passes one
+                add(COMPATIBLE, f"parameter {p['name']} became rest parameter {q['name']}")
+            else:
+                add(REVIEW, f"parameter {p['name']} became rest parameter {q['name']}")
             continue
         if p["optional"] and not q["optional"] and not q["rest"]:
             add(BREAKING, f"parameter {q['name']} made required")
@@ -1016,27 +1211,70 @@ def _params(old, new, owner=""):
             add(COMPATIBLE, f"parameter {q['name']} made optional")
         v, r = _param_type_change(f"parameter {q['name']}", p["type"], q["type"])
         if r:
-            add(v, r)
-    for q in pn[len(po):]:
+            add(v, r, ["args_at_least", pairs[k] + 1])
+    for j, q in enumerate(pn):
+        if j in pairs.values() or j in before:
+            continue
         if q["rest"]:
             add(COMPATIBLE, f"rest parameter {q['name']} added")
         elif q["optional"]:
             add(COMPATIBLE, f"optional parameter {q['name']} added")
         else:
             add(BREAKING, f"required parameter {q['name']} added")
-    return verdict, reasons
+    return found
+
+
+def _element(text):
+    """The type of an array's elements, from the array type's text ("T[]", "Array<T>"), or ""."""
+    if text.endswith("[]"):
+        return text[:-2]
+    if text.startswith("Array<") and text.endswith(">"):
+        return text[6:-1]
+    return ""
+
+
+def _promise(found):
+    return any(p == "Promise" or p.startswith("Promise<") for p in found)
+
+
+def _returns(found, pre, old, new):
+    """Add what a changed return type does to the calls (a _Found): breaking where what a call
+    gets now breaks what it does with the result, else for review."""
+    po, pn = parts(old), parts(new)
+    if set(po) == set(pn):                               # a union's members in another order
+        return
+    if _promise(pn) and not _promise(po):                # made async: whatever a call did with it, it waits for nothing
+        found.add(BREAKING, pre + "return type changed to a Promise", ANY)
+        return
+    core_o, core_n = [p for p in po if p not in _NULLISH], [p for p in pn if p not in _NULLISH]
+    was, now = _kind_of_parts(core_o), _kind_of_parts(core_n)
+    gained = [p for p in _NULLISH if p in pn and p not in po]
+    if was and now and was != now:                       # number to string: f() * 2 breaks, `${f()}` does not
+        found.add(BREAKING, pre + f"return type changed from {was} to {now}", ["operand", was], ["result_member"],
+                  ["passed_on", now])
+    elif gained and core_o and set(core_o) == set(core_n):    # f() * 2 and f().x break, `${f()}` and f()?.x do not
+        found.add(BREAKING, pre + f"return type may now be {' or '.join(gained)}",
+                  *([["operand", was]] if was in ("number", "bigint") else []), ["result_member", "all"],
+                  ["passed_on", gained[0]])
+    else:
+        found.add(REVIEW, pre + "return type changed")
 
 
 def _signature(old, new, owner=""):
     pre = f"{owner}: " if owner else ""
-    verdict, reasons = _params(old["params"], new["params"], owner)
+    found = _params(old["params"], new["params"], owner)
     if old["ret"] and new["ret"] and old["ret"] != new["ret"]:
-        verdict = worst(verdict, REVIEW)
-        reasons.append(pre + "return type changed")
+        _returns(found, pre, old["ret"], new["ret"])
     if old.get("tparams", "") != new.get("tparams", ""):
-        verdict = worst(verdict, REVIEW)
-        reasons.append(pre + "type parameters changed")
-    return verdict, reasons
+        found.add(REVIEW, pre + "type parameters changed")
+    return found
+
+
+def _arity(sig):
+    """["args_between", low, high]: how many arguments a call of this signature can pass."""
+    params = [p for p in sig["params"] if p["name"] != "this"]
+    low = sum(1 for p in params if not p["optional"] and not p["rest"])
+    return ["args_between", low, None if any(p["rest"] for p in params) else len(params)]
 
 
 def _sig_text(sig):
@@ -1047,43 +1285,42 @@ def _sig_text(sig):
 
 def _signatures(old, new, owner=""):
     """Overloads: identical signatures match first; each other old signature against the new
-    one it fares best with. An old overload left without one was removed; a new one is
-    compatible."""
+    one it fares best with. An old overload left without one was removed, which breaks the
+    calls that pass as many arguments as it took; a new one is compatible."""
     pre = f"{owner}: " if owner else ""
+    found = _Found()
     if not old and not new:
-        return NONE, []
+        return found
     if not new:
-        return BREAKING, [pre + "no longer callable"]
+        return found.add(BREAKING, pre + "no longer callable")
     keys_old, keys_new = {_sig_text(s) for s in old}, {_sig_text(s) for s in new}
     old_left = [s for s in old if _sig_text(s) not in keys_new]
     new_left = [s for s in new if _sig_text(s) not in keys_old]
-    verdict, reasons = NONE, []
+
+    def fares(o, n):
+        f = _signature(o, n, owner)
+        return _RANK[f.verdict], len(f.found)
     for o in old_left:
         if not new_left:
-            verdict = BREAKING
-            reasons.append(f"{pre}overload {_sig_text(o)} removed")
+            found.add(BREAKING, f"{pre}overload {_sig_text(o)} removed", _arity(o))
             continue
-        best = min(new_left, key=lambda n: (_RANK[_signature(o, n, owner)[0]], len(_signature(o, n, owner)[1])))
+        best = min(new_left, key=lambda n: fares(o, n))
         new_left.remove(best)
-        v, r = _signature(o, best, owner)
-        verdict = worst(verdict, v)
-        reasons.extend(x for x in r if x not in reasons)
+        found.take(_signature(o, best, owner))
     for n in new_left:
-        verdict = worst(verdict, COMPATIBLE)
-        reasons.append(f"{pre}overload {_sig_text(n)} added")
-    return verdict, reasons
+        found.add(COMPATIBLE, f"{pre}overload {_sig_text(n)} added")
+    return found
 
 
 def _members(old, new, is_input, owner, cls=False):
-    verdict, reasons = NONE, []
-
-    def add(v, r):
-        nonlocal verdict
-        verdict = worst(verdict, v)
-        reasons.append(r)
+    """What changed between two sets of members (a _Found). A breaking change to one member
+    breaks the uses in the files that name it; a required property added to an input, or made
+    required there, breaks every use: a file that builds one need not name it."""
+    found = _Found()
+    add = found.add
     for name in sorted(set(old) - set(new)):
         what = "method" if old[name]["kind"] == "method" else "property"
-        add(BREAKING, f"{what} {owner}.{name} removed")
+        add(BREAKING, f"{what} {owner}.{name} removed", _member(name))
     for name in sorted(set(new) - set(old)):
         m = new[name]
         what = "method" if m["kind"] == "method" else "property"
@@ -1097,12 +1334,16 @@ def _members(old, new, is_input, owner, cls=False):
         a, b = old[name], new[name]
         label = f"{owner}.{name}"
         if a["kind"] != b["kind"]:
-            add(REVIEW, f"{label} changed from a {a['kind']} to a {b['kind']}")
+            sa, sb = _member_sigs(a), _member_sigs(b)
+            if sa and sb:                                # a method and a property of a function type
+                found.take(_signatures(sa, sb, label), member=name)
+            elif (b if sa else a)["type"] and (b if sa else a)["type"].get("text"):    # .balance() on a getter
+                add(BREAKING, f"{label} changed from a {a['kind']} to a {b['kind']}", _member(name))
+            else:                                        # what the property holds is not written
+                add(REVIEW, f"{label} changed from a {a['kind']} to a {b['kind']}")
             continue
         if a["kind"] == "method":
-            v, r = _signatures(a["sigs"], b["sigs"], label)
-            for x in r:
-                add(v, x)
+            found.take(_signatures(a["sigs"], b["sigs"], label), member=name)
             if a["optional"] != b["optional"]:
                 add(REVIEW, f"{label} made {'optional' if b['optional'] else 'required'}")
             continue
@@ -1114,15 +1355,27 @@ def _members(old, new, is_input, owner, cls=False):
             add(REVIEW, f"property {label} made read-only")
         sa, sb = (a["type"] or {}).get("sig"), (b["type"] or {}).get("sig")
         if sa and sb:
-            v, r = _signature(sa, sb, label)
-            for x in r:
-                add(v, x)
+            found.take(_signature(sa, sb, label), member=name)
             continue
         v, r = _param_type_change(f"property {label}", a["type"] or {"text": ""}, b["type"] or {"text": ""},
                                   as_input=is_input)
         if r:
-            add(v, r)
-    return verdict, reasons
+            add(v, r, _member(name))
+    return found
+
+
+def _member_sigs(m):
+    """The signatures a member can be called with: a method's, or a property's of a function type."""
+    if m["kind"] == "method":
+        return m["sigs"]
+    sig = (m["type"] or {}).get("sig")
+    return [sig] if sig else []
+
+
+def signatures(d):
+    """The signatures an export can be called with (a function, or a variable or type of a
+    function type), else None."""
+    return _callable(d)
 
 
 def _callable(d):
@@ -1133,7 +1386,8 @@ def _callable(d):
     return None
 
 
-def _shape(d):
+def shape(d):
+    """The members of an interface or an object type, else None."""
     if d["kind"] == "interface":
         return d["members"]
     if d["kind"] == "type" and d["type"].get("members") is not None:
@@ -1142,63 +1396,60 @@ def _shape(d):
 
 
 def compare_export(name, old, new, is_input=False):
-    """(verdict, reasons) of one export's change."""
+    """What changed in one export (a _Found)."""
     oc, nc = _callable(old), _callable(new)
     if oc is not None and nc is not None:
         return _signatures(oc, nc)
-    os_, ns = _shape(old), _shape(new)
+    os_, ns = shape(old), shape(new)
     if os_ is not None and ns is not None:
-        v, r = _members(os_, ns, is_input, name)
+        found = _members(os_, ns, is_input, name)
         if old.get("tparams", "") != new.get("tparams", ""):
-            v, r = worst(v, REVIEW), r + ["type parameters changed"]
+            found.add(REVIEW, "type parameters changed")
         if old["kind"] == "interface" and new["kind"] == "interface" and old["extends"] != new["extends"]:
-            v, r = worst(v, REVIEW), r + ["extends changed"]
-        return v, r
+            found.add(REVIEW, "extends changed")
+        return found
+    found = _Found()
     if old["kind"] != new["kind"]:
-        return REVIEW, [f"changed from a {old['kind']} to a {new['kind']}"]
+        return found.add(REVIEW, f"changed from a {old['kind']} to a {new['kind']}")
     kind = old["kind"]
     if kind == "class":
-        verdict, reasons = NONE, []
         if new["abstract"] and not old["abstract"]:
-            verdict, reasons = BREAKING, ["made abstract"]
-        v, r = _signatures(old["ctor"] or [{"params": [], "ret": "", "tparams": ""}],
-                           new["ctor"] or [{"params": [], "ret": "", "tparams": ""}], "constructor")
-        verdict, reasons = worst(verdict, v), reasons + r
-        v, r = _members(old["members"], new["members"], False, name, cls=True)
-        verdict, reasons = worst(verdict, v), reasons + r
+            found.add(BREAKING, "made abstract")
+        found.take(_signatures(old["ctor"] or [{"params": [], "ret": "", "tparams": ""}],
+                               new["ctor"] or [{"params": [], "ret": "", "tparams": ""}], "constructor"))
+        found.take(_members(old["members"], new["members"], False, name, cls=True))
         if old["extends"] != new["extends"]:
-            verdict, reasons = worst(verdict, REVIEW), reasons + ["base class changed"]
+            found.add(REVIEW, "base class changed")
         if old.get("tparams", "") != new.get("tparams", ""):
-            verdict, reasons = worst(verdict, REVIEW), reasons + ["type parameters changed"]
-        return verdict, reasons
+            found.add(REVIEW, "type parameters changed")
+        return found
     if kind == "enum":
-        gone = sorted(set(old["members"]) - set(new["members"]))
-        added = sorted(set(new["members"]) - set(old["members"]))
-        reasons = [f"member {m} removed" for m in gone] + [f"member {m} added" for m in added]
-        return (BREAKING if gone else COMPATIBLE if added else NONE), reasons
+        for m in sorted(set(old["members"]) - set(new["members"])):
+            found.add(BREAKING, f"member {m} removed", _member(m))
+        for m in sorted(set(new["members"]) - set(old["members"])):
+            found.add(COMPATIBLE, f"member {m} added")
+        return found
     if kind == "namespace":
-        verdict, reasons = NONE, []
         for sub in sorted(set(old["exports"]) | set(new["exports"])):
             a, b = old["exports"].get(sub), new["exports"].get(sub)
             if a is None:
-                verdict, reasons = worst(verdict, COMPATIBLE), reasons + [f"{sub} added"]
+                found.add(COMPATIBLE, f"{sub} added")
             elif b is None:
-                verdict, reasons = BREAKING, reasons + [f"{sub} removed"]
+                found.add(BREAKING, f"{sub} removed", _member(sub))
             else:
-                v, r = compare_export(f"{name}.{sub}", a, b)
-                verdict, reasons = worst(verdict, v), reasons + [f"{sub}: {x}" for x in r]
-        return verdict, reasons
+                found.take(compare_export(f"{name}.{sub}", a, b), prefix=f"{sub}: ", member=sub)
+        return found
     if kind == "reexport":
         if (old["from"], old["name"]) != (new["from"], new["name"]):
-            return REVIEW, ["re-exported from elsewhere"]
-        return NONE, []
+            found.add(REVIEW, "re-exported from elsewhere")
+        return found
     if kind in ("type", "variable"):
         v, r = _param_type_change("type", old["type"], new["type"], as_input=False)
+        if r:
+            found.add(v, r)
         if old.get("tparams", "") != new.get("tparams", ""):
-            v, r = worst(v, REVIEW), ([r] if r else []) + ["type parameters changed"]
-            return v, r
-        return v, [r] if r else []
-    return NONE, []
+            found.add(REVIEW, "type parameters changed")
+    return found
 
 
 def inputs(module):
@@ -1220,29 +1471,53 @@ def inputs(module):
             from_sigs(d["ctor"])
             for m in d["members"].values():
                 from_sigs(m["sigs"])
-        if _shape(d):
-            for m in _shape(d).values():
+        if shape(d):
+            for m in shape(d).values():
                 from_sigs(m["sigs"])
     return names
 
 
+def taking(module, broken):
+    """[(export, reason, conditions)]: what breaking changes to interfaces and object types do to
+    the exported functions, constructors and methods of `module` that take one. `broken`:
+    {a name the module knows the type by: {breaking reason: [condition]}}. A caller passes an
+    object of the type without naming it, so a function taking it is changed too, for each
+    parameter: a required property added breaks its calls; a property removed, those in the
+    files that name it."""
+    out = []
+    for name, d in sorted(module["exports"].items()):
+        sigs = [(None, "", s) for s in _callable(d) or ()]
+        if d["kind"] == "class":
+            sigs += [(None, "constructor: ", s) for s in d["ctor"]]
+            sigs += [(m, f"{name}.{m}: ", s) for m, member in sorted(d["members"].items()) for s in member["sigs"]]
+        for member, pre, sig in sigs:
+            for p in sig["params"]:
+                for ident in sorted(set(_ID.findall(p["type"]["text"] or "")) - {name}):
+                    for reason, conditions in (broken.get(ident) or {}).items():
+                        if member is not None:
+                            conditions = [_member(member) if c == ANY else ["at", member, c] for c in conditions]
+                        out.append((name, f"{pre}parameter {p['name']}: {reason}", conditions))
+    return out
+
+
 def compare(old, new, used_as_input=frozenset()):
-    """[(export name, kind, verdict, reasons)] between two versions of one module (from read);
-    kind is "added", "removed" or "modified". An export not in `used_as_input` (beyond the
-    module's own inputs) is not taken as an input."""
+    """[(export name, kind, verdict, reasons, breaks)] between two versions of one module (from
+    read); kind is "added", "removed" or "modified", and breaks says which uses each breaking
+    reason breaks ({reason: [condition]}, see _Found). An export not in `used_as_input` (beyond
+    the module's own inputs) is not taken as an input."""
     found = set(used_as_input) | inputs(old) | inputs(new)
     out = []
     oe, ne = old["exports"], new["exports"]
     for name in sorted(set(oe) - set(ne)):
-        out.append((name, "removed", BREAKING, ["export removed"]))
+        out.append((name, "removed", BREAKING, ["export removed"], {"export removed": [ANY]}))
     for name in sorted(set(ne) - set(oe)):
-        out.append((name, "added", COMPATIBLE, ["export added"]))
+        out.append((name, "added", COMPATIBLE, ["export added"], {}))
     for name in sorted(set(oe) & set(ne)):
-        verdict, reasons = compare_export(name, oe[name], ne[name], is_input=name in found)
-        if reasons:
-            out.append((name, "modified", verdict, reasons))
+        f = compare_export(name, oe[name], ne[name], is_input=name in found)
+        if f.found:
+            out.append((name, "modified", f.verdict, f.reasons, f.breaks))
     if sorted(old.get("stars", [])) != sorted(new.get("stars", [])):
-        gone = sorted(set(old.get("stars", [])) - set(new.get("stars", [])))
+        gone = [f"export * from {s} removed" for s in sorted(set(old.get("stars", [])) - set(new.get("stars", [])))]
         if gone:
-            out.append(("*", "modified", BREAKING, [f"export * from {s} removed" for s in gone]))
+            out.append(("*", "modified", BREAKING, gone, {r: [ANY] for r in gone}))
     return out

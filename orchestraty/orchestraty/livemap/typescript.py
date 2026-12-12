@@ -308,6 +308,50 @@ def _export_lines(text):
     return {name: d.get("line") or 0 for name, d in dts.read(text, source=True)["exports"].items()}
 
 
+def _module_of(path, spec, modules):
+    """The module of `modules` that a relative specifier, imported from `path`, names; else None."""
+    if not spec.startswith("."):
+        return None
+    stem = os.path.normpath(os.path.join(os.path.dirname(path), spec)).replace(os.sep, "/")
+    for target in (stem + ".ts", stem + ".tsx", stem + "/index.ts", stem):
+        if target in modules:
+            return target
+    return None
+
+
+def _through_stars(path, name, modules, hops=0):
+    """The specifier of the export * of `modules[path]` that still exports `name` (from a module
+    of `modules` that exports it, at most tsimports.MAX_HOPS re-exports away): "" when none
+    does, None when one may (its module is not among them: a package, or a file not read)."""
+    module = modules.get(path)
+    if module is None or hops >= tsimports.MAX_HOPS:
+        return None
+    unknown = False
+    for spec in module.get("stars", ()):
+        target = _module_of(path, spec, modules)
+        if target is None or target == path:
+            unknown = unknown or target is None
+            continue
+        deeper = "" if name in modules[target]["exports"] else _through_stars(target, name, modules, hops + 1)
+        if name in modules[target]["exports"] or deeper:
+            return spec
+        unknown = unknown or deeper is None
+    return None if unknown else ""
+
+
+def _kept(path, name, base, head):
+    """Why an export gone from a module's own exports is still there: its module re-exports it
+    with export * (a function moved, its old module re-exporting the new one), or added an
+    export * whose module is not known. None when it is gone."""
+    spec = _through_stars(path, name, head)
+    if spec:
+        return f"re-exported through export * from {spec}"
+    added = set(head[path].get("stars", ())) - set((base.get(path) or EMPTY).get("stars", ()))
+    if spec is None and any(_module_of(path, s, head) is None for s in added):
+        return "may be re-exported through an export * added"
+    return None
+
+
 def _inputs(modules):
     """{(module, name)} of the interfaces and object types an exported function, method or
     constructor of some module takes: in its own module, or imported from another."""
@@ -316,33 +360,80 @@ def _inputs(modules):
         names = dts.inputs(module)
         out.update((path, n) for n in names)
         for local, (spec, imported) in module.get("imports", {}).items():
-            if local in names and spec.startswith("."):
-                stem = os.path.normpath(os.path.join(os.path.dirname(path), spec)).replace(os.sep, "/")
-                for target in (stem + ".ts", stem + ".tsx", stem + "/index.ts", stem):
-                    if target in modules:
-                        out.add((target, imported))
-                        break
+            target = _module_of(path, spec, modules) if local in names else None
+            if target is not None:
+                out.add((target, imported))
+    return out
+
+
+def _taking(out, base, head, heuristic):
+    """Add to the changes `out` what each breaking change to an interface or object type does to
+    the exported functions, constructors and methods that take one, in its module or a module
+    importing it (dts.taking): a reason of their own, as "parameter options: required property
+    ChargeOptions.region added". A function new in the working copy has no callers to break."""
+    shapes = {}
+    for c in out:
+        path, name = c["symbol"].split("::", 1)
+        d = (head.get(path) or {}).get("exports", {}).get(name)
+        if c["kind"] == "modified" and c["contract"] == dts.BREAKING and c["breaks"] and d and dts.shape(d) is not None:
+            shapes[(path, name)] = c["breaks"]
+    if not shapes:
+        return out
+    by_symbol = {c["symbol"]: c for c in out}
+    for path, module in sorted(head.items()):
+        broken = {n: shapes[(path, n)] for n in module["exports"] if (path, n) in shapes}
+        for local, (spec, imported) in module.get("imports", {}).items():
+            target = _module_of(path, spec, head)
+            if (target, imported) in shapes:
+                broken[local] = shapes[(target, imported)]
+        known = (base.get(path) or {}).get("exports", {})
+        for name, reason, conditions in dts.taking(module, broken) if broken else ():
+            symbol = f"{path}::{name}"
+            change = by_symbol.get(symbol)
+            if name not in known or (change is not None and change["kind"] != "modified"):
+                continue
+            if change is None:
+                change = by_symbol[symbol] = {"symbol": symbol, "kind": "modified", "contract": dts.BREAKING,
+                                              "reasons": [], "file": path, "line": module.get("lines", {}).get(name, 0),
+                                              "heuristic": heuristic, "breaks": {}}
+                out.append(change)
+            if reason in change["reasons"] or len(change["reasons"]) >= 6:
+                continue
+            change["reasons"].append(reason)
+            change["contract"] = dts.BREAKING
+            if change["breaks"] is not None:
+                change["breaks"][reason] = conditions
     return out
 
 
 def compare_modules(base, head, present, heuristic, skip=frozenset()):
     """[change] between two {path: module}: each {"symbol", "kind", "contract", "reasons", "file",
-    "line", "heuristic"}. A module the working copy lacks while its source is `present(path)`
-    was not compiled this time, and one in `skip` could not be read: nothing is said about them."""
+    "line", "heuristic", "breaks"}; breaks says which uses each breaking reason it gives breaks
+    (dts), or is None when none of those reasons is among the six it gives: then every use
+    counts. A function that takes an interface with a breaking change is changed too (_taking).
+    An export gone from a module that still re-exports it through export * is not removed, only
+    changed for review (_kept).
+    A module the working copy lacks while its source is `present(path)` was not compiled this
+    time, and one in `skip` could not be read: nothing is said about them."""
     used = _inputs(base) | _inputs(head)
     out = []
     for path in sorted(set(base) | set(head)):
         old, new = base.get(path), head.get(path)
         if (new is None and present(path)) or path in skip:
             continue
-        for name, kind, verdict, reasons in dts.compare(old or EMPTY, new or EMPTY,
-                                                        {n for (m, n) in used if m == path}):
+        for name, kind, verdict, reasons, breaks in dts.compare(old or EMPTY, new or EMPTY,
+                                                                {n for (m, n) in used if m == path}):
             if verdict == dts.NONE or name == "*":
                 continue
+            kept = _kept(path, name, base, head) if kind == "removed" and new is not None else None
+            if kept:                                     # the export is still there: nothing to break
+                kind, verdict, reasons, breaks = "modified", dts.REVIEW, [kept], {}
             lines = ((old or {}) if kind == "removed" else (new or {})).get("lines", {})
-            out.append({"symbol": f"{path}::{name}", "kind": kind, "contract": verdict, "reasons": reasons[:6],
-                        "file": path, "line": lines.get(name, 0), "heuristic": heuristic})
-    return out
+            shown = reasons[:6]
+            out.append({"symbol": f"{path}::{name}", "kind": kind, "contract": verdict, "reasons": shown,
+                        "file": path, "line": lines.get(name, 0), "heuristic": heuristic,
+                        "breaks": {r: c for r, c in breaks.items() if r in shown} or None})
+    return _taking(out, base, {p: m for p, m in head.items() if p not in skip}, heuristic)
 
 
 def _base_text(worktree, base, path):

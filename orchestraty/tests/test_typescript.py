@@ -229,3 +229,42 @@ def test_a_compiler_run_that_takes_too_long_falls_back(state, tmp_path, git):
         assert (change.contract, change.reasons, change.heuristic) == ("breaking", ["parameter currency removed"], True)
     finally:
         c.close()
+
+
+def test_a_breaking_change_to_an_input_reaches_the_functions_that_take_it_in_other_modules():
+    """quote takes Opts from types.ts: a required property added to Opts changes quote too, whose
+    callers pass an object without naming Opts. A function new in the working copy is left alone."""
+    def modules(types, extra=""):
+        pay = 'import type { Opts } from "./types"\n\nexport function quote(amount: number, o: Opts): string {\n'
+        return {"src/types.ts": typescript._source_module(types),
+                "src/pay.ts": typescript._source_module(pay + '  return ""\n}\n' + extra)}
+    old = "export interface Opts {\n  currency: string\n}\n"
+    new = old.replace("  currency: string\n", "  currency: string\n  region: string\n")
+    found = typescript.compare_modules(modules(old), modules(new, "export function fresh(o: Opts) {}\n"),
+                                       lambda p: False, heuristic=True)
+    assert [(c["symbol"], c["contract"], c["reasons"], c["breaks"], c["line"]) for c in found] == [
+        ("src/pay.ts::fresh", "compatible", ["export added"], None, 6),
+        ("src/types.ts::Opts", "breaking", ["required property Opts.region added"],
+         {"required property Opts.region added": [["any"]]}, 1),
+        ("src/pay.ts::quote", "breaking", ["parameter o: required property Opts.region added"],
+         {"parameter o: required property Opts.region added": [["any"]]}, 3)]
+
+
+def test_an_export_moved_behind_export_star_is_not_removed():
+    """refund moves to refunds.ts and billing.ts re-exports it with export *: its importers still
+    find it there (J1 of the sample). An export * added whose module is not known may re-export
+    it; one that does not hold it leaves it removed."""
+    refund = "export function refund(id: string): boolean {\n  return true\n}\n"
+    base = {"src/billing.ts": typescript._source_module(refund)}
+
+    def found(head):
+        return [(c["symbol"], c["kind"], c["contract"], c["reasons"]) for c in typescript.compare_modules(
+            base, {p: typescript._source_module(t) for p, t in head.items()}, lambda p: False, heuristic=True)]
+    assert found({"src/billing.ts": 'export * from "./refunds"\n', "src/refunds.ts": refund}) == [
+        ("src/billing.ts::refund", "modified", "review", ["re-exported through export * from ./refunds"]),
+        ("src/refunds.ts::refund", "added", "compatible", ["export added"])]
+    assert found({"src/billing.ts": 'export * from "./refunds"\n'}) == [
+        ("src/billing.ts::refund", "modified", "review", ["may be re-exported through an export * added"])]
+    assert found({"src/billing.ts": 'export * from "./other"\n', "src/other.ts": "export const x = 1\n"}) == [
+        ("src/billing.ts::refund", "removed", "breaking", ["export removed"]),
+        ("src/other.ts::x", "added", "compatible", ["export added"])]
