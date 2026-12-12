@@ -321,4 +321,4 @@ SECOND = [
              {"src/empty.ts": 'import { subtotal } from "./billing"\n\n'
                               "export const empty = (prices: number[]) => subtotal(prices) === 0\n"}),
 ]
-ALL = SCENARIOS + HELD_OUT
+ALL = SCENARIOS + HELD_OUT + SECOND

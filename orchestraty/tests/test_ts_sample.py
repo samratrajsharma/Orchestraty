@@ -5,8 +5,9 @@ fallback, and with the compiler (the pinned TypeScript in tests/fixtures/ts, whi
 with npm ci; skipped without it, unless ORCH_TS_REQUIRED is set). Each scenario is a test of its
 own, one a path still gets wrong is expected to fail (and fails the run once it passes), no
 finding about TypeScript may be strong, and precision and recall must stay at or above the floors
-pinned at the last measurement, for the first forty scenarios (the fixes were made from them) and
-for the twelve held out from the fixes, apart. Run with -s for the tables."""
+pinned at the last measurement, for the first forty scenarios (the first fixes were made from
+them), for the twelve held out from those fixes, and for the twenty of the second round (common
+refactors none of those covers), apart. Run with -s for the tables."""
 import os
 
 import pytest
@@ -22,16 +23,30 @@ _HELD_OUT = {
     "H4.input_read_only": "a required property added to an input counts in every file that imports the input, "
                           "though one that only reads it does not break",
 }
-WRONG = {"fallback": dict(_HELD_OUT, **{"R3.return_inferred": "the return type is not written in the source"}),
-         "compiler": dict(_HELD_OUT)}
-GROUPS = {"first forty": catalog.SCENARIOS, "held out": catalog.HELD_OUT}
+_SECOND = {
+    "J1.moved_star": "an export gone from a module counts as removed, though export * still exports it",
+    "J2.reexport_broken": "a named re-export of a removed export is not a use",
+    "J3.return_nullable": "a return type that may now be undefined is a change for review only",
+    "J5.made_async": "a return type that is now a Promise is a change for review only",
+    "J6.async_condition": "a return type that is now a Promise is a change for review only",
+    "J12.rest_parameter": "a parameter made a rest parameter is a change for review only",
+    "J13.getter": "a method made a getter is a change for review only",
+    "J16.result_returned": "a result is followed into arithmetic and members, not out of a return",
+    "J20.strict_equal": "a result compared with === is not counted",
+}
+WRONG = {"fallback": dict(_HELD_OUT, **_SECOND, **{"R3.return_inferred": "the return type is not written in the source"}),
+         "compiler": dict(_HELD_OUT, **_SECOND)}
+GROUPS = {"first forty": catalog.SCENARIOS, "held out": catalog.HELD_OUT, "second round": catalog.SECOND}
 # Pinned at the last measurement. The first forty: every finding right, 18 of the 19 expected found
 # with the fallback, all 19 with the compiler. Held out: 8 of the 9 findings right, 8 of the 9
+# expected found, on both paths. The second round: 4 of the 5 findings right, 4 of the 12
 # expected found, on both paths.
 FLOORS = {("fallback", "first forty"): {"precision": 1.0, "recall": 18 / 19},
           ("compiler", "first forty"): {"precision": 1.0, "recall": 1.0},
           ("fallback", "held out"): {"precision": 8 / 9, "recall": 8 / 9},
-          ("compiler", "held out"): {"precision": 8 / 9, "recall": 8 / 9}}
+          ("compiler", "held out"): {"precision": 8 / 9, "recall": 8 / 9},
+          ("fallback", "second round"): {"precision": 4 / 5, "recall": 4 / 12},
+          ("compiler", "second round"): {"precision": 4 / 5, "recall": 4 / 12}}
 
 
 @pytest.fixture(scope="module", params=["fallback", "compiler"])
