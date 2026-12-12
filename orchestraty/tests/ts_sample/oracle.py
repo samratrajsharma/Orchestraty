@@ -86,4 +86,17 @@ ORACLE = {
     "J18.constructor_optional": [],
     "J19.default_and_named": [],
     "J20.strict_equal": [("O3", "src/empty.ts")],        # subtotal(prices) === 0: a string is never 0
+    # the third round: written after the fixes the second led to, labelled before they first ran
+    "K1.method_async_returned": [("O3", "src/closing.ts")],     # a Promise returned as Cents
+    "K2.method_nullable_text": [],                # a template takes undefined as well
+    "K3.nullable_passed_own": [("O3", "src/round.ts")],         # whole(subtotal(prices)): possibly undefined
+    "K4.nullable_defaulted": [],                  # subtotal(prices) ?? 0 is a number
+    "K5.moved_star_reexported": [],               # money.ts still exports cents, through export *
+    "K6.reexport_renamed_removed": [("O4", "src/api.ts")],      # export { transfer as send }: there is none
+    "K7.rest_of_element": [],                     # refund(id, 500) passes one amount
+    "K8.compared_with_variable": [("O3", "src/cap.ts")],        # subtotal(prices) > cap: a string and a number
+    "K9.assigned_then_used": [("O3", "src/vat.ts")],            # net * 0.2 on a string
+    "K10.async_callback": [("O3", "src/prices.ts")],            # amounts.map(cents) is a Promise<number>[]
+    "K11.input_made_optional_read": [("O3", "src/code.ts")],    # options.currency is possibly undefined
+    "K12.method_to_arrow": [],                    # ledger.post(paid, "checkout") still calls it
 }
