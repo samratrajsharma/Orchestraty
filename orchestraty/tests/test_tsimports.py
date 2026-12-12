@@ -178,6 +178,18 @@ def test_a_result_that_goes_on_unchanged_counts_where_its_new_kind_is_not_taken(
     assert imports.uses("src/cart.ts", "total", [["result_member"]]) == {"src/member.ts": [3, 4]}   # toFixed: ?. and !
 
 
+def test_a_named_re_export_of_a_removed_export_uses_it():
+    """export { cents } from "./money" breaks once cents is gone (J2 of the sample); export * does
+    not, and a re-export is no use for any other change."""
+    files = {"src/money.ts": "export function cents(a: number) { return a }\n",
+             "src/index.ts": 'export * from "./money"\nexport { cents } from "./money"\n',
+             "src/all.ts": 'export * from "./money"\n',
+             "src/named.ts": 'export { cents as toCents } from "./index"\n'}
+    _, imports = copy(files)
+    assert imports.uses("src/money.ts", "cents") == {}
+    assert imports.uses("src/money.ts", "cents", [["any"]], removed=True) == {"src/index.ts": [2], "src/named.ts": [1]}
+
+
 def test_a_call_that_passes_an_argument_counts_for_a_change_to_it():
     files = {"src/pay.ts": "export function charge(a: number, c?: string) { return a }\n",
              "src/one.ts": 'import { charge } from "./pay"\nexport const one = charge(1)\n',

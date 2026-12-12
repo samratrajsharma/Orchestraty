@@ -22,9 +22,7 @@ _HELD_OUT = {
     "H4.input_read_only": "a required property added to an input counts in every file that imports the input, "
                           "though one that only reads it does not break",
 }
-_SECOND = {
-    "J2.reexport_broken": "a named re-export of a removed export is not a use",
-}
+_SECOND = {}
 WRONG = {"fallback": dict(_HELD_OUT, **_SECOND, **{"R3.return_inferred": "the return type is not written in the source"}),
          "compiler": dict(_HELD_OUT, **_SECOND)}
 GROUPS = {"first forty": catalog.SCENARIOS, "held out": catalog.HELD_OUT, "second round": catalog.SECOND}
