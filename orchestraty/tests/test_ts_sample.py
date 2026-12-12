@@ -19,7 +19,6 @@ pytestmark = pytest.mark.heavy        # git-heavy: the quick Windows run in CI l
 
 # What each path still gets wrong, and why.
 _HELD_OUT = {
-    "H3.result_passed_on": "a result is followed into arithmetic and members, not into the function it is passed to",
     "H4.input_read_only": "a required property added to an input counts in every file that imports the input, "
                           "though one that only reads it does not break",
 }
@@ -31,8 +30,6 @@ _SECOND = {
     "J6.async_condition": "a return type that is now a Promise is a change for review only",
     "J12.rest_parameter": "a parameter made a rest parameter is a change for review only",
     "J13.getter": "a method made a getter is a change for review only",
-    "J16.result_returned": "a result is followed into arithmetic and members, not out of a return",
-    "J20.strict_equal": "a result compared with === is not counted",
 }
 WRONG = {"fallback": dict(_HELD_OUT, **_SECOND, **{"R3.return_inferred": "the return type is not written in the source"}),
          "compiler": dict(_HELD_OUT, **_SECOND)}

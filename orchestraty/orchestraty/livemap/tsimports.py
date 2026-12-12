@@ -9,7 +9,9 @@ and what they pass, is not resolved: uses are heuristic. A change can say which 
 (``dts``): then a use counts only where it meets one of its conditions, read from the tokens
 around it: a change to one method of a class counts only in a file that names that method, a
 return type that now holds a string only where the call's result meets arithmetic
-(``total(p) * 1.2``), and a parameter whose type changed only where a call passes it.
+(``total(p) * 1.2``), ``=== 0``, or goes on unchanged to where a string is not taken
+(``return total(p)``, ``const n: number = total(p)``, a function of the same file taking a
+number there), and a parameter whose type changed only where a call passes it.
 
 tsconfig files are read leniently (comments and trailing commas allowed) and their ``extends``
 chain is followed through relative paths; a package's config (``"@scope/base"``) is not read.
@@ -32,6 +34,7 @@ MAX_HOPS = 3
 MAX_EXTENDS = 8
 _ARITHMETIC = {"-", "*", "/", "%"}                 # "**" is two "*"; a "+" takes a string too
 _COMPARE = {"<", ">"}                              # with a number: "<=" is "<", "="
+_NUMERIC = ("number", "bigint")
 _COMMON = {"toString", "valueOf", "toLocaleString"}    # members every primitive has
 FILE_WIDE = ("member", "at")                       # conditions on the file, not on one use of it
 _COMMENT = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.S)
@@ -299,12 +302,59 @@ def _arguments(toks, start, end):
     return count + (0 if empty else 1)
 
 
-def _operand(toks, first, end):
+def _literal(tok, kind):
+    """Whether a token is a literal of `kind`: 1 (number), 1n (bigint), "a" (string), true (boolean)."""
+    if tok[0] == "num":
+        return kind == ("bigint" if tok[1].endswith("n") else "number")
+    if tok[0] == "str":
+        return kind == "string"
+    return kind == "boolean" and tok[:2] in (("id", "true"), ("id", "false"))
+
+
+def _equal_after(toks, i):
+    """The index of what an equality operator at i (==, ===, != or !==) compares with, or None."""
+    n = len(toks)
+    if i + 1 < n and toks[i][:2] == ("p", "!") and toks[i + 1][:2] == ("p", "="):
+        j = i + 2
+    elif i + 1 < n and toks[i][:2] == ("p", "=") and toks[i + 1][:2] == ("p", "="):
+        j = i + 2
+    else:
+        return None
+    if j < n and toks[j][:2] == ("p", "="):
+        j += 1
+    return j if j < n else None
+
+
+def _equal_before(toks, first):
+    """The index of what an equality operator just before `first` compares with, or None."""
+    j = first - 1
+    if j >= 2 and toks[j][:2] == ("p", "=") and toks[j - 1][:2] in (("p", "="), ("p", "!")):
+        j -= 2 if toks[j - 1][1] == "!" else 1
+        if toks[j][:2] == ("p", "=") and toks[j + 1][:2] == ("p", "="):
+            j -= 1
+            if j >= 0 and toks[j][:2] in (("p", "="), ("p", "!")):
+                j -= 1
+        return j if j >= 0 else None
+    return None
+
+
+def _operand(toks, first, end, kind="number"):
     """Whether the result of the call from `first` (its name, or its namespace's) to the ")" at
-    `end` meets arithmetic or a comparison that takes numbers only: a "-", "*", "/" or "%" on
-    either side (and -=, *=), a "+" with a number on the other side, or "<", ">" with a number.
-    A unary minus is not counted: it takes a string too."""
-    n, after = len(toks), end + 1
+    `end` meets what only a value of `kind` takes: ===, !==, == or != with a literal of `kind`
+    on the other side, and for a number (or bigint), arithmetic or a comparison: a "-", "*", "/"
+    or "%" on either side (and -=, *=), a "+" with a number on the other side, or "<", ">" with
+    a number. A unary minus is not counted: it takes a string too."""
+    n = len(toks)
+    other = _equal_after(toks, end + 1)
+    if other is None:
+        other = _equal_before(toks, first)
+    if other is not None:
+        if toks[other][:2] == ("p", "-") and other + 1 < n:              # === -1
+            other += 1
+        return _literal(toks[other], kind)
+    if kind not in _NUMERIC:
+        return False
+    after = end + 1
     while after < n and toks[after][:2] == ("p", "!"):                  # a non-null assertion
         after += 1
     nxt = toks[after][1] if after < n and toks[after][0] == "p" else None
@@ -339,14 +389,110 @@ def _result_member(toks, end):
             and toks[after + 1][0] == "id" and toks[after + 1][1] not in _COMMON)
 
 
-def meets(toks, k, condition, named):
+def _declared(toks, eq):
+    """The text of the type declared for what the "=" at `eq` gives a value (const n: number =,
+    with " | undefined" when it is optional: total?: number =), or None when none is written
+    there: on its line, or within brackets that close on it."""
+    j, depth = eq - 1, 0
+    while j > max(0, eq - 64):
+        kind, v, line = toks[j]
+        if depth == 0 and line != toks[eq][2]:
+            return None
+        if kind == "p" and v in (")", "]", "}", ">"):
+            depth += 1
+        elif kind == "p" and v in ("(", "[", "{", "<"):
+            if depth == 0:
+                return None
+            depth -= 1
+        elif depth == 0 and kind == "p" and v == ":":
+            if toks[j - 1][0] == "id":
+                return dts.text_of(toks[j + 1:eq])
+            if toks[j - 1][:2] == ("p", "?") and j > 1 and toks[j - 2][0] == "id":
+                return dts.text_of(toks[j + 1:eq]) + " | undefined"
+            return None
+        elif depth == 0 and (kind == "p" and v in (";", ",", "=", "=>") or kind == "id" and v in (
+                "const", "let", "var", "return")):
+            return None
+        j -= 1
+    return None
+
+
+def _argument(toks, first):
+    """(callee's name, position) when the expression at `first` is an argument of a call by a
+    plain name, g(x, f()): else None."""
+    j, depth, position = first - 1, 0, 0
+    while j >= 0:
+        kind, v, _line = toks[j]
+        if kind == "p" and v in (")", "]", "}"):
+            depth += 1
+        elif kind == "p" and v in ("(", "[", "{"):
+            if depth == 0:
+                if v != "(" or j == 0 or toks[j - 1][0] != "id" or (j > 1 and toks[j - 2][1] in (".", "?.")):
+                    return None
+                return toks[j - 1][1], position
+            depth -= 1
+        elif depth == 0 and kind == "p" and v == ",":
+            position += 1
+        elif depth == 0 and kind == "p" and v == ";":
+            return None
+        j -= 1
+    return None
+
+
+def _takes(sigs, position, kind):
+    """Whether a function of these signatures takes a value of `kind` as its argument at
+    `position`: a signature with no parameter there (but a rest one) does not tell, so it takes it."""
+    for sig in sigs:
+        params = [p for p in sig["params"] if p["name"] != "this"]
+        if position < len(params) and not params[position]["rest"]:
+            p = params[position]
+            text = p["type"]["text"]
+        elif params and params[-1]["rest"]:
+            p = params[-1]
+            text = p["type"]["text"]
+            text = text[:-2] if text.endswith("[]") else text[6:-1] if text.startswith("Array<") else ""
+        else:
+            continue
+        if (p["optional"] and kind == "undefined") or dts.accepts(text, kind):
+            return True
+    return False
+
+
+def _passed_on(toks, first, end, kind, functions):
+    """Whether the result of the call from `first` to the ")" at `end` goes on unchanged to where
+    a value of `kind` may not be taken: returned (return f(), => f()), given a declared type
+    that does not take it (const n: number = f()), or passed to a function of this file
+    (`functions`: {name: [signature]}) whose parameter there does not take it."""
+    n, after = len(toks), end + 1
+    if after < n and toks[after][1] not in (";", ")", "]", "}", ",") and toks[after][2] == toks[end][2]:
+        return False                                                   # it meets something more first
+    if after < n and toks[after][0] == "p" and toks[after][1] not in (";", ")", "]", "}", ","):
+        return False                                                   # an operator on the next line
+    if first == 0:
+        return False
+    prev = toks[first - 1]
+    if prev[:2] in (("id", "return"), ("p", "=>")):
+        return True
+    if prev[:2] == ("p", "=") and first > 1 and (toks[first - 2][0] != "p" or toks[first - 2][1] in (")", "]", ">")):
+        declared = _declared(toks, first - 1)
+        return declared is not None and not dts.accepts(declared, kind)
+    if prev[:2] in (("p", "("), ("p", ",")):
+        call = _argument(toks, first)
+        if call is not None and call[0] in (functions or {}):
+            return not _takes(functions[call[0]], call[1], kind)
+    return False
+
+
+def meets(toks, k, condition, named, functions=None):
     """Whether the use at index k of `toks` can break under one condition of a change (dts):
     ["any"], every use; ["member", m], a use in a file that names m (`named`: names(toks));
     ["at", m, c], one in a file that names m, where a call of .m(...) meets c or none is
     there to tell; ["args_at_least", n], a call that passes n arguments or more; ["operand",
-    kind], a call whose result meets arithmetic or a comparison with a number; ["args_between",
-    low, high], a call that passes from low to high arguments (high None: no end);
-    ["result_member"], a call whose result is used through a member. A use that is not a call,
+    kind], a call whose result meets arithmetic or a comparison with a number, or === with a
+    literal of kind; ["args_between", low, high], a call that passes from low to high
+    arguments (high None: no end); ["result_member"], a call whose result is used through a
+    member; ["passed_on", kind], a call whose result goes on to where kind may not be taken
+    (`functions`: {name: [signature]} of the file's own functions). A use that is not a call,
     or a call that spreads its arguments, meets every condition about calls: what it does is
     not known. So does a condition this version does not know."""
     what = condition[0]
@@ -357,18 +503,20 @@ def meets(toks, k, condition, named):
             return False
         spots = [i for i in range(1, len(toks)) if toks[i][:2] == ("id", condition[1])
                  and toks[i - 1][:2] in (("p", "."), ("p", "?."))]
-        return not spots or any(meets(toks, i, condition[2], named) for i in spots)
-    if what not in ("args_at_least", "args_between", "operand", "result_member"):
+        return not spots or any(meets(toks, i, condition[2], named, functions) for i in spots)
+    if what not in ("args_at_least", "args_between", "operand", "result_member", "passed_on"):
         return True
     call = _call(toks, k)
     if call is None:
         return True
     start, end = call
+    first = k - 2 if k > 1 and toks[k - 1][:2] in (("p", "."), ("p", "?.")) else k    # ns.total(...)
     if what == "operand":
-        first = k - 2 if k > 1 and toks[k - 1][:2] in (("p", "."), ("p", "?.")) else k    # ns.total(...)
-        return _operand(toks, first, end)
+        return _operand(toks, first, end, condition[1] if len(condition) > 1 else "number")
     if what == "result_member":
         return _result_member(toks, end)
+    if what == "passed_on":
+        return _passed_on(toks, first, end, condition[1], functions)
     count = _arguments(toks, start, end)
     if what == "args_between":
         return count is None or (condition[1] <= count and (condition[2] is None or count <= condition[2]))
@@ -383,6 +531,7 @@ class Imports:
         self.texts = texts
         self.r = resolver
         self._resolved, self._tokens, self._modules, self._spliced, self._names = {}, {}, {}, {}, {}
+        self._functions = {}
 
     def _resolve(self, importer, spec):
         key = (importer, spec)
@@ -405,6 +554,19 @@ class Imports:
         if path not in self._names:
             self._names[path] = names(self.spliced(path))
         return self._names[path]
+
+    def functions(self, path):
+        """{name: [signature]} of the functions a file declares, exported or not."""
+        if path not in self._functions:
+            m = self.module(path)
+            table = {}
+            for scope in (m.get("locals") or {}, m["exports"]):
+                for name, d in scope.items():
+                    sigs = dts.signatures(d)
+                    if sigs:
+                        table[name] = sigs
+            self._functions[path] = table
+        return self._functions[path]
 
     def module(self, path):
         """What a file exports and imports (the declaration reader, on its source)."""
@@ -459,9 +621,10 @@ class Imports:
                 found = _occurrences(toks, local, member)
                 if conditions is not None and found:
                     whole = [c for c in conditions if c[0] in FILE_WIDE]      # the same for every use: once
-                    if not any(meets(toks, found[0], c, self.named(path)) for c in whole):
+                    funcs = self.functions(path)
+                    if not any(meets(toks, found[0], c, self.named(path), funcs) for c in whole):
                         each = [c for c in conditions if c[0] not in FILE_WIDE]
-                        found = [k for k in found if any(meets(toks, k, c, self.named(path)) for c in each)]
+                        found = [k for k in found if any(meets(toks, k, c, self.named(path), funcs) for c in each)]
                 lines.update(toks[k][2] for k in found)
             if lines:
                 out[path] = sorted(lines)
