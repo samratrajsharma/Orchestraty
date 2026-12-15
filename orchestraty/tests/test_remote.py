@@ -236,7 +236,7 @@ def test_a_failed_fetch_shows_the_line_that_says_what_went_wrong(state, repo, or
     ssh = ("Warning: Permanently added 'github.com' (ED25519) to the list of known hosts.\r\n"
            "git@github.com: Permission denied (publickey).\r\nfatal: Could not read from remote repository.\n\n"
            "Please make sure you have the correct access rights\nand the repository exists.\n")
-    assert remote._clean_error(ssh) == "git@github.com: Permission denied (publickey)."
+    assert remote._clean_error(ssh) == "github.com: Permission denied (publickey)."  # no user name shown
     https = ("remote: Repository not found.\n"
              "fatal: repository 'https://tok@github.com/o/r.git/' not found\n")
     assert remote._clean_error(https) == "remote: Repository not found."
