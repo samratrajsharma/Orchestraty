@@ -260,3 +260,30 @@ def test_deleting_one_duplicate_definition_is_not_a_removal_of_the_name():
     delta = track.diff(base, head)
     assert sorted(delta["symbols_removed"]) == ["m.py::conv#3", "m.py::gone", "m.py::pick#2"]
     assert check.public_removals(delta, head) == ["m.py::gone"]
+
+
+def test_the_report_names_the_threshold_given_and_writes_ascii(shop, tmp_path, capsys):
+    """The complexity label says the threshold the run used, and what the check prints is ASCII,
+    which no console can garble (an em dash written to a pipe in cp1252 reads as another letter
+    in an OEM code page)."""
+    repo, git = shop
+
+    class Meta:
+        name = "shop-repo"
+
+    class Idx:
+        meta = Meta()
+    res = {"base": "main", "head": "abc", "cycles_introduced": [], "public_removed": [], "moved": [],
+           "complexity_regressions": [{"symbol": "f", "file": "a.py", "from": 1, "to": 12}], "strict": False,
+           "failed": False, "complexity_threshold": 8}
+    report = check._report(Idx(), res)
+    assert "WARN  Complexity regressions (+>=8) (1):" in report and report.isascii()
+    res["complexity_regressions"] = []
+    assert "OK: no structural regressions vs main." in check._report(Idx(), res)
+    assert check.main(["--repo", str(repo), "--base", "main", "--data-dir", str(tmp_path / "d"),
+                       "--complexity-threshold", "8"]) == 0
+    out, err = capsys.readouterr()
+    assert out.isascii() and "Result: PASS" in out
+    assert check.main(["--repo", str(tmp_path / "missing"), "--data-dir", str(tmp_path / "d")]) == 2
+    err = capsys.readouterr().err
+    assert err.isascii() and "check: error: could not index" in err

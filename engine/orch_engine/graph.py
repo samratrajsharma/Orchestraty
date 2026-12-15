@@ -5,6 +5,7 @@ import posixpath
 import re
 from collections import defaultdict
 
+from . import collector
 from .parsing import AMBIGUOUS, call_name, site_args
 
 PYTHON = "python"
@@ -264,6 +265,9 @@ def python_modules(parsed_files):
 
 
 # ---------------- binding ----------------
+_UNKNOWN = object()              # not worked out yet (None is an answer)
+
+
 class _Resolver:
     """Binds call sites and base classes to symbols. A cross-file edge needs import evidence;
     Python binds only to Python and JS/TS only to JS/TS; anything uncertain stays unbound,
@@ -291,6 +295,10 @@ class _Resolver:
         self.ambiguous_set = set(self.ambiguous)
         self.assigned = {pf.file: set(pf.assigned) for pf in parsed_files if pf.assigned}
         self._bases = {}
+        # What a module name, a relative specifier or an import binding resolves to depends on
+        # the tables above alone, which never change once made: each is worked out once.
+        self._modules_for, self._js_modules, self._py_bindings, self._js_bindings, self._external = \
+            {}, {}, {}, {}, {}
 
     # -- modules
     def sibling(self, importer, name):
@@ -311,6 +319,13 @@ class _Resolver:
         """The file a module name resolves to from `importer`: through the source roots, else
         through the importer's own folder (see sibling). When both find a file and they
         differ, or the name is ambiguous across roots, it resolves to nothing."""
+        key = (name, importer)
+        found = self._modules_for.get(key, _UNKNOWN)
+        if found is _UNKNOWN:
+            found = self._modules_for[key] = self._module_for(name, importer)
+        return found
+
+    def _module_for(self, name, importer):
         if not name:
             return None
         parts = name.split(".")
@@ -325,6 +340,13 @@ class _Resolver:
     def js_module(self, importer, spec, any_language=False):
         """The file a relative specifier names (with extensions and index files); package
         specifiers, tsconfig paths and workspaces are not resolved."""
+        key = (importer, spec, any_language)
+        found = self._js_modules.get(key, _UNKNOWN)
+        if found is _UNKNOWN:
+            found = self._js_modules[key] = self._js_module(importer, spec, any_language)
+        return found
+
+    def _js_module(self, importer, spec, any_language):
         if not spec.startswith("."):
             return None
         target = posixpath.normpath(posixpath.join(posixpath.dirname(importer), spec))
@@ -380,6 +402,13 @@ class _Resolver:
     def py_binding(self, b, hops=0, importer=None):
         """What an import binding in `importer` names. `from . import x` inside a package's
         own __init__.py is a submodule, never a member of itself."""
+        key = (b, hops, importer)
+        found = self._py_bindings.get(key, _UNKNOWN)
+        if found is _UNKNOWN:
+            found = self._py_bindings[key] = self._py_binding(b, hops, importer)
+        return found
+
+    def _py_binding(self, b, hops, importer):
         if b[0] == "module":
             return ("module", self.module_for(b[1], importer), b[1], hops)
         mod, attr = b[1], b[2]
@@ -416,6 +445,13 @@ class _Resolver:
         return None
 
     def js_binding(self, b, importer, hops=0):
+        key = (b, importer, hops)
+        found = self._js_bindings.get(key, _UNKNOWN)
+        if found is _UNKNOWN:
+            found = self._js_bindings[key] = self._js_binding(b, importer, hops)
+        return found
+
+    def _js_binding(self, b, importer, hops):
         f = self.js_module(importer, b[1])
         if f is None:
             return None
@@ -430,6 +466,13 @@ class _Resolver:
 
     def external(self, b, file):
         """True when a binding names a module outside the repository (stdlib, a package)."""
+        key = (b, file)
+        found = self._external.get(key)
+        if found is None:
+            found = self._external[key] = self._is_external(b, file)
+        return found
+
+    def _is_external(self, b, file):
         if self.files[file].language == PYTHON:
             full = f"{b[1]}.{b[2]}" if b[0] == "from" and b[1] else (b[2] if b[0] == "from" else b[1])
             return not any(n in self.prefixes or self.sibling(file, n) for n in (b[1], full))
@@ -637,6 +680,13 @@ def _after_receiver(shape):
 
 
 def build_graph(parsed_files):
+    """The code graph of these parsed files (see CodeGraph), built with the cycle collector
+    paused (see collector)."""
+    with collector.paused():
+        return _build_graph(parsed_files)
+
+
+def _build_graph(parsed_files):
     g = CodeGraph()
     for pf in parsed_files:
         g.add_node(pf.file, "file", {"language": pf.language, "loc": pf.loc,

@@ -490,7 +490,8 @@ class LiveMap:
         for c in self.ts.changes(sid, view.worktree, view.base, view.repo_key, ts_files, content):
             view.symbols[c["symbol"]] = SymbolChange(
                 c["symbol"], c["kind"], "signature" if c["kind"] == "modified" else "", c["contract"], list(c["reasons"]),
-                c["file"], [c["line"], c["line"]] if c["line"] else [], language="typescript", heuristic=c["heuristic"])
+                c["file"], [c["line"], c["line"]] if c["line"] else [], breaks=c.get("breaks"), language="typescript",
+                heuristic=c["heuristic"])
 
     def _refresh_branch(self, sid):
         """A branch's view (``branch_view``), read from the shadow repository. Nothing is read

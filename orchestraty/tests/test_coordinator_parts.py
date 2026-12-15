@@ -139,6 +139,23 @@ def test_an_overlong_line_without_a_newline_is_skipped(tmp_path, monkeypatch):
     assert lines_of(reader.poll()) == [b'{"a":1}']
 
 
+def test_a_line_cut_off_does_not_swallow_the_next_event(tmp_path):
+    """A writer that stopped half-way leaves a line with no newline; the next hook's line is
+    appended right after it. That line is read, and only the cut-off part is dropped."""
+    f = tmp_path / "claude" / "s1.jsonl"
+    f.parent.mkdir(parents=True)
+    f.write_bytes(b'{"ts":1,"pid":2,"agent":"claude","event":"PostTo')
+    reader = SpoolReader(str(tmp_path))
+    assert reader.poll() == []                                   # it may still be being written
+    with open(f, "ab") as fh:
+        fh.write(b'{"ts":2,"pid":3,"agent":"claude","event":"Stop"}\n')
+    assert lines_of(reader.poll()) == [b'{"ts":2,"pid":3,"agent":"claude","event":"Stop"}'] and reader.skipped == 1
+    with open(f, "ab") as fh:                                    # cut before its first field; json.dumps' spacing
+        fh.write(b'{"t' + b'{"ts": 3, "pid": 4}\n' + b'\x00\x00{"ts":4,"pid":5}\n{"ts":5,"pid":6}\n')
+    assert lines_of(reader.poll()) == [b'{"ts": 3, "pid": 4}', b'{"ts":4,"pid":5}', b'{"ts":5,"pid":6}']
+    assert reader.skipped == 3
+
+
 def test_only_jsonl_files_in_agent_folders_are_read(tmp_path):
     (tmp_path / "claude").mkdir()
     (tmp_path / "claude" / "s1.jsonl").write_bytes(b'{"a":1}\n')

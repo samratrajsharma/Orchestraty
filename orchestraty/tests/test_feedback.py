@@ -125,6 +125,21 @@ def test_a_missed_note_reaches_the_record_through_the_coordinator(state, capsys)
                                                               ("", "nobody said that two sessions shared a folder")]
 
 
+def test_a_reason_or_a_report_that_is_cut_says_so(state, capsys):
+    fill(state)
+    assert cli.main(["label", O6, "real", "--why", "w" * 734]) == 0
+    assert "Your reason was cut to its first 500 characters; it had 734." in capsys.readouterr().out
+    assert cli.main(["label", O6, "real", "--why", "  " + "w" * 500 + "  "]) == 0
+    assert "cut" not in capsys.readouterr().out                            # 500 is not cut
+    assert cli.main(["missed", "m" * 2500]) == 0
+    assert "Your report was cut to its first 2000 characters; it had 2500." in capsys.readouterr().out
+    assert cli.main(["missed", "m" * 2000]) == 0
+    assert "cut" not in capsys.readouterr().out
+    run_coordinator(state)
+    labels, missed = stored(state)
+    assert [len(r["why"]) for r in labels] == [500, 500] and [len(r["text"]) for r in missed] == [2000, 2000]
+
+
 def test_what_cannot_be_labelled_or_reported_is_refused(state, capsys):
     fill(state)
     assert cli.main(["label", "7", "real"]) == 2                           # no number given yet

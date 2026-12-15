@@ -152,7 +152,8 @@ def test_a_bom_is_accepted(state, settings):
     settings.parent.mkdir(parents=True)
     settings.write_bytes(b"\xef\xbb\xbf" + json.dumps({"model": "x"}).encode())
     ins.install(state, str(settings), sys.executable)
-    assert read(settings)["model"] == "x"
+    assert settings.read_bytes().startswith(b"\xef\xbb\xbf")                 # kept, as the file had it
+    assert json.loads(settings.read_text(encoding="utf-8-sig"))["model"] == "x"
 
 
 def test_a_linked_settings_file_or_folder_is_refused(state, tmp_path):
@@ -222,12 +223,171 @@ def test_orch_init_asks_and_without_a_terminal_changes_nothing(settings, capsys)
     assert not settings.exists()
 
 
+def test_orch_init_refuses_a_file_where_the_state_folder_goes(settings, state_root, capsys):
+    state_root.parent.mkdir(parents=True, exist_ok=True)
+    state_root.write_text("not a folder\n", encoding="utf-8")
+    for argv in (["init", "--yes"], ["init", "--yes", "--agent", "codex"], ["init", "--yes", "--agent", "antigravity"]):
+        assert cli.main(argv) == 2, argv
+        err = capsys.readouterr().err
+        assert f"the state folder {state_root} is a file, not a folder" in err and "ORCH_HOME" in err, err
+    assert not settings.exists() and state_root.read_text(encoding="utf-8") == "not a folder\n"
+
+
+def test_orch_init_keeps_the_mod_it_has_when_a_new_copy_cannot_be_made(settings, state, monkeypatch, capsys):
+    assert cli.main(["init", "--yes"]) == 0
+    register = os.path.join(state.mod, "hooks", "register.js")
+    with open(register, "ab") as fh:
+        fh.write(b"// an earlier version's copy\n")                   # so this init makes a new one
+    before = open(register, "rb").read()
+
+    def cannot(src, dst, *args, **kwargs):
+        raise PermissionError(13, "Access is denied", dst)
+    monkeypatch.setattr(ins.shutil, "copytree", cannot)
+    capsys.readouterr()
+    assert cli.main(["init", "--yes"]) == 2
+    assert "the state folder" in capsys.readouterr().err
+    assert open(register, "rb").read() == before                     # the copy it had is still there
+    assert sorted(os.listdir(state.root)) == sorted(n for n in os.listdir(state.root) if ".orch-" not in n)
+
+
+def test_orch_init_leaves_no_half_made_mod_when_the_copy_it_has_cannot_be_moved(settings, state, monkeypatch,
+                                                                                capsys):
+    assert cli.main(["init", "--yes"]) == 0
+    register = os.path.join(state.mod, "hooks", "register.js")
+    with open(register, "ab") as fh:
+        fh.write(b"// an earlier version's copy\n")                   # so this init makes a new one
+    before = open(register, "rb").read()
+    real = os.replace
+
+    def in_use(src, dst, *args, **kwargs):
+        if os.fspath(src) == state.mod:                               # a folder in use, as Windows keeps it
+            raise PermissionError(13, "The process cannot access the file", src)
+        return real(src, dst, *args, **kwargs)
+    monkeypatch.setattr(os, "replace", in_use)
+    capsys.readouterr()
+    assert cli.main(["init", "--yes"]) == 2
+    assert "the copy it had is kept" in capsys.readouterr().err
+    assert open(register, "rb").read() == before
+    assert [n for n in os.listdir(state.root) if ".orch-" in n] == []
+
+
+def test_orch_init_refuses_a_state_folder_it_cannot_write(settings, state, capsys):
+    import stat
+    assert cli.main(["init", "--yes", "--no-mod"]) == 0
+    os.chmod(state.root, stat.S_IREAD | stat.S_IEXEC)
+    os.chmod(state.hooks, stat.S_IREAD | stat.S_IEXEC)
+    try:
+        if os.access(state.root, os.W_OK):
+            pytest.skip("this user writes in read-only folders")
+        capsys.readouterr()
+        assert cli.main(["init", "--yes"]) == 2
+        assert f"the state folder {state.root} cannot be written" in capsys.readouterr().err
+    finally:
+        os.chmod(state.hooks, stat.S_IRWXU)
+        os.chmod(state.root, stat.S_IRWXU)
+
+
 def test_orch_init_yes_installs_and_reports(settings, state, capsys):
     assert cli.main(["init", "--yes"]) == 0
     assert sorted(read(settings)["hooks"]) == sorted(ins.EVENTS)
     assert "Installed in" in capsys.readouterr().out
     assert cli.main(["init", "--yes"]) == 0
     assert "Already installed" in capsys.readouterr().out
+
+
+def test_orch_init_again_lists_only_what_it_changes_and_says_what_it_changed(settings, state, capsys):
+    assert cli.main(["init", "--yes", "--no-git-hooks"]) == 0
+    capsys.readouterr()
+    with open(state.hook_script, "ab") as fh:
+        fh.write(b"# another version's\n")                     # as after an upgrade
+    assert cli.main(["init", "--yes", "--no-git-hooks"]) == 0
+    out = capsys.readouterr().out
+    plan = out.split("They run in", 1)[0]
+    assert f"replace the hook script at {state.hook_script}, another version's, with this one's" in plan
+    for unmade in ("add hooks for", "load Orchestraty's Claude Code mod", "is copied to"):
+        assert unmade not in plan, (unmade, plan)
+    assert "nothing changed" not in out and f"Replaced the hook script in {state.hook_script}" in out
+    assert open(state.hook_script, "rb").read() == open(ins.HOOK_SOURCE, "rb").read()
+    before = settings.read_bytes()
+    assert cli.main(["init", "--yes", "--no-git-hooks"]) == 0
+    out = capsys.readouterr().out
+    assert "orch init will:" not in out and f"Already installed in {settings}; nothing changed." in out
+    assert settings.read_bytes() == before
+    assert cli.main(["init", "--yes", "--no-git-hooks", "--no-mod"]) == 0          # a real change: the mod goes
+    out = capsys.readouterr().out
+    assert f"take Orchestraty's Claude Code mod out of {settings}" in out and "is copied to" in out
+    assert not ins.mod_in(read(settings), state.mod)
+
+
+def test_orch_init_with_nothing_to_change_still_records_the_settings_file_it_used(settings, state, tmp_path,
+                                                                                  monkeypatch, capsys):
+    from orchestraty import config
+    assert cli.main(["init", "--yes", "--no-git-hooks"]) == 0
+    project = tmp_path / "proj"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    assert cli.main(["init", "--yes", "--no-git-hooks", "--project"]) == 0
+    local = project / ".claude" / "settings.local.json"
+    assert config.load(state)["settings"] == str(local)
+    capsys.readouterr()
+    assert cli.main(["init", "--yes", "--no-git-hooks"]) == 0                   # the user's file: as it was
+    assert f"Already installed in {settings}; nothing changed." in capsys.readouterr().out
+    assert config.load(state)["settings"] == str(settings)
+    project_before = local.read_bytes()
+    assert cli.main(["config", "wake", "on"]) == 0                            # it goes where the last init put hooks
+    assert len(read(settings)["hooks"]["Stop"]) == 2 and local.read_bytes() == project_before
+
+
+def test_orch_init_again_for_another_agent_says_what_it_changed(state, capsys):
+    assert cli.main(["init", "--yes", "--agent", "codex", "--no-git-hooks"]) == 0
+    capsys.readouterr()
+    with open(state.hook_script, "ab") as fh:
+        fh.write(b"# another version's\n")
+    assert cli.main(["init", "--yes", "--agent", "codex", "--no-git-hooks"]) == 0
+    out = capsys.readouterr().out
+    assert "add hooks for" not in out and "is copied to" not in out
+    assert "nothing changed" not in out and f"Replaced the hook script in {state.hook_script}" in out
+    assert cli.main(["init", "--yes", "--agent", "codex", "--no-git-hooks"]) == 0
+    assert "nothing changed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("bom, newline, indent", [(b"\xef\xbb\xbf", b"\r\n", b"    "), (b"", b"\r\n", b"\t"),
+                                                  (b"\xef\xbb\xbf", b"\n", b"   ")])
+def test_init_and_restore_keep_the_files_line_ends_indentation_and_bom(settings, state, bom, newline, indent):
+    """orch init and orch restore write the user's file as it was written: its byte order mark,
+    its line ends and the indentation it uses; restored, it is what it was, byte for byte."""
+    nl, ind = newline.decode(), indent.decode()
+    before = bom + (f'{{{nl}{ind}"model": "x",{nl}{ind}"env": {{{nl}{ind}{ind}"A": "1"{nl}{ind}}}{nl}}}{nl}'
+                    .encode("utf-8"))
+    settings.parent.mkdir(parents=True)
+    settings.write_bytes(before)
+    assert cli.main(["init", "--yes", "--no-git-hooks"]) == 0
+    written = settings.read_bytes()
+    assert written.startswith(bom + b"{" + newline + indent + b'"') and b"hooks" in written
+    body = written[len(bom):]
+    if newline == b"\r\n":
+        assert body.count(b"\n") == body.count(b"\r\n")                       # no bare LF
+    else:
+        assert b"\r" not in body
+    lines = body.decode("utf-8").splitlines()
+    assert all(len(line) - len(line.lstrip(" \t")) == 0 or line.startswith(ind) for line in lines)
+    assert all(line[:len(line) - len(line.lstrip(" \t"))].replace(ind, "") == "" for line in lines), lines[:5]
+    assert cli.main(["restore", "--yes"]) == 0
+    assert settings.read_bytes() == before
+
+
+def test_a_codex_file_keeps_its_line_ends_and_indentation_too(state, capsys):
+    from pathlib import Path as P
+    hooks_json = P(os.environ["CODEX_HOME"]) / "hooks.json"
+    hooks_json.parent.mkdir(parents=True)
+    before = b'{\r\n    "hooks": {\r\n        "Stop": [\r\n            {"hooks": [{"type": "command", "command": "x"}]}\r\n        ]\r\n    }\r\n}\r\n'
+    hooks_json.write_bytes(before)
+    assert cli.main(["init", "--yes", "--agent", "codex", "--no-git-hooks"]) == 0
+    written = hooks_json.read_bytes()
+    assert written.count(b"\n") == written.count(b"\r\n") and written.startswith(b'{\r\n    "hooks": {\r\n        "')
+    assert cli.main(["restore", "--yes", "--agent", "codex"]) == 0
+    assert json.loads(hooks_json.read_bytes()) == json.loads(before)
+    assert hooks_json.read_bytes().count(b"\n") == hooks_json.read_bytes().count(b"\r\n")
 
 
 def test_orch_init_says_which_sessions_the_hooks_run_in(tmp_path, capsys):

@@ -211,3 +211,35 @@ def test_no_demo_endpoints_outside_the_demo(state_root):
         s.shutdown()
         s.server_close()
         t.join(10)
+
+
+def test_a_new_demo_removes_the_folders_demos_that_were_killed_left(git, tmp_path, monkeypatch):
+    """A demo whose process was killed never ran its close: the next demo removes its folder,
+    found by its free lock (or, before it had one, by its age), and leaves a running one's."""
+    import time
+    from orchestraty.coordinator.lock import Lock
+    monkeypatch.setattr(sandbox.tempfile, "tempdir", str(tmp_path))
+    killed = tmp_path / "orch-demo-killed"
+    (killed / "state").mkdir(parents=True)
+    (killed / "state" / "coordinator.lock").write_bytes(b"")
+    (killed / "repo").mkdir()
+    early = tmp_path / "orch-demo-early"                                 # killed before it took its lock
+    early.mkdir()
+    os.utime(early, (time.time() - 3600, time.time() - 3600))
+    making = tmp_path / "orch-demo-making"                               # another demo, a moment old
+    making.mkdir()
+    running = tmp_path / "orch-demo-running"
+    (running / "state").mkdir(parents=True)
+    held = Lock(str(running / "state" / "coordinator.lock"))
+    assert held.acquire()                                                # held by a demo that runs
+    unrelated = tmp_path / "orch-other"
+    unrelated.mkdir()
+    d = sandbox.Demo()
+    try:
+        assert not killed.exists() and not early.exists()
+        assert making.exists() and running.exists() and unrelated.exists()
+        assert os.path.dirname(d.root) == str(tmp_path) and os.path.isdir(d.root)
+    finally:
+        d.close()
+        held.release()
+    assert not os.path.exists(d.root)

@@ -7,16 +7,24 @@ the time runs out, the command and everything it started are stopped: on POSIX t
 in a session of its own, which is killed whole; on Windows, in a process group of its own,
 which ``taskkill /T`` ends. No console window opens on Windows. What comes back is the exit
 code (None on a timeout), the seconds it took and the last lines of its output (and, when asked,
-the first ones), each cut to a length and with control characters taken out: output is the
-command's, and anything may be in it, so it is shown only as that.
+the first ones), each cut to a length and with control characters and whole escape sequences
+(colours, titles, links) taken out: output is the command's, and anything may be in it, so it is
+shown only as that. Output is read as UTF-8; on Windows a line that is not UTF-8 is read in the
+ANSI code page, which a command writes to a pipe in (Python's own output among them).
 """
+import locale
 import os
+import re
 import signal
 import subprocess
 import time
 
 MAX_LINES = 20
 MAX_LINE = 300
+FALLBACK = locale.getpreferredencoding(False) if os.name == "nt" else None
+# An escape sequence, whole: CSI (ESC [ or 0x9B, its parameters and final byte: colours, cursor
+# moves), OSC (ESC ] up to BEL or ESC \: a title, a link), or ESC and the characters of another.
+_ESCAPE = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[ -/]*[0-~]?")
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
@@ -27,21 +35,36 @@ def environment(base=None):
 
 
 def clean_line(text, limit=MAX_LINE):
-    """One line of a command's output, safe to show: no control or format characters (an escape,
-    a direction mark, a line separator), each made a space, cut to `limit`."""
-    text = "".join(c if c.isprintable() else " " for c in text.replace("\t", "    ")).rstrip()
+    """One line of a command's output, safe to show: no escape sequence (a colour, a title), and
+    no control or format character (a direction mark, a line separator), each other one made a
+    space, cut to `limit`."""
+    text = _ESCAPE.sub("", text.replace("\t", "    "))
+    text = "".join(c if c.isprintable() else " " for c in text).rstrip()
     return text if len(text) <= limit else text[:limit - 1] + "~"
+
+
+def decode(data):
+    """A command's output (bytes) as text: UTF-8, else, on Windows, the ANSI code page, line by line."""
+    if not FALLBACK:
+        return data.decode("utf-8", "replace")
+    out = []
+    for line in data.splitlines(keepends=True):
+        try:
+            out.append(line.decode("utf-8"))
+        except UnicodeDecodeError:
+            out.append(line.decode(FALLBACK, "replace"))
+    return "".join(out)
 
 
 def last_lines(data, count=MAX_LINES):
     """The last non-empty lines of a command's output (bytes), cleaned."""
-    lines = [clean_line(x) for x in data.decode("utf-8", "replace").splitlines()]
+    lines = [clean_line(x) for x in decode(data).splitlines()]
     return [x for x in lines if x.strip()][-count:]
 
 
 def first_lines(data, count=MAX_LINES):
     """The first non-empty lines of a command's output (bytes), cleaned."""
-    lines = [clean_line(x) for x in data.decode("utf-8", "replace").splitlines()]
+    lines = [clean_line(x) for x in decode(data).splitlines()]
     return [x for x in lines if x.strip()][:count]
 
 

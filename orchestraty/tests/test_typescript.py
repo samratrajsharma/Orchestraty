@@ -198,6 +198,55 @@ def fake_compiler(top, seconds):
         (folder / "tsc").chmod(0o755)
 
 
+def _outside_quotes(line):
+    """The characters of a command line that are not inside double quotes."""
+    out, quoted = [], False
+    for ch in line:
+        if ch == '"':
+            quoted = not quoted
+        elif not quoted:
+            out.append(ch)
+    return "".join(out)
+
+
+def test_the_windows_compiler_line_quotes_what_cmd_would_read_as_its_own():
+    root = "C:\\work\\R&D (copy);x=1\\web"
+    tsc = root + "\\node_modules\\.bin\\tsc.cmd"
+    line = typescript._command(tsc, root, "C:\\state\\ts\\out", "C:\\state\\ts\\tsbuildinfo", windows=True)
+    assert line.startswith(f'"{tsc}" -p "{os.path.join(root, "tsconfig.json")}" --declaration ')
+    assert f'--rootDir "{root}"' in line and "--outDir C:\\state\\ts\\out " in line
+    assert not set(_outside_quotes(line)) & set("&|<>^();,=")                   # cmd reads it as one command
+    drive = typescript._command("C:\\n\\tsc.cmd", "D:\\", "C:\\o", "C:\\b", windows=True)
+    assert '--rootDir "D:\\\\" ' in drive or "--rootDir D:\\ " in drive   # no \\" that would escape the quote
+
+
+def test_the_compiler_runs_from_a_folder_whose_path_has_cmd_characters(tmp_path):
+    """A worktree under a folder named R&D (copy): the compiler runs, with its options as given."""
+    root = tmp_path / "R&D (copy)" / "web"
+    (root / "node_modules" / ".bin").mkdir(parents=True)
+    (root / "tsconfig.json").write_text("{}\n", encoding="utf-8")
+    seen = tmp_path / "argv.json"
+    recorder = tmp_path / "recorder.py"
+    recorder.write_text(
+        "import json, os, sys\n"
+        f"json.dump(sys.argv[1:], open({str(seen)!r}, 'w'))\n"
+        "out = sys.argv[sys.argv.index('--outDir') + 1]\n"
+        "os.makedirs(out, exist_ok=True)\n"
+        "open(os.path.join(out, 'pay.d.ts'), 'w').close()\n", encoding="utf-8")
+    if os.name == "nt":
+        (root / "node_modules" / ".bin" / "tsc.cmd").write_text(f'@"{sys.executable}" "{recorder}" %*\r\n',
+                                                               encoding="utf-8")
+    else:
+        tsc = root / "node_modules" / ".bin" / "tsc"
+        tsc.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{recorder}" "$@"\n', encoding="utf-8")
+        tsc.chmod(0o755)
+    work = tmp_path / "work"
+    ran = typescript.run_compiler(typescript.compiler(str(root)), str(root), str(work), 60)
+    assert ran["ok"], ran
+    argv = json.loads(seen.read_text(encoding="utf-8"))
+    assert argv[:2] == ["-p", str(root / "tsconfig.json")] and argv[argv.index("--rootDir") + 1] == str(root)
+
+
 def test_a_compiler_run_that_takes_too_long_falls_back(state, tmp_path, git):
     repo = tmp_path / "web"
     (repo / "src").mkdir(parents=True)
@@ -229,3 +278,42 @@ def test_a_compiler_run_that_takes_too_long_falls_back(state, tmp_path, git):
         assert (change.contract, change.reasons, change.heuristic) == ("breaking", ["parameter currency removed"], True)
     finally:
         c.close()
+
+
+def test_a_breaking_change_to_an_input_reaches_the_functions_that_take_it_in_other_modules():
+    """quote takes Opts from types.ts: a required property added to Opts changes quote too, whose
+    callers pass an object without naming Opts. A function new in the working copy is left alone."""
+    def modules(types, extra=""):
+        pay = 'import type { Opts } from "./types"\n\nexport function quote(amount: number, o: Opts): string {\n'
+        return {"src/types.ts": typescript._source_module(types),
+                "src/pay.ts": typescript._source_module(pay + '  return ""\n}\n' + extra)}
+    old = "export interface Opts {\n  currency: string\n}\n"
+    new = old.replace("  currency: string\n", "  currency: string\n  region: string\n")
+    found = typescript.compare_modules(modules(old), modules(new, "export function fresh(o: Opts) {}\n"),
+                                       lambda p: False, heuristic=True)
+    assert [(c["symbol"], c["contract"], c["reasons"], c["breaks"], c["line"]) for c in found] == [
+        ("src/pay.ts::fresh", "compatible", ["export added"], None, 6),
+        ("src/types.ts::Opts", "breaking", ["required property Opts.region added"],
+         {"required property Opts.region added": [["any"]]}, 1),
+        ("src/pay.ts::quote", "breaking", ["parameter o: required property Opts.region added"],
+         {"parameter o: required property Opts.region added": [["any"]]}, 3)]
+
+
+def test_an_export_moved_behind_export_star_is_not_removed():
+    """refund moves to refunds.ts and billing.ts re-exports it with export *: its importers still
+    find it there (J1 of the sample). An export * added whose module is not known may re-export
+    it; one that does not hold it leaves it removed."""
+    refund = "export function refund(id: string): boolean {\n  return true\n}\n"
+    base = {"src/billing.ts": typescript._source_module(refund)}
+
+    def found(head):
+        return [(c["symbol"], c["kind"], c["contract"], c["reasons"]) for c in typescript.compare_modules(
+            base, {p: typescript._source_module(t) for p, t in head.items()}, lambda p: False, heuristic=True)]
+    assert found({"src/billing.ts": 'export * from "./refunds"\n', "src/refunds.ts": refund}) == [
+        ("src/billing.ts::refund", "modified", "review", ["re-exported through export * from ./refunds"]),
+        ("src/refunds.ts::refund", "added", "compatible", ["export added"])]
+    assert found({"src/billing.ts": 'export * from "./refunds"\n'}) == [
+        ("src/billing.ts::refund", "modified", "review", ["may be re-exported through an export * added"])]
+    assert found({"src/billing.ts": 'export * from "./other"\n', "src/other.ts": "export const x = 1\n"}) == [
+        ("src/billing.ts::refund", "removed", "breaking", ["export removed"]),
+        ("src/other.ts::x", "added", "compatible", ["export added"])]

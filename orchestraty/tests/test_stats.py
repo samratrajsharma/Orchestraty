@@ -231,6 +231,26 @@ def test_the_summary_is_shown_before_it_is_saved(state, capsys, tmp_path):
     assert cli.main(["stats", "--out", str(out)]) == 2                      # --out goes with --summary
 
 
+def test_stats_and_feedback_never_save_over_a_file(state, capsys, tmp_path, monkeypatch, no_network):
+    plant(state, time.time())
+    mine = tmp_path / "mine.json"
+    mine.write_text("my own\n", encoding="utf-8")
+    capsys.readouterr()
+
+    def asked(*args):
+        raise AssertionError("asked for a comment that cannot be saved")
+    for argv in (["stats", "--summary", "--out", str(mine), "--yes"],
+                 ["feedback", "--comment", "fine", "--out", str(mine), "--yes"]):
+        assert cli.main(argv) == 2, argv
+        captured = capsys.readouterr()
+        assert f"{mine} exists already: name a file that does not" in captured.err
+        assert captured.out == "" and mine.read_text(encoding="utf-8") == "my own\n"     # refused before it is shown
+    monkeypatch.setattr(sys, "stdin", Terminal())
+    monkeypatch.setattr("builtins.input", asked)
+    assert cli.main(["feedback", "--out", str(mine)]) == 2                  # before the comment is typed
+    assert mine.read_text(encoding="utf-8") == "my own\n"
+
+
 def test_stats_open_the_record_read_only(state, capsys, monkeypatch):
     plant(state, time.time())
     opened = []
@@ -346,6 +366,15 @@ def test_feedback_is_saved_only_where_the_user_says_once_they_say_yes(state, cap
     assert json.loads(out.read_text(encoding="utf-8")) == json.loads(printed[:printed.rindex("}") + 1])
     assert json.loads(out.read_text(encoding="utf-8"))["comment"] == "fine"
     assert sorted(p.name for p in tmp_path.iterdir() if p.is_file()) == ["feedback.json"]
+
+
+def test_a_comment_that_is_cut_says_so(state, capsys, no_network):
+    assert cli.main(["feedback", "--comment", "c" * 4321]) == 0
+    captured = capsys.readouterr()
+    assert "Your comment was cut to its first 4000 characters; it had 4321." in captured.err
+    assert json.loads(captured.out[:captured.out.rindex("}") + 1])["comment"] == "c" * 4000
+    assert cli.main(["feedback", "--comment", "c" * 4000]) == 0
+    assert "cut" not in capsys.readouterr().err
 
 
 def test_feedback_without_a_terminal_or_a_record(state, capsys, no_network):

@@ -16,8 +16,9 @@ the state folder (``<state>/hooks/hook.py``), with the event's JSON in the shape
 hook events have (``session_id``, ``cwd``, ``hook_event_name``, ``tool_name``,
 ``tool_input.file_path``). The script appends the spool line, takes the note waiting for that
 event, and starts the coordinator when it is not running. The agent is ``helper-<name>``, kept
-to what the hook keeps of an agent's name (letters, digits, ``-`` and ``_``), so it is safe as a
-folder name and ``orch status`` shows it as given.
+to what the hook keeps of an agent's name, so it is safe as a folder name: ASCII letters, digits,
+``-`` and ``_`` (any other character, a letter of another script too, is left out), 32 characters
+in all, ``helper-`` included; ``orch status`` shows it so.
 
 By default the hook's code runs in this process: the installed script is loaded as a module,
 and its own functions build the line, take the slot and start the coordinator, as its main()
@@ -25,8 +26,10 @@ does, so a call starts no interpreter. With ``in_process=False`` each call start
 process, the way an agent runs a hook. A test checks that both write the same bytes and take
 slots the same way.
 
-A call returns the note's text, without the hook's JSON wrapper, or None. It never raises into
-the agent's loop: on any error it returns None, the way the hook fails open.
+A call returns the note's text, without the hook's JSON wrapper, or None. Nothing here raises
+into the agent's loop, making a session included: on any error a call returns None, the way the
+hook fails open, and a session whose folder or state folder is not one (None, a number, a path
+with a null character) answers None to every call and records nothing.
 """
 import json
 import os
@@ -54,6 +57,15 @@ def _kept(text, limit):
 def agent_name(name):
     """The agent as the spool and ``orch status`` name it: helper-<name>."""
     return (PREFIX + (_kept(name, MAX_AGENT) or "agent"))[:MAX_AGENT]
+
+
+def _folder(path):
+    """An absolute folder path from a str or os.PathLike; TypeError or ValueError for anything
+    else (None, a number, bytes, a path with a null character)."""
+    path = os.fspath(path)
+    if not isinstance(path, str) or "\0" in path:
+        raise ValueError("not a folder path")
+    return os.path.abspath(path)
 
 
 def note_text(output):
@@ -95,10 +107,13 @@ class Orchestraty:
 
     def __init__(self, agent, cwd, session_id=None, in_process=True, state=None):
         self.agent = agent_name(agent)
-        self.cwd = os.path.abspath(os.fspath(cwd))
         self.session_id = (_kept(session_id, MAX_SESSION) if session_id is not None else "") or str(uuid.uuid4())
         self.in_process = in_process
-        self.state = state if isinstance(state, State) else State(state)
+        try:                              # never raises: a session it cannot place answers None
+            self.cwd = _folder(cwd)
+            self.state = state if isinstance(state, State) else State(_folder(state) if state else None)
+        except (TypeError, ValueError, OSError):
+            self.cwd, self.state = None, None
 
     def start(self):
         """SessionStart: the session begins."""
@@ -133,6 +148,8 @@ class Orchestraty:
         return {"tool_name": "Write", "tool_input": {"file_path": path}}
 
     def _call(self, event, fields):
+        if self.cwd is None or self.state is None:
+            return None
         try:
             raw = self.payload(event, fields() if callable(fields) else fields)
             return note_text(self.run_in_process(event, raw) if self.in_process else self.run_hook(event, raw))

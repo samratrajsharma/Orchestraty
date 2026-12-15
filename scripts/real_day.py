@@ -236,6 +236,9 @@ def main(argv=None):
     except SmokeError as exc:
         print(f"\nThe day did not go as it should: {exc}", file=sys.stderr)
         return 1
+    except Exception as exc:                        # a step that broke otherwise: a timeout, a file not there
+        print(f"\nThe day did not go as it should: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
     finally:
         if args.keep:
             print(f"Kept: {folder}")

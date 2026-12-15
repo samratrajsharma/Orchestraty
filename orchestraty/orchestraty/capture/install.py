@@ -23,8 +23,9 @@ from orchestraty import plugin
 from orchestraty.adapters import claude
 from orchestraty.adapters.claude import (AGENT, EDIT_MATCHER, EVENTS, MATCHERS, MOD_SOURCE, PLUGIN_DIRS,  # noqa: F401
                                          TIMEOUT_SECONDS, WAKE_TIMEOUT_SECONDS, hook_block, hook_entry,
-                                         install_mod, merged_settings, mod_in, other_states, settings_path,
-                                         wake_entry, with_mod, without_mod, without_orchestraty, without_ours)
+                                         install_mod, merged_settings, mod_current, mod_in, other_states,
+                                         settings_path, wake_entry, with_mod, without_mod, without_orchestraty,
+                                         without_ours)
 
 HOOK_SOURCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hook.py")
 BACKUP_NAME = "settings.json"
@@ -139,8 +140,27 @@ def _write_atomic(path, data):
         pass
 
 
-def _dump(settings):
-    return (json.dumps(settings, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+_BOM = b"\xef\xbb\xbf"
+
+
+def _dump(settings, like=None):
+    """The settings as a file's bytes, written as `like` (the file's bytes now, None for a new
+    file) is: its byte order mark, its line ends (CRLF or LF), the indentation it uses (a tab,
+    or so many spaces; two where it shows none) and whether it ends with a line end."""
+    like = like or b""
+    bom = like.startswith(_BOM)
+    body = like[len(_BOM):] if bom else like
+    newline = "\r\n" if b"\r\n" in body else "\n"
+    seen = re.search(rb"\n([ \t]+)\S", body)
+    indent = 2 if not seen else ("\t" if seen.group(1).startswith(b"\t") else len(seen.group(1)))
+    text = json.dumps(settings, indent=indent, ensure_ascii=False).replace("\n", newline)
+    end = newline if not body.strip() or body.endswith(b"\n") else ""
+    return (_BOM if bom else b"") + (text + end).encode("utf-8")
+
+
+def _put(path, wanted):
+    """Write the settings at `path` whole, as the file there is written (see _dump)."""
+    _write_atomic(path, _dump(wanted, _read(path)))
 
 
 def backup(state, path, reason):
@@ -185,11 +205,58 @@ def latest_backup(state, path, reason="install"):
     return None
 
 
+def check_state_folder(state):
+    """Refuse a state folder that cannot hold Orchestraty's files, before anything is changed: a
+    file (or anything but a folder) in its place, or a folder this user cannot write in. Makes
+    the folder when it is not there yet."""
+    root = state.root
+    if os.path.lexists(root) and not os.path.isdir(root):
+        raise Refused(f"the state folder {root} is a file, not a folder: move that file aside, or set ORCH_HOME to "
+                      "a folder")
+    probe = os.path.join(root, f".orch-init-{os.getpid()}-{os.urandom(4).hex()}")
+    try:
+        os.makedirs(state.hooks, exist_ok=True)
+        os.close(os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except OSError as exc:
+        raise Refused(f"the state folder {root} cannot be written ({type(exc).__name__}): give your user write "
+                      "access to it, or set ORCH_HOME to a folder it can write") from exc
+    _discard(probe)
+
+
+def _mod(state):
+    """install_mod, refused with a message when the state folder will not take the copy."""
+    try:
+        return install_mod(state)
+    except OSError as exc:
+        raise Refused(f"the state folder {state.root} would not take a new copy of the mod ({type(exc).__name__}); "
+                      "the copy it had is kept: give your user write access to it, or set ORCH_HOME to a folder it "
+                      "can write") from exc
+
+
+def _read(path):
+    try:
+        with open(path, "rb") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def script_state(state):
+    """How the hook script in the state folder stands: "missing", "other" (another version's,
+    or changed) or "same" (this version's)."""
+    there = _read(state.hook_script)
+    if there is None:
+        return "missing"
+    return "same" if there == _read(HOOK_SOURCE) else "other"
+
+
 def install_script(state):
-    """Copy the hook script into the state folder; returns its path."""
+    """Copy the hook script into the state folder, unless this version's is there; returns its path."""
     os.makedirs(state.hooks, exist_ok=True)
     with open(HOOK_SOURCE, "rb") as fh:
-        _write_atomic(state.hook_script, fh.read())
+        data = fh.read()
+    if _read(state.hook_script) != data:
+        _write_atomic(state.hook_script, data)
     return state.hook_script
 
 
@@ -211,10 +278,27 @@ def launch_lines(python=None):
     return [python or sys.executable, os.pathsep.join(unique)]
 
 
+def _launch_bytes(python=None):
+    return ("\n".join(launch_lines(python)) + "\n").encode("utf-8")
+
+
+def launch_current(state, python=None):
+    """Whether launch.txt already says what write_launch would write."""
+    return _read(state.launch) == _launch_bytes(python)
+
+
 def write_launch(state, python=None):
     os.makedirs(state.hooks, exist_ok=True)
-    _write_atomic(state.launch, ("\n".join(launch_lines(python)) + "\n").encode("utf-8"))
+    data = _launch_bytes(python)
+    if _read(state.launch) != data:
+        _write_atomic(state.launch, data)
     return state.launch
+
+
+def planned_settings(state, current, python, wake=False, mod=False):
+    """The Claude Code settings `install` writes, worked out without writing anything."""
+    wanted = merged_settings(current, python, state.hook_script, wake)
+    return with_mod(wanted, state.mod) if mod else without_mod(wanted, state.mod)
 
 
 def install(state, path, python, wake=False, mod=False):
@@ -224,16 +308,18 @@ def install(state, path, python, wake=False, mod=False):
     check_python(python)
     check_settings_file(path)
     current = load_settings(path)
+    check_state_folder(state)
     script = install_script(state)
     write_launch(state)
     switched = plugin.remove_switch(state)
-    wanted = merged_settings(current, python, script, wake)
-    wanted = with_mod(wanted, install_mod(state)) if mod else without_mod(wanted, state.mod)
+    if mod:
+        _mod(state)
+    wanted = planned_settings(state, current, python, wake, mod)
     if os.path.exists(path) and wanted == current:
         return switched, None
     saved = backup(state, path, "install")
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    _write_atomic(path, _dump(wanted))
+    _put(path, wanted)
     return True, saved
 
 
@@ -245,13 +331,14 @@ def install_for_plugin(state, path, python, wake=False):
     check_python(python)
     check_settings_file(path)
     current = load_settings(path)
+    check_state_folder(state)
     install_script(state)
     write_launch(state)
     wanted = without_orchestraty(current, state.hook_script, state.mod)
     changed, saved = False, None
     if wanted != current:
         saved = backup(state, path, "install")
-        _write_atomic(path, _dump(wanted))
+        _put(path, wanted)
         changed = True
     if plugin.read_switch(state) != (python, bool(wake)):
         plugin.write_switch(state, python, wake)
@@ -259,16 +346,39 @@ def install_for_plugin(state, path, python, wake=False):
     return changed, saved
 
 
+def _put_without_ours(state, path, wanted, kind):
+    """Write the file without Orchestraty's entries, after a copy goes into the backups; or, when
+    nothing else is left in a file orch init made, delete it (and the .claude or .agents folder
+    that held it, if that is left empty), as orch uninstall does, instead of leaving a file of {}
+    behind, untracked in a worktree. Returns the backup folder."""
+    from orchestraty import uninstall as everything
+    if wanted or not everything.made_by_init(state, path, kind):
+        saved = backup(state, path, "uninstall")
+        _put(path, wanted)
+        return saved
+    saved = backup(state, path, "delete")
+    try:
+        os.remove(path)
+    except OSError as exc:
+        raise Refused(f"cannot delete {path} ({type(exc).__name__}): it may be read-only, or open in another "
+                      "program; it was left as it was") from exc
+    if os.path.basename(os.path.dirname(path)) in (".claude", ".agents"):
+        try:
+            os.rmdir(os.path.dirname(path))            # only when empty
+        except OSError:
+            pass
+    return saved
+
+
 def uninstall(state, path):
-    """Remove our entries from the settings file at `path`. Returns (changed, backup folder)."""
+    """Remove our entries from the settings file at `path`, or the file orch init made when that
+    leaves nothing in it. Returns (changed, backup folder)."""
     check_settings_file(path)
     current = load_settings(path)
     wanted = without_orchestraty(current, state.hook_script, state.mod)
     if wanted == current:
         return False, None
-    saved = backup(state, path, "uninstall")
-    _write_atomic(path, _dump(wanted))
-    return True, saved
+    return True, _put_without_ours(state, path, wanted, AGENT)
 
 
 def install_agent(state, adapter, path, python):
@@ -277,6 +387,7 @@ def install_agent(state, adapter, path, python):
     check_python(python)
     check_settings_file(path)
     current = load_settings(path)
+    check_state_folder(state)
     script = install_script(state)        # first: on Windows a path has its short form once it is there
     write_launch(state)
     try:
@@ -287,21 +398,20 @@ def install_agent(state, adapter, path, python):
         return False, None
     saved = backup(state, path, "install")
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    _write_atomic(path, _dump(wanted))
+    _put(path, wanted)
     return True, saved
 
 
 def uninstall_agent(state, adapter, path):
     """Take an agent's entries out of its config file (its adapter's ``without_orchestraty``: also
-    those of another state folder). Returns (changed, backup folder or None)."""
+    those of another state folder), or the file orch init made when that leaves nothing in it.
+    Returns (changed, backup folder or None)."""
     check_settings_file(path)
     current = load_settings(path)
     wanted = adapter.without_orchestraty(current, state.hook_script)
     if not os.path.exists(path) or wanted == current:
         return False, None
-    saved = backup(state, path, "uninstall")
-    _write_atomic(path, _dump(wanted))
-    return True, saved
+    return True, _put_without_ours(state, path, wanted, adapter.NAME)
 
 
 def restore_backup(state, path, adapter=claude):
@@ -333,4 +443,4 @@ def _without_others(data, adapter, script):
     others = adapter.other_states(parsed, script) if isinstance(parsed, dict) else []
     if not others:
         return data, []
-    return _dump(adapter.without_others(parsed, script)), others
+    return _dump(adapter.without_others(parsed, script), data), others

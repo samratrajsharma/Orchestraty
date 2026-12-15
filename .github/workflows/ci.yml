@@ -256,7 +256,7 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: "1"
           ORCH_TS_REQUIRED: "1"
-        run: python -m pytest tests/test_typescript_compiler.py tests/test_typescript.py tests/test_dts.py tests/test_tsimports.py
+        run: python -m pytest tests/test_typescript_compiler.py tests/test_typescript.py tests/test_dts.py tests/test_tsimports.py tests/test_ts_sample.py
 
       # The compiler npm ci installed is ignored and expected; nothing else may be left.
       - name: Check that the tests left no files behind

@@ -95,8 +95,8 @@ def describe(p, md_path, packet_chars):
         lines.append(f"  with the packet ({packet_chars} characters, {md_path}) on its standard input")
     else:
         message = p["agent"][-1]
-        shown = (f"<the packet: {len(message)} characters of {md_path}>" if "\n" in message or len(message) > 200
-                 else _quote(message))
+        packet = message != _pointer(md_path) and ("\n" in message or len(message) > 200)
+        shown = f"<the packet: {len(message)} characters of {md_path}>" if packet else _quote(message)
         lines.append("  " + " ".join(_quote(a) for a in p["agent"][:-1]) + " " + shown)
         lines.append("  in the foreground, in this terminal. Nothing is passed but the first message: the agent "
                      "keeps its own permissions and model settings.")
