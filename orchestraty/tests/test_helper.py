@@ -151,3 +151,21 @@ def test_note_text():
     assert helper.note_text(notes.stop_output("x")) == "x"
     assert helper.note_text(b'{"reason": "r"}') == "r" and helper.note_text(b"[1]") is None
     assert helper.note_text("plain words\n".encode()) == "plain words"
+
+
+@pytest.mark.parametrize("cwd, state", [(None, None), (42, None), ("wt\0x", None), ("wt", 42), ("wt", b"\0")])
+def test_a_bad_folder_or_state_never_raises_and_every_call_is_none(cwd, state, hook_script):
+    """As documented: the helper never raises into the agent's loop, its constructor included;
+    a session it cannot place answers None to every call, and records nothing."""
+    from orchestraty.helper import Orchestraty
+    orch = Orchestraty(agent="mybot", cwd=cwd, state=state)
+    assert orch.start() is None and orch.before_write("a.py") is None and orch.after_write("a.py") is None
+    assert orch.end_turn() is None and orch.end() is None
+    assert not os.path.exists(os.path.join(os.path.dirname(os.path.dirname(str(hook_script))), "spool"))
+
+
+def test_the_agent_name_keeps_ascii_letters_digits_dash_and_underscore_to_32_characters():
+    from orchestraty.helper import agent_name
+    assert agent_name("my boté-2_x日!") == "helper-mybot-2_x"            # as the docs say
+    assert agent_name("b" * 40) == "helper-" + "b" * 25 and len(agent_name("b" * 40)) == 32
+    assert agent_name("é日") == "helper-agent"

@@ -105,7 +105,7 @@ def collect(state, include_ended=False, now=None, with_lines=False):
     only: never in status.json, a note or an MCP answer)."""
     now = time.time() if now is None else now
     cfg = config.load(state)
-    data = {"schema": STATUS_SCHEMA, "coordinator": _coordinator(state, now), "repositories": []}
+    data = {"schema": STATUS_SCHEMA, "as_of": _iso(now), "coordinator": _coordinator(state, now), "repositories": []}
     sessions_by_repo, repo_rows, changes, findings, declared, claimed, every = {}, {}, {}, {}, {}, {}, {}
     teams, planned = {}, {}
     if os.path.exists(state.record):

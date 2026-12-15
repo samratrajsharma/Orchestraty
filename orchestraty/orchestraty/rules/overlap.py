@@ -39,9 +39,10 @@ it while that copy's graph is not known. Calls made at module level, outside any
 
 For TypeScript (``orch ts on``), the changes are those of a module's exports (``livemap.typescript``)
 and a use needs import evidence: a file of the other session's copy that imports the export (or
-a module re-exporting it) and names it. Which of those uses are calls is not resolved, so an O3
-or O4 about TypeScript is medium, never strong, and says so (``heuristic``); O6 does not run for
-it.
+a module re-exporting it) and names it, in a way the change can break (a change to one method of
+a class counts only in a file that names that method); an export removed also breaks a file that
+re-exports it by name. Which of those uses are calls is not resolved, so an O3 or O4 about
+TypeScript is medium, never strong, and says so (``heuristic``); O6 does not run for it.
 
 O5 compares the routes of each session's copy of the code with its base commit's
 (``livemap.routes``: FastAPI, Flask and Django routes, from the engine). A route is one app's
@@ -57,7 +58,8 @@ or class (``path::name``; a bare name a declaration of several files gave is not
 a declared file whose functions the declaration names stands for those functions only). Two
 items overlap when one path is the other or holds it, unless both name functions and those
 differ. The finding is about the narrower item, the function where there is one, and
-says how each session named it: ``claimed`` over ``declared``.
+says how each session named it: ``claimed`` over ``declared``; where a session named a broader
+item (a claimed folder holding a declared file), the finding names that item too.
 
 Across people, a teammate's branch (a session of agent ``team``: no working copy here) is one
 of ``others``. Two of them are never compared with each other, and a pair ``apart`` says one
@@ -307,11 +309,22 @@ def same_route(a, b, routes):
 
 
 def _ts_uses(change, sym, imports):
-    """{file: [{"symbol": file, "lines"}]} of the files that import a TypeScript export and use it."""
+    """({file: [{"symbol": file, "lines"}]}, {file: the breaking reasons its uses run into}) for the
+    files that import a TypeScript export and use it in a way `change` can break: every use, with
+    no reasons, when the change does not say which uses it breaks."""
     module, name = sym.split("::", 1)
     if imports is None or name == "*":
-        return {}
-    return {path: [{"symbol": path, "lines": lines}] for path, lines in imports.uses(module, name).items()}
+        return {}, {}
+    removed = change.kind == "removed"                   # a re-export by name breaks as well
+    if not change.breaks:
+        found = imports.uses(module, name, removed=removed)
+        return {path: [{"symbol": path, "lines": lines}] for path, lines in found.items()}, {p: set() for p in found}
+    lines, why = {}, {}
+    for reason, conditions in change.breaks.items():
+        for path, found in imports.uses(module, name, conditions, removed=removed).items():
+            lines.setdefault(path, set()).update(found)
+            why.setdefault(path, set()).add(reason)
+    return {path: [{"symbol": path, "lines": sorted(found)}] for path, found in sorted(lines.items())}, why
 
 
 def contract_uses(changer, user, views, graphs, ts_uses=None, latent=True):
@@ -333,7 +346,7 @@ def contract_uses(changer, user, views, graphs, ts_uses=None, latent=True):
         if typescript:
             if imports is None and ts_uses is not None:
                 imports = ts_uses(user)
-            by_file = _ts_uses(change, target, imports)
+            by_file, why = _ts_uses(change, target, imports)
         else:
             if graph is None:
                 graph = graphs(user)
@@ -358,7 +371,7 @@ def contract_uses(changer, user, views, graphs, ts_uses=None, latent=True):
                     continue
                 latent_left -= 1
             rule = "O4" if removed else "O3"
-            reasons = list(change.reasons) if typescript else _reasons(change, why[path])
+            reasons = _reasons(change, why[path])
             if gone:
                 reasons.append(f"no longer importable from {_file_of(target)}")
             detail = {"symbol": target, "kind": change.kind, "moved_to": sym if change.moved_from else "",
@@ -410,7 +423,7 @@ def _within(path, folder):
 
 def _meet(x, y):
     """The narrower of two planned items when they overlap, else None. An item: {"path", "symbol",
-    "how"}; a function's path is its file."""
+    "how", "kind"}; a function's path is its file."""
     if x["symbol"] and y["symbol"]:
         return x if x["symbol"] == y["symbol"] else None
     if _within(x["path"], y["path"]):
@@ -420,25 +433,36 @@ def _meet(x, y):
     return None
 
 
+def _same_item(x, y):
+    return (x["path"], x["symbol"]) == (y["path"], y["symbol"])
+
+
 def declared_work(a, b, planned):
-    """O7: the items `a` and `b` both declared or claimed. `planned`: {session id: [item]}."""
+    """O7: the items `a` and `b` both declared or claimed. `planned`: {session id: [item]}. Each
+    session is named by one of its items that met: a claimed one over a declared one, then the
+    item the finding is about. Where that item is broader (a claimed folder that holds a declared
+    file, say), the finding keeps it in ``named``, so its notes can say what that session named."""
     met = {}
     for x in planned.get(a, ()):
         for y in planned.get(b, ()):
             item = _meet(x, y)
             if item is None:
                 continue
-            what = item["symbol"] or item["path"]
-            how, until = met.setdefault(what, (item, {a: "declared", b: "declared"}, {}))[1:]
+            named = met.setdefault(item["symbol"] or item["path"], (item, {}))[1]
             for sid, z in ((a, x), (b, y)):
-                if z["how"] == "claimed":
-                    how[sid] = "claimed"
-                if z.get("until"):                       # a teammate's claim: when it ends, for the note
-                    until[sid] = z["until"]
-    for what, (item, how, until) in sorted(met.items()):
-        detail = {"what": what, "kind": "symbol" if item["symbol"] else "path", "how": how}
-        if until:
+                rank = (z["how"] == "claimed", _same_item(z, item))
+                if sid not in named or rank > (named[sid]["how"] == "claimed", _same_item(named[sid], item)):
+                    named[sid] = z
+    for what, (item, named) in sorted(met.items()):
+        detail = {"what": what, "kind": "symbol" if item["symbol"] else "path",
+                  "how": {sid: named[sid]["how"] for sid in (a, b)}}
+        until = {sid: z["until"] for sid, z in named.items() if z.get("until")}
+        if until:                                        # a teammate's claim: when it ends, for the note
             detail["until"] = until
+        broader = {sid: {"kind": z.get("kind") or ("symbol" if z["symbol"] else "path"), "path": z["path"],
+                         "symbol": z["symbol"]} for sid, z in named.items() if not _same_item(z, item)}
+        if broader:
+            detail["named"] = broader
         yield Finding(f"O7|{what}|{a}|{b}", "O7", MEDIUM, (a, b), symbol=item["symbol"], file=item["path"],
                       detail=detail)
 

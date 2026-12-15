@@ -191,3 +191,56 @@ def test_js_loc_matches_line_count():
     # loc must be count('\n')+1 (Python's convention), not len(splitlines())+1 (audit off-by-one).
     pf = parse_js("x.js", "const a=1;\nconst b=2;\nconst c=3;", "javascript")
     assert pf.loc == 3
+
+
+_ROUTE_FILES = {
+    "api/app.py": "from fastapi import APIRouter, FastAPI\n\napp = FastAPI()\nrouter = APIRouter(prefix='/v1')\n\n\n"
+                  "@router.get('/items/{item_id}')\ndef read(item_id: int):\n    return {'id': item_id}\n\n\n"
+                  "app.include_router(router)\n",
+    "web/views.py": "from flask import Blueprint, Flask\n\nbp = Blueprint('b', __name__, url_prefix='/b')\n\n\n"
+                    "@bp.route('/x', methods=['POST'])\ndef x():\n    return 'x'\n\n\napp = Flask(__name__)\n"
+                    "app.register_blueprint(bp)\n",
+}
+
+
+def test_parsing_leaves_nothing_for_the_cycle_collector(project_root):
+    """A parse frees its syntax tree as it returns: no reference cycle keeps it for the cycle
+    collector, which walks every tree that waits for it, again and again on a large index."""
+    import gc
+    files = sorted(project_root.glob("orch_engine/*.py")) + sorted((project_root / "sample_repo").glob("*.py"))
+    assert len(files) > 20
+    gc.collect()
+    was = gc.isenabled()
+    gc.disable()
+    try:
+        for path in files:
+            parse_file(path.relative_to(project_root).as_posix(), str(path))
+            assert gc.collect() == 0, path
+        for rel, text in _ROUTE_FILES.items():
+            assert parse_file(rel, None, text=text).routes
+            assert gc.collect() == 0, rel
+        parse_file("web/a.ts", None, text="import { b } from './b';\nexport function a() { return b(); }\n")
+        assert gc.collect() == 0
+    finally:
+        if was:
+            gc.enable()
+
+
+def test_bodies_are_hashed_as_deep_in_the_stack_as_they_always_were(monkeypatch):
+    """A body nested past the recursion limit gets its text hash instead, and where that limit
+    falls depends on the frames above the hashing: a method's are one more than a function's or
+    a class's (its class's), as they always were."""
+    import sys
+    from orch_engine import parsing
+    depths, real = {}, parsing._tree_hash
+
+    def spy(nodes, skip=None, fallback=""):
+        frame, n = sys._getframe(), 0
+        while frame is not None:
+            frame, n = frame.f_back, n + 1
+        depths[fallback.strip().splitlines()[0].split("(")[0].split(":")[0]] = n
+        return real(nodes, skip, fallback)
+
+    monkeypatch.setattr(parsing, "_tree_hash", spy)
+    parse_python("m.py", "X = 1\n\n\ndef f():\n    return 1\n\n\nclass C:\n    def m(self):\n        return 2\n")
+    assert depths["def m"] == depths["def f"] + 1 == depths["class C"] + 1 == depths["X = 1"] + 2, depths

@@ -108,6 +108,7 @@ def run_checks(idx, base: str, strict: bool = False, complexity_threshold: int =
         "moved": delta.get("symbols_moved", []),
         "complexity_regressions": complexity_regressions,
         "strict": strict,
+        "complexity_threshold": complexity_threshold,
         "failed": blocking,
     }
 
@@ -124,7 +125,8 @@ def _report(idx, res: dict) -> str:
             L.append(f"        {k}")
     if res["complexity_regressions"]:
         tag = "FAIL" if res["strict"] else "WARN"
-        L.append(f"{tag}  Complexity regressions (+{'>='}{5}) ({len(res['complexity_regressions'])}):")
+        L.append(f"{tag}  Complexity regressions (+>={res.get('complexity_threshold', 5)}) "
+                 f"({len(res['complexity_regressions'])}):")
         for c in res["complexity_regressions"]:
             L.append(f"        {c['file']}::{c['symbol']}  {c['from']} -> {c['to']}")
     if res.get("moved"):
@@ -132,7 +134,7 @@ def _report(idx, res: dict) -> str:
         for m in res["moved"]:
             L.append(f"        {m['from']} -> {m['to'].split('::')[0]}")
     if not (res["cycles_introduced"] or res["public_removed"] or res["complexity_regressions"]):
-        L.append(f"OK — no structural regressions vs {res['base']}.")
+        L.append(f"OK: no structural regressions vs {res['base']}.")
     L.append("")
     L.append("Result: " + ("FAIL" if res["failed"] else "PASS"))
     return "\n".join(L)
@@ -161,13 +163,13 @@ def main(argv=None) -> int:
     try:
         idx = build_index(repo, cfg, progress=lambda m: print(m, file=sys.stderr, flush=True), register=False)
     except Exception as e:  # noqa: BLE001 — not a folder, git refused the repository, etc.
-        print(f"check: error — could not index {repo!r}: {e}", file=sys.stderr)
+        print(f"check: error: could not index {repo!r}: {e}", file=sys.stderr)
         return 2
 
     try:
         res = run_checks(idx, args.base, strict=args.strict, complexity_threshold=args.complexity_threshold)
     except Exception as e:  # noqa: BLE001 — base ref missing, not a git repo, etc.
-        print(f"check: error — could not compare against {args.base!r}: {e}", file=sys.stderr)
+        print(f"check: error: could not compare against {args.base!r}: {e}", file=sys.stderr)
         return 2
 
     print(_report(idx, res))

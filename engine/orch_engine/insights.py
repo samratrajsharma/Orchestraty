@@ -61,13 +61,12 @@ def repo_insights(idx):
         if fan_in + fan_out:
             hubs.append({"file": nid, "imported_by": fan_in, "imports": fan_out,
                          "degree": fan_in + fan_out})
-    hubs.sort(key=lambda x: (x["degree"], x["imported_by"]), reverse=True)
+    hubs.sort(key=lambda x: (-x["degree"], -x["imported_by"], x["file"]))     # ties by name: one order
 
     syms = [n["data"] for n in g.nodes.values() if n["type"] == "symbol"]
     complex_top = [{"symbol": d["qualname"], "file": d["file"],
                     "complexity": d.get("complexity", 0)}
-                   for d in sorted(syms, key=lambda d: d.get("complexity", 0),
-                                   reverse=True)[:8]]
+                   for d in sorted(syms, key=lambda d: (-d.get("complexity", 0), d["file"], d["qualname"]))[:8]]
 
     reach = _reachable_symbols(idx)
     py_files = {p.file for p in py}

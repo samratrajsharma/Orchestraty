@@ -111,3 +111,21 @@ def test_db_map_ignores_markers_in_comments(build_repo):
     # A `mapped_column()` mentioned in a comment must not make a plain class an ORM model.
     repo = build_repo({"m.py": "class Note(Base):\n    # we used mapped_column() once\n    pass\n"})
     assert not any(m["model"] == "Note" for m in db_map(repo))
+
+
+def test_the_most_depended_on_files_come_in_one_order_whatever_the_graph_was_built_in(build_repo):
+    """Files that tie on how many import them come by name: a graph built in another order (as
+    a parse in another order builds it) lists them the same."""
+    idx = build_repo({"lib.py": "def f():\n    return 1\n",
+                      "b_user.py": "import lib\n", "c_user.py": "import lib\n", "a_user.py": "import lib\n"})
+    first = [h["file"] for h in repo_insights(idx)["hub_files"]]
+    assert first == ["lib.py", "a_user.py", "b_user.py", "c_user.py"]
+    idx.graph.nodes = dict(reversed(list(idx.graph.nodes.items())))
+    idx.memo.clear()
+    assert [h["file"] for h in repo_insights(idx)["hub_files"]] == first
+
+
+def test_the_agent_context_is_ascii(idx):
+    from orch_engine.context import generate
+    doc = generate(idx)
+    assert doc.isascii(), [line for line in doc.splitlines() if not line.isascii()][:3]

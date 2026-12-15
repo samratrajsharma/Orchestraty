@@ -81,6 +81,8 @@ def arg_shape(call):
             star = True
         else:
             positional += n
+    if not call.keywords:
+        return (positional, star, (), False)
     keywords = tuple(sorted(k.arg for k in call.keywords if k.arg is not None))
     double_star = any(k.arg is None for k in call.keywords)
     return (positional, star, keywords, double_star)
@@ -104,41 +106,88 @@ def _bind(table, name, binding):
 # docstring removed, and comments gone by construction. So reformatting, comment edits and
 # docstring edits never change it, while a logic change always does.
 _NORM_SKIP_FIELDS = frozenset(("kind", "type_comment"))
-_NORM_FIELDS = {}                # node class -> its fields, without the skipped ones
+_LEAF = object()                 # in _NORMS: a value that is not a node, written as its repr()
+_NORMS = {str: _LEAF, int: _LEAF, float: _LEAF, complex: _LEAF, bytes: _LEAF, bool: _LEAF,
+          type(...): _LEAF}      # value class -> the function that writes a node of it, or _LEAF
 
-
-def _norm(node, out, skip):
-    """Append a canonical text form of the AST node `node` to `out`. Fields that are None or
-    empty are left out, so a field a newer Python adds (type_params) changes nothing; a
-    string's u prefix (Constant.kind) is ignored. Nodes whose id() is in `skip` are left out."""
-    cls = node.__class__
-    fields = _NORM_FIELDS.get(cls)
-    if fields is None:
-        fields = _NORM_FIELDS[cls] = tuple(f for f in cls._fields if f not in _NORM_SKIP_FIELDS)
-    out.append(cls.__name__ + "(")
-    for name in fields:
-        value = getattr(node, name, None)
-        if value is None:
-            continue
-        if isinstance(value, ast.AST):
-            if name == "ctx":
-                out.append(value.__class__.__name__)       # Load, Store or Del: no fields
-            else:
-                out.append(name + "=")
-                _norm(value, out, skip)
-        elif value.__class__ is list:
-            if value:
-                out.append(name + "=[")
-                for item in value:
-                    if not isinstance(item, ast.AST):
-                        out.append(repr(item) + ",")
+# The canonical form of a node, written by a function made for its class from its fields
+# (_norm_function). For each field that is not None: a node as "name=" and its own form, but a
+# context (ctx: Load, Store, Del) as its class name alone; a non-empty list as "name=[", each
+# item and a comma, "]", where an item that is not a node is its repr() and a node whose id()
+# is in `skip` is left out; anything else as "name=" and its repr(). The whole node is
+# "Class(" and its fields and ")". Each node is written by a call of its own, so a tree too
+# deep to walk raises RecursionError from the same depth as a walk always did.
+_NORM_FIELD = """
+    v = node.{field}
+    if v is not None:
+        c = v.__class__
+        if c is list:
+            if v:
+                append({list_prefix!r})
+                for item in v:
+                    fn = get(item.__class__) or make(item.__class__)
+                    if fn is leaf:
+                        append(repr(item) + ",")
                     elif skip is None or id(item) not in skip:
-                        _norm(item, out, skip)
-                        out.append(",")
-                out.append("]")
+                        fn(item, append, skip)
+                        append(",")
+                append("]")
         else:
-            out.append(name + "=" + repr(value))
-    out.append(")")
+            fn = get(c) or make(c)
+            if fn is leaf:
+                append({prefix!r} + repr(v))
+            else:
+                {node}
+"""
+
+
+# The commonest nodes written whole when their fields hold what the parser puts there: the same
+# text as field by field, in the same call (so with the same depth), with the same repr() calls.
+_CONTEXTS = frozenset((ast.Load, ast.Store, ast.Del))
+_NORM_WHOLE = {
+    ("Name", ("id", "ctx")): """
+    i, x = node.id, node.ctx
+    if i.__class__ is str and x.__class__ in contexts:
+        append("Name(id=" + repr(i) + x.__class__.__name__ + ")")
+        return""",
+    ("Constant", ("value", "kind")): """
+    v = node.value
+    if v is None:
+        append("Constant()")
+        return
+    if get(v.__class__) is leaf:
+        append("Constant(value=" + repr(v) + ")")
+        return""",
+}
+
+
+def _norm_function(cls):
+    """The function that writes a node of class `cls` in canonical form (see above) by calling
+    append(text), or _LEAF for a class that is not a node; made once and kept in _NORMS."""
+    if not issubclass(cls, ast.AST):
+        _NORMS[cls] = _LEAF
+        return _LEAF
+    source = ["def norm(node, append, skip, get=_NORMS.get, make=_norm_function, leaf=_LEAF, contexts=_CONTEXTS):"]
+    whole = _NORM_WHOLE.get((cls.__name__, cls._fields)) if cls.__module__ == "ast" else None
+    if whole:
+        source.append(whole)
+    source.append("    append(%r)" % (cls.__name__ + "("))
+    for field in cls._fields:
+        if field in _NORM_SKIP_FIELDS:
+            continue
+        node = "append(c.__name__)" if field == "ctx" else "append(%r)\n                fn(v, append, skip)" % (
+            field + "=")
+        source.append(_NORM_FIELD.format(field=field, list_prefix=field + "=[", prefix=field + "=", node=node))
+    source.append("    append(')')")
+    namespace = {"_NORMS": _NORMS, "_norm_function": _norm_function, "_LEAF": _LEAF, "_CONTEXTS": _CONTEXTS}
+    exec(compile("\n".join(source), "<orch_engine.parsing normaliser of %s>" % cls.__name__, "exec"), namespace)
+    _NORMS[cls] = namespace["norm"]
+    return _NORMS[cls]
+
+
+for _cls in list(vars(ast).values()):            # the parser's node classes, made at import
+    if isinstance(_cls, type) and issubclass(_cls, ast.AST) and _cls.__module__ == "ast":
+        _norm_function(_cls)
 
 
 def _digest(text):
@@ -146,13 +195,14 @@ def _digest(text):
 
 
 def _tree_hash(nodes, skip=None, fallback=""):
-    """Hash of a list of statements in canonical form (see _norm)."""
+    """Hash of a list of statements in canonical form (see _norm_function)."""
     out = ["["]
+    append = out.append
     try:
         for item in nodes:
             if skip is None or id(item) not in skip:
-                _norm(item, out, skip)
-                out.append(",")
+                (_NORMS.get(item.__class__) or _norm_function(item.__class__))(item, append, skip)
+                append(",")
     except RecursionError:
         # pathologically deep nesting: the text without whitespace stands in for the tree
         return _digest("text:" + "".join(fallback.split()))
@@ -221,8 +271,11 @@ def _class_signature(node):
     return sig
 
 
+_SIGNATURE_JSON = json.JSONEncoder(sort_keys=True)     # json.dumps(..., sort_keys=True) without making one a call
+
+
 def _sig_hash(signature):
-    return _digest(json.dumps(signature, sort_keys=True)) if signature else ""
+    return _digest(_SIGNATURE_JSON.encode(signature)) if signature else ""
 
 
 def _class_statements(node):
@@ -335,49 +388,54 @@ def _stored_names(stmt):
     return []
 
 
+def _count_stores(stores, names):
+    for name in names:
+        stores[name] = stores.get(name, 0) + 1
+
+
+def _visit_module_scope(stmts, pkg, scope):
+    """_module_scope's walk over module-level statements and the suites of compound ones. A
+    function of the module, not a closure: a recursive closure is a reference cycle, which
+    would keep the syntax tree alive for the cycle collector."""
+    bindings, stars, defs, assigned, stores, lines = scope
+    for stmt in stmts:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            defs.add(stmt.name)
+            _count_stores(stores, [stmt.name])
+        elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            for name, b in _import_binds(stmt, pkg):
+                if name == "*":
+                    if b not in stars:
+                        stars.append(b)
+                else:
+                    _bind(bindings, name, b)
+                    lines.setdefault(name, stmt.lineno)
+                    _count_stores(stores, [name])
+        elif isinstance(stmt, _BLOCK_STMTS):
+            names = []
+            if isinstance(stmt, (ast.For, ast.AsyncFor)):
+                names = _names_in(stmt.target)
+            elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                names = [n for item in stmt.items if item.optional_vars is not None
+                         for n in _names_in(item.optional_vars)]
+            names += [h.name for h in getattr(stmt, "handlers", []) if h.name]
+            assigned.update(names)
+            _count_stores(stores, names)
+            for suite in _block_suites(stmt):
+                _visit_module_scope(suite, pkg, scope)
+        else:
+            names = _stored_names(stmt)
+            assigned.update(names)
+            _count_stores(stores, names)
+
+
 def _module_scope(tree, pkg):
     """What names mean at module level: import bindings, star imports, the top-level defs
     and classes, other assigned names, and how often each name is bound. A name both
     imported and bound another way (a def, an assignment, or an import of something else)
     is ambiguous."""
     bindings, stars, defs, assigned, stores, lines = {}, [], set(), set(), {}, {}
-
-    def store(names):
-        for name in names:
-            stores[name] = stores.get(name, 0) + 1
-
-    def visit(stmts):
-        for stmt in stmts:
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                defs.add(stmt.name)
-                store([stmt.name])
-            elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
-                for name, b in _import_binds(stmt, pkg):
-                    if name == "*":
-                        if b not in stars:
-                            stars.append(b)
-                    else:
-                        _bind(bindings, name, b)
-                        lines.setdefault(name, stmt.lineno)
-                        store([name])
-            elif isinstance(stmt, _BLOCK_STMTS):
-                names = []
-                if isinstance(stmt, (ast.For, ast.AsyncFor)):
-                    names = _names_in(stmt.target)
-                elif isinstance(stmt, (ast.With, ast.AsyncWith)):
-                    names = [n for item in stmt.items if item.optional_vars is not None
-                             for n in _names_in(item.optional_vars)]
-                names += [h.name for h in getattr(stmt, "handlers", []) if h.name]
-                assigned.update(names)
-                store(names)
-                for suite in _block_suites(stmt):
-                    visit(suite)
-            else:
-                names = _stored_names(stmt)
-                assigned.update(names)
-                store(names)
-
-    visit(tree.body)
+    _visit_module_scope(tree.body, pkg, (bindings, stars, defs, assigned, stores, lines))
     for name in bindings:
         if name in defs or name in assigned:
             bindings[name] = AMBIGUOUS
@@ -455,72 +513,112 @@ def _note_operand(node, operands):
                 operands[id(call)] = family
 
 
+class _Enter:
+    """On _scan_function's stack, below a nested scope's body: once the body is walked, the
+    walk is in `scope` again."""
+    __slots__ = ("scope",)
+
+    def __init__(self, scope):
+        self.scope = scope
+
+
+# What _scan_function does with a node of each class besides walking its children (None: only that)
+(_S_NAME, _S_OPERAND, _S_CALL, _S_BRANCH, _S_HANDLER, _S_BOOLOP, _S_COMPREHENSION, _S_SCOPE, _S_LAMBDA,
+ _S_CLASS, _S_IMPORT, _S_GLOBAL, _S_NONLOCAL, _S_MATCH_NAME, _S_MATCH_REST, _S_ENTER) = range(16)
+_SCAN = {ast.Name: _S_NAME, ast.BinOp: _S_OPERAND, ast.UnaryOp: _S_OPERAND, ast.Call: _S_CALL,
+         ast.ExceptHandler: _S_HANDLER, ast.BoolOp: _S_BOOLOP, ast.comprehension: _S_COMPREHENSION,
+         ast.FunctionDef: _S_SCOPE, ast.AsyncFunctionDef: _S_SCOPE, ast.Lambda: _S_LAMBDA,
+         ast.ClassDef: _S_CLASS, ast.Import: _S_IMPORT, ast.ImportFrom: _S_IMPORT, ast.Global: _S_GLOBAL,
+         ast.Nonlocal: _S_NONLOCAL, ast.MatchAs: _S_MATCH_NAME, ast.MatchStar: _S_MATCH_NAME,
+         ast.MatchMapping: _S_MATCH_REST, _Enter: _S_ENTER}
+_SCAN.update((cls, _S_BRANCH) for cls in _BRANCHES if cls is not ast.ExceptHandler)
+
+
 def _scan_function(node, pkg):
     """One walk over a function's BODY: its Call nodes in source order, each with the scope
     it is made in, its cyclomatic complexity, and its own scope. A nested function, lambda
     or class opens a scope of its own, so what it binds never changes what a name means
     outside it; comprehensions share their scope, so a name bound in one counts as local to
-    it, which can only hide an edge."""
+    it, which can only hide an edge.
+
+    The walk is depth first from the last statement: each node's children are pushed in the
+    order of its fields and taken from the end, so calls that start at one place (f()() and
+    f()) keep that order through the sort. A nested scope's body is walked in its own scope,
+    then the parts evaluated around it (decorators, defaults, annotations, bases) in the
+    enclosing one; an _Enter on the stack restores that scope when the body is done."""
     root = _Scope()
     for p in _params(node.args):
         root.store(p)
     calls, c, operands = [], 1, {}
-    stack = [(n, root) for n in node.body]
+    sc = root
+    stack = list(node.body)
+    pop, push = stack.pop, stack.append
+    scan, child_fields, AST, Load = _SCAN, _CHILD_FIELDS, ast.AST, ast.Load
     while stack:
-        n, sc = stack.pop()
+        n = pop()
         cls = n.__class__
-        if cls is ast.Name:
-            if n.ctx.__class__ is not ast.Load:
-                sc.store(n.id)
-            continue                                  # no child nodes besides its context
-        if cls is ast.BinOp or cls is ast.UnaryOp:
-            _note_operand(n, operands)
-        if cls is ast.Call:
-            calls.append((n, sc))
-        elif cls in _BRANCHES:
-            c += 1
-            if cls is ast.ExceptHandler and n.name:
-                sc.store(n.name)
-        elif cls is ast.BoolOp:
-            c += len(n.values) - 1
-        elif cls is ast.comprehension:
-            c += 1 + len(n.ifs)
-        elif cls in _SCOPES:
-            if cls is not ast.Lambda:
-                sc.store(n.name)
-            inner = _Scope(sc, is_class=cls is ast.ClassDef)
-            if cls is not ast.ClassDef:
-                for p in _params(n.args):
-                    inner.store(p)
-            stack.extend((x, sc) for x in _outer_parts(n))
-            stack.extend((x, inner) for x in (n.body if isinstance(n.body, list) else [n.body]))
-            continue
-        elif cls in _IMPORTS:
-            for name, b in _import_binds(n, pkg):
-                if name != "*":
-                    _bind(sc.imports, name, b)
-            continue
-        elif cls is ast.Global:
-            sc.glob.update(n.names)
-            continue
-        elif cls is ast.Nonlocal:
-            sc.nonlocal_.update(n.names)
-            continue
-        elif cls is ast.MatchAs or cls is ast.MatchStar:
-            if n.name:
-                sc.store(n.name)
-        elif cls is ast.MatchMapping:
-            if n.rest:
+        what = scan.get(cls)
+        if what is not None:
+            if what == _S_NAME:
+                if n.ctx.__class__ is not Load:
+                    sc.store(n.id)
+                continue                              # no child nodes besides its context
+            if what == _S_CALL:
+                calls.append((n, sc))
+            elif what == _S_OPERAND:
+                _note_operand(n, operands)
+            elif what == _S_BRANCH:
+                c += 1
+            elif what == _S_ENTER:
+                sc = n.scope
+                continue
+            elif what == _S_BOOLOP:
+                c += len(n.values) - 1
+            elif what == _S_COMPREHENSION:
+                c += 1 + len(n.ifs)
+            elif what == _S_HANDLER:
+                c += 1
+                if n.name:
+                    sc.store(n.name)
+            elif what == _S_SCOPE or what == _S_LAMBDA or what == _S_CLASS:
+                if what != _S_LAMBDA:
+                    sc.store(n.name)
+                inner = _Scope(sc, is_class=what == _S_CLASS)
+                if what != _S_CLASS:
+                    for p in _params(n.args):
+                        inner.store(p)
+                stack.extend(_outer_parts(n))
+                push(_Enter(sc))
+                stack.extend(n.body if n.body.__class__ is list else [n.body])
+                sc = inner
+                continue
+            elif what == _S_IMPORT:
+                for name, b in _import_binds(n, pkg):
+                    if name != "*":
+                        _bind(sc.imports, name, b)
+                continue
+            elif what == _S_GLOBAL:
+                sc.glob.update(n.names)
+                continue
+            elif what == _S_NONLOCAL:
+                sc.nonlocal_.update(n.names)
+                continue
+            elif what == _S_MATCH_NAME:
+                if n.name:
+                    sc.store(n.name)
+            elif n.rest:                              # _S_MATCH_REST
                 sc.store(n.rest)
-        fields = _CHILD_FIELDS.get(cls)
+        fields = child_fields.get(cls)
         if fields is None:
-            fields = _CHILD_FIELDS[cls] = tuple(f for f in cls._fields if f != "ctx")
+            fields = child_fields[cls] = tuple(f for f in cls._fields if f != "ctx")
         for f in fields:
             v = getattr(n, f, None)
             if v.__class__ is list:
-                stack.extend((x, sc) for x in v if isinstance(x, ast.AST))
-            elif isinstance(v, ast.AST):
-                stack.append((v, sc))
+                for x in v:
+                    if isinstance(x, AST):
+                        push(x)
+            elif isinstance(v, AST):
+                push(v)
     calls.sort(key=lambda pair: (pair[0].lineno, pair[0].col_offset))
     return calls, c, root, operands
 
@@ -707,9 +805,20 @@ _BLOCK_STMTS = (ast.If, ast.Try, ast.With, ast.AsyncWith,
                 ast.For, ast.AsyncFor, ast.While)
 
 
+_SUITES = {}                     # statement class -> (its fields of body, orelse, finalbody; "handlers", "cases" or None)
+
+
+def _suites_of(cls):
+    """Which of a statement class's fields can hold suites, so a walk asks only for those."""
+    fields = getattr(cls, "_fields", ())
+    found = _SUITES[cls] = (tuple(a for a in ("body", "orelse", "finalbody") if a in fields),
+                            "handlers" if "handlers" in fields else "cases" if "cases" in fields else None)
+    return found
+
+
 def _block_suites(node):
     suites = []
-    for attr in ("body", "orelse", "finalbody"):
+    for attr in (_SUITES.get(node.__class__) or _suites_of(node.__class__))[0]:
         v = getattr(node, attr, None)
         if isinstance(v, list):
             suites.append(v)
@@ -723,15 +832,18 @@ def _statements(body):
     """Every statement in a body, at any depth: the suites of compound statements, function
     and class bodies included. Expressions are never entered, so this is cheap."""
     stack = list(body)
+    suites = _SUITES
     while stack:
         s = stack.pop()
         yield s
-        for attr in ("body", "orelse", "finalbody"):
+        lists, parts = suites.get(s.__class__) or _suites_of(s.__class__)
+        for attr in lists:
             v = getattr(s, attr, None)
             if v.__class__ is list:
                 stack.extend(v)
-        for part in getattr(s, "handlers", ()) or getattr(s, "cases", ()):
-            stack.extend(part.body)
+        if parts is not None:
+            for part in getattr(s, parts, ()):
+                stack.extend(part.body)
 
 
 def _module_defs(body):
@@ -753,32 +865,35 @@ def _assigned_kinds(stmts):
     constructors count, so a `d = {}` literal never gives `d` a class; the graph also requires
     the name to be a real repo CLASS, so factory functions and builtins produce no edge."""
     out = {}
-
-    def kind_of(value, annotation=None):
-        if value is None:
-            return annotation.id if isinstance(annotation, ast.Name) else "other"
-        if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
-            return value.func.id
-        if isinstance(value, ast.Constant) and value.value is None:
-            return "None"
-        return "other"
-
-    def visit(body):
-        for s in body:
-            if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                continue
-            if isinstance(s, ast.Assign):
-                for tgt in s.targets:
-                    if isinstance(tgt, ast.Name):
-                        out.setdefault(tgt.id, []).append(kind_of(s.value))
-            elif isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name):
-                out.setdefault(s.target.id, []).append(kind_of(s.value, s.annotation))
-            elif isinstance(s, _BLOCK_STMTS):
-                for suite in _block_suites(s):
-                    visit(suite)
-
-    visit(stmts)
+    _visit_assigned(stmts, out)
     return out
+
+
+def _assigned_kind(value, annotation=None):
+    """What one assignment to a name holds, for _assigned_kinds."""
+    if value is None:
+        return annotation.id if isinstance(annotation, ast.Name) else "other"
+    if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
+        return value.func.id
+    if isinstance(value, ast.Constant) and value.value is None:
+        return "None"
+    return "other"
+
+
+def _visit_assigned(body, out):
+    """_assigned_kinds' walk (a function of the module, so no reference cycle holds the tree)."""
+    for s in body:
+        if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(s, ast.Assign):
+            for tgt in s.targets:
+                if isinstance(tgt, ast.Name):
+                    out.setdefault(tgt.id, []).append(_assigned_kind(s.value))
+        elif isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name):
+            out.setdefault(s.target.id, []).append(_assigned_kind(s.value, s.annotation))
+        elif isinstance(s, _BLOCK_STMTS):
+            for suite in _block_suites(s):
+                _visit_assigned(suite, out)
 
 
 def _known_classes(kinds, stores):
@@ -810,6 +925,17 @@ def _param_types(node):
     return out
 
 
+def _add_methods(add_symbol, cls, qual):
+    """parse_python's symbols for a class's methods, which follow the class. add_symbol does not
+    call itself for them: a recursive closure is a reference cycle, which would keep the syntax
+    tree for the cycle collector. This call stands where that one stood, so a method is hashed
+    with as many frames above it as before: a body nested past the recursion limit falls back
+    to its text hash exactly where it did."""
+    for b in cls.body:
+        if isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            add_symbol(b, qual + ".", parent=qual)
+
+
 def parse_python(rel_path, source):
     pf = ParsedFile(file=rel_path, language="python", text=source,
                     loc=source.count("\n") + 1)
@@ -833,7 +959,8 @@ def parse_python(rel_path, source):
     pkg = rel_path[:-3].replace(os.sep, "/").split("/")[:-1] if rel_path.endswith(".py") else []
     mods = set()        # module-level imports (display + graph resolution)
     targets = set()     # from-import name candidates (graph file-matching only)
-    for n in _statements(tree.body):                    # imports are statements, never expressions
+    statements = list(_statements(tree.body))           # every statement at any depth, for the route facts too
+    for n in statements:                                # imports are statements, never expressions
         if isinstance(n, ast.Import):
             for a in n.names:
                 mods.add(a.name)                        # absolute: import a.b.c -> "a.b.c"
@@ -853,7 +980,7 @@ def parse_python(rel_path, source):
     pf.bindings = mscope["bindings"]
     pf.binding_lines = mscope["binding_lines"]
     from .routes import file_facts              # here, not at the top: routes reads this module's helpers
-    pf.routes = file_facts(tree, mscope, pkg, source)
+    pf.routes = file_facts(tree, mscope, pkg, source, statements)
     pf.star_imports = list(mscope["stars"])
     pf.assigned = sorted(mscope["assigned"])
     module_types = _known_classes(_assigned_kinds(tree.body), mscope["stores"])  # `_MODEL = Detector()`
@@ -896,14 +1023,13 @@ def parse_python(rel_path, source):
         )
         pf.symbols.append(sym)
         groups.setdefault(base_qual, []).append((sym, node))
-        if is_class:
-            for b in node.body:
-                if isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    add_symbol(b, qual + ".", parent=qual)
+        return qual
 
     defs = list(_module_defs(tree.body))
     for node in defs:
-        add_symbol(node, "", parent=None)
+        qual = add_symbol(node, "", parent=None)
+        if isinstance(node, ast.ClassDef):
+            _add_methods(add_symbol, node, qual)
     for cls in [x for x in pf.symbols if x.kind == "class"]:
         cls.complexity = sum(m.complexity for m in pf.symbols
                              if m.parent == cls.qualname) or 1
@@ -965,40 +1091,48 @@ _JS_CALL = re.compile(r"([A-Za-z_$][\w$.]*)\s*\(")
 _JS_NORM = re.compile(r"""("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|//[^\n]*|/\*.*?\*/|\s+""", re.S)
 
 
+_JS_OPENS = re.compile(r"//|/\*|['\"`]")
+_JS_STRING_BODY = {q: re.compile(r"[^%s\\]*(?:\\.[^%s\\]*)*" % (q, q), re.S) for q in "'\"`"}
+
+
+def _blank(text):
+    """`text` with every character but a newline made a space."""
+    return "\n".join(" " * len(part) for part in text.split("\n"))
+
+
 def _js_mask(source):
     """Replace string/comment CONTENT with spaces (newlines preserved) so declaration
     scanning never fires inside a comment or string literal, while byte offsets and line
-    numbers stay exact."""
-    out = list(source)
-    i, n = 0, len(source)
-    st = None  # None | "//" | "/*" | "'" | '"' | '`'
+    numbers stay exact. A // comment keeps its //; a /* comment is blanked whole; a string or
+    template keeps its quotes, and a backslash in it takes the next character along (a quote,
+    a newline) whatever it is. The text between them is copied as it is."""
+    out, i, n = [], 0, len(source)
     while i < n:
-        c = source[i]; nxt = source[i + 1] if i + 1 < n else ""
-        if st is None:
-            if c == "/" and nxt == "/":
-                st = "//"; i += 2; continue
-            if c == "/" and nxt == "*":
-                st = "/*"; out[i] = out[i + 1] = " "; i += 2; continue
-            if c in "'\"`":
-                st = c; i += 1; continue
-            i += 1; continue
-        if st == "//":
-            if c == "\n": st = None
-            else: out[i] = " "
-            i += 1; continue
-        if st == "/*":
-            if c == "*" and nxt == "/": out[i] = out[i + 1] = " "; st = None; i += 2; continue
-            if c != "\n": out[i] = " "
-            i += 1; continue
-        # inside a string/template
-        if c == "\\" and st in "'\"`":
-            out[i] = " ";
-            if i + 1 < n and source[i + 1] != "\n": out[i + 1] = " "
-            i += 2; continue
-        if c == st:
-            st = None; i += 1; continue
-        if c != "\n": out[i] = " "
-        i += 1
+        m = _JS_OPENS.search(source, i)
+        if m is None:
+            out.append(source[i:])
+            break
+        j = m.start()
+        out.append(source[i:j])
+        opened = m.group()
+        if opened == "//":                              # to the end of its line, which stays
+            end = source.find("\n", j + 2)
+            if end == -1:
+                end = n
+            out.append("//" + " " * (end - j - 2))
+        elif opened == "/*":
+            end = source.find("*/", j + 2)
+            end = n if end == -1 else end + 2
+            out.append(_blank(source[j:end]))
+        else:
+            end = _JS_STRING_BODY[opened].match(source, j + 1).end()
+            if end < n and source[end] == "\\":          # a backslash that ends the text
+                end += 1
+            out.append(opened + _blank(source[j + 1:end]))
+            if end < n:                                 # the closing quote
+                out.append(opened)
+                end += 1
+        i = end
     return "".join(out)
 
 
@@ -1014,23 +1148,22 @@ def _brace_span(masked, open_brace):
     return len(masked)
 
 
-def _line_of(source, pos):
-    return source.count("\n", 0, pos) + 1
+_JS_BRANCH_WORDS = re.compile(r"\b(?:if|for|while|case|catch)\b")   # whole words: no two of them overlap
+_JS_TERNARY = re.compile(r"(?<![?])\?(?![.?])")
 
 
 def _js_complexity(masked_body):
-    c = 1
-    for kw in ("if", "for", "while", "case", "catch"):
-        c += len(re.findall(r"\b" + kw + r"\b", masked_body))
+    c = 1 + len(_JS_BRANCH_WORDS.findall(masked_body))
     c += masked_body.count("&&") + masked_body.count("||") + masked_body.count("??")
-    c += len(re.findall(r"(?<![?])\?(?![.?])", masked_body))   # ternary ?
+    c += len(_JS_TERNARY.findall(masked_body))   # ternary ?
     return max(1, c)
 
 
 def _js_text_hash(text):
     """Hash of a symbol's text with comments and whitespace removed, string contents kept.
-    A reformat that changes tokens (added parentheses, a trailing comma) still shows."""
-    return _digest(_JS_NORM.sub(lambda m: m.group(1) or "", text))
+    A reformat that changes tokens (added parentheses, a trailing comma) still shows. (The
+    template keeps a string, group 1, and gives "" where that group took no part.)"""
+    return _digest(_JS_NORM.sub(r"\1", text))
 
 
 def _js_items(clause):
@@ -1125,7 +1258,7 @@ def parse_js(rel_path, source, language):
             continue
         body_end = _brace_span(masked, brace)
         class_spans.append((m.start(), body_end))
-        s0, s1 = _line_of(source, m.start()), _line_of(source, body_end)
+        s0, s1 = line_at(m.start()), line_at(body_end)
         spans.append((s0, s1))
         cls = Symbol(
             id=f"{rel_path}::{cname}", name=cname, qualname=cname, kind="class",
@@ -1143,7 +1276,7 @@ def parse_js(rel_path, source, language):
             mpos = brace + 1 + mm.start(1)
             mbrace = brace + 1 + mm.end() - 1     # the '{' captured at end of _JS_METHOD
             mend = _brace_span(masked, mbrace)
-            ms0, ms1 = _line_of(source, mpos), _line_of(source, mend)
+            ms0, ms1 = line_at(mpos), line_at(mend)
             method_lines.update(range(ms0, ms1 + 1))
             mcode = "\n".join(lines[ms0 - 1:ms1])
             meth = Symbol(
@@ -1168,7 +1301,7 @@ def parse_js(rel_path, source, language):
         if brace == -1 or brace - m.end() > 400:
             continue
         bend = _brace_span(masked, brace)
-        s0, s1 = _line_of(source, m.start()), _line_of(source, bend)
+        s0, s1 = line_at(m.start()), line_at(bend)
         spans.append((s0, s1))
         code = "\n".join(lines[s0 - 1:s1])
         fn = Symbol(
@@ -1192,7 +1325,7 @@ def parse_js(rel_path, source, language):
             semi = masked.find(";", arrow); nl = masked.find("\n", arrow)
             cand = [x for x in (semi, nl) if x != -1]
             bend = min(cand) if cand else len(masked)   # expression body
-        s0, s1 = _line_of(source, m.start()), _line_of(source, bend)
+        s0, s1 = line_at(m.start()), line_at(bend)
         spans.append((s0, s1))
         code = "\n".join(lines[s0 - 1:s1])
         fn = Symbol(

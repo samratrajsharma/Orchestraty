@@ -99,3 +99,29 @@ def test_the_sdist_has_what_the_wheel_is_built_from():
     assert {"pyproject.toml", "README.md", "PKG-INFO"} <= names
     assert {f"orchestraty/orchestraty/{n[len('orchestraty/'):]}" for n in DATA} <= names
     assert {f"{'orchestraty/' if n.startswith('orchestraty/') else 'engine/'}{n}" for n in sources()} <= names
+
+
+def test_package_data_names_every_data_file_and_the_build_is_told_so():
+    """setuptools warns "Package would be ignored" for each folder of data it finds through the
+    sources' manifest (mod, mod/hooks, ui/static) while include-package-data is on. It is off:
+    package-data names every file the packages hold besides their modules, the mod's own test
+    (*.test.ts) left out."""
+    import fnmatch
+    import re
+    text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    try:
+        import tomllib
+        setuptools = tomllib.loads(text)["tool"]["setuptools"]
+        include, patterns = setuptools.get("include-package-data"), setuptools["package-data"]
+    except ImportError:                                   # Python 3.10: the two settings, read as text
+        found = re.search(r"^include-package-data\s*=\s*(\w+)", text, re.M)
+        include = {"false": False, "true": True}.get(found.group(1)) if found else None
+        patterns = {"orchestraty": re.findall(r'"([^"]+)"', re.search(r"^orchestraty\s*=\s*\[(.*)\]", text,
+                                                                      re.M).group(1))}
+    assert include is False
+    for name, folder in PACKAGES.items():
+        data = sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*")
+                      if p.is_file() and p.suffix not in (".py", ".pyc") and "__pycache__" not in p.parts
+                      and not p.name.endswith(".test.ts"))
+        missing = [rel for rel in data if not any(fnmatch.fnmatch(rel, pat) for pat in patterns.get(name, []))]
+        assert missing == [], (name, missing)

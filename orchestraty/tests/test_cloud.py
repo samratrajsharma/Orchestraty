@@ -167,7 +167,8 @@ def test_only_matching_branches_are_followed_and_nothing_happens_while_off(state
         c.reload_config()
         settle(c)
         assert sorted(cloud_sessions(c)) == ["origin/claude/one"]
-        assert cloud_sessions(c, live=False)["origin/codex/two"]["note"] == "the branch is gone"
+        # the branch is still there: it is no longer followed, and says why
+        assert cloud_sessions(c, live=False)["origin/codex/two"]["note"] == "no branch pattern matches it now"
         remote.save_settings(state, str(repo / ".git"), on=False)
         c.reload_config()
         settle(c)
@@ -175,6 +176,29 @@ def test_only_matching_branches_are_followed_and_nothing_happens_while_off(state
         at = shadow.status()["at"]
         settle(c)
         assert shadow.status()["at"] == at                              # off: nothing fetched
+    finally:
+        c.cloud.wait(120)
+        c.close()
+
+
+def test_following_another_remote_ends_the_sessions_of_the_one_before_at_once(state, repo, origin, agent, git,
+                                                                              tmp_path, capsys):
+    """orch remote on --remote <another>: the branches of the remote followed before end at the
+    next pass, whether or not the other remote can be fetched yet, and say why."""
+    turn_on(state, repo)
+    agent("claude/one", {"b.py": "x = 1\n"})
+    fetch(state, repo)
+    git(repo, "remote", "add", "upstream", str(tmp_path / "no-such-remote.git"))      # cannot be fetched
+    c = cmain.Coordinator(state)
+    try:
+        settle(c)
+        assert sorted(cloud_sessions(c)) == ["origin/claude/one"]
+        assert cli.main(["remote", "on", "--remote", "upstream", "--yes", "--repo", str(repo)]) == 0
+        c.reload_config()
+        settle(c)
+        assert remote.Shadow(state, str(repo / ".git")).refs("upstream") == ({}, "")    # nothing of it fetched
+        assert cloud_sessions(c) == {}
+        assert cloud_sessions(c, live=False)["origin/claude/one"]["note"] == "another remote is followed now"
     finally:
         c.cloud.wait(120)
         c.close()

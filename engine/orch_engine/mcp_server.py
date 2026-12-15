@@ -463,7 +463,7 @@ def main(argv=None) -> int:
     import argparse
     p = argparse.ArgumentParser(
         prog="python -m orch_engine.mcp_server",
-        description="Orchestraty MCP server — deterministic code-graph tools for agents, over stdio.",
+        description="Orchestraty MCP server: deterministic code-graph tools for agents, over stdio.",
     )
     p.add_argument("--repo", default=None, help="repo (or git URL) to index (default: current folder)")
     p.add_argument("--data-dir", default=None, help="index cache dir (default: ~/.orchestraty/cache)")

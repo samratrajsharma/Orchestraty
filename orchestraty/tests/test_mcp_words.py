@@ -133,7 +133,7 @@ def test_who_is_changing_a_function_says_what_was_done_to_it(state, two):
     # a question takes any name the record may hold: a non-ASCII one, a nested function's
     for name in ("gr\u00f6\u00dfe", "create_app.<locals>.index"):
         data, text = tools.call(state, str(wb), "who_is_changing", {"path": "a.py", "symbol": name})
-        assert data["sessions"] == [] and "ö" not in text            # the name echoed cleaned
+        assert data["sessions"] == [] and text.startswith(f"{name} in a.py: ")   # cleaned: its letters kept
 
 
 # MCP-10: claim's refusals read whole

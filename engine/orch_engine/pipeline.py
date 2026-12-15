@@ -5,7 +5,7 @@ import json
 import os
 import pickle
 
-from . import models
+from . import collector, models
 from .config import CONFIG
 from .ingest import MAX_BLOB_BYTES, blob_text, ingest, ingest_commit, read_blobs
 from .parsing import parse_file
@@ -181,9 +181,10 @@ def build_index(source, config=CONFIG, progress=None, use_cache=None, register=T
 
     if parsed is None:
         log(f"Parsing {len(code_files)} code + {len(doc_files)} doc files ...")
-        parsed = [parse_file(rel, ab) for rel, ab in files]
-        log("Building code graph ...")
-        graph = build_graph(parsed)
+        with collector.paused():
+            parsed = [parse_file(rel, ab) for rel, ab in files]
+            log("Building code graph ...")
+            graph = build_graph(parsed)
         if use_cache:
             _dump_index_parts(cache, parsed, graph, secret)
 
@@ -224,9 +225,10 @@ def build_index_at(source, ref="HEAD", config=CONFIG, progress=None, use_cache=N
     if parsed is None:
         log(f"Parsing {len(code_files)} code + {len(doc_files)} doc files ...")
         blobs = read_blobs(meta.path, [sha for _, sha in files])
-        parsed = [parse_file(rel, None, text=blob_text(blobs[sha])) for rel, sha in files]
-        log("Building code graph ...")
-        graph = build_graph(parsed)
+        with collector.paused():
+            parsed = [parse_file(rel, None, text=blob_text(blobs[sha])) for rel, sha in files]
+            log("Building code graph ...")
+            graph = build_graph(parsed)
         if use_cache:
             _dump_index_parts(cache, parsed, graph, secret)
 
