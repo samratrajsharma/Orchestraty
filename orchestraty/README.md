@@ -2,7 +2,7 @@
 
 The main package: the `orch` command, the hook shims, the coordinator, the live map, the overlap rules and the notes that keep parallel coding-agent sessions aware of each other.
 
-**Status: Phase 1, early access.** The coordination core works end to end: `orch init` installs the hooks and watches the repository it runs in; the coordinator, which the hooks start when needed, keeps a live map of what each session has changed, runs the overlap rules, and writes each note in advance for the session that must hear it; the hooks hand the notes to the agents. With two real Claude Code sessions, every note reaches its agent, ready within a second of the change. Codex and Antigravity are built; not yet tested with the real agents (see [Agents](#agents)). See the repository [README](../README.md) for an overview, and [docs/beta.md](docs/beta.md) for the guide for testers.
+**Status: early access.** The coordination core works end to end: `orch init` installs the hooks and watches the repository it runs in; the coordinator, which the hooks start when needed, keeps a live map of what each session has changed, runs the overlap rules, and writes each note in advance for the session that must hear it; the hooks hand the notes to the agents. With two real Claude Code sessions, every note reaches its agent, ready within a second of the change. Codex and Antigravity are built; not yet tested with the real agents (see [Agents](#agents)). See the repository [README](../README.md) for an overview, and [docs/beta.md](docs/beta.md) for the guide for testers.
 
 | Subpackage | Job |
 | --- | --- |

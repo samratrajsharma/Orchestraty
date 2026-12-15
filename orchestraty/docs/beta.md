@@ -1,6 +1,6 @@
 # Trying Orchestraty: a guide for testers
 
-Orchestraty keeps parallel coding-agent sessions on one repository aware of each other. When one session changes something another session depends on, the affected agent is told, in a short note, before it builds on the old form. This is Phase 1, in early access; we're working on the next phases and will open them soon.
+Orchestraty keeps parallel coding-agent sessions on one repository aware of each other. When one session changes something another session depends on, the affected agent is told, in a short note, before it builds on the old form. It is in early access.
 
 Where it stands: Claude Code is tested with the real agent, and two real sessions reach their notes end to end. Codex and Antigravity are built; not yet tested with the real agents. Python is analysed in full; TypeScript only when you turn it on (`orch ts on`), and its notes say they are heuristic.
 
@@ -96,7 +96,7 @@ orch missed "..." --session 3fa2      # the session it should have told: its id 
 
 ## What is recorded, and where it goes
 
-The hooks record event names, session ids, folders and the paths of edited files; never prompts, file contents, commands or tool output. Orchestraty keeps it all in its state folder on your machine (`~/.local/state/orchestraty`, or `%USERPROFILE%\.orchestraty` on Windows, or wherever `ORCH_HOME` points), with your labels and missed-note reports. There is no account and no telemetry, and nothing leaves your machine. The one network use is opt-in: `orch remote on` fetches cloud agents' branches from your repository's own git remote.
+The hooks record event names, session ids, folders and the paths of edited files; never prompts, file contents, commands or tool output. Orchestraty keeps it all in its state folder on your machine (`~/.local/state/orchestraty`, or `%USERPROFILE%\.orchestraty` on Windows, or wherever `ORCH_HOME` points), with your labels and missed-note reports. There is no account and no telemetry, and nothing leaves your machine unless you turn on team sync. The network is used only for what you opt in to, and only with your repository's own git remote: `orch remote on` fetches cloud agents' branches, and `orch team on` shares a small record of your sessions with your team (`orch team preview` shows it first; see [Teams](../README.md#teams-people-and-policy)).
 
 `orch stats` shows how it went, week by week: sessions, findings, notes and how quickly each was ready for its agent, roughly how many notes the agents acted on, notes per session per day, and how many it held back to keep the noise down.
 

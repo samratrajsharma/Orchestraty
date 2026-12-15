@@ -5,19 +5,19 @@
 **Run coding agents in parallel without them breaking each other's work.**
 
 [![CI](https://github.com/samratrajsharma/Orchestraty/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/samratrajsharma/Orchestraty/actions/workflows/ci.yml)
-![Phase 1: early access](https://img.shields.io/badge/phase_1-early_access-CD1C18)
+![Status: early access](https://img.shields.io/badge/status-early_access-CD1C18)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-9B1313)
 ![Platforms: Windows, macOS, Linux](https://img.shields.io/badge/platforms-Windows_%7C_macOS_%7C_Linux-38000A)
 [![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-38000A)](https://github.com/samratrajsharma/Orchestraty/blob/main/LICENSE)
 
-[What it does](#what-it-does) · [Quick start](#quick-start) · [What you'll see](#what-youll-see) · [Try it](#try-it-in-five-minutes) · [What's in Phase 1](#whats-in-phase-1) · [Feedback](#tell-us-how-it-goes) · [Privacy](#privacy)
+[What it does](#what-it-does) · [Quick start](#quick-start) · [What you'll see](#what-youll-see) · [Try it](#try-it-in-five-minutes) · [With your team](#with-your-team) · [Commands](#commands) · [Feedback](#tell-us-how-it-goes) · [Privacy](#privacy)
 
 </div>
 
 ---
 
 > [!NOTE]
-> **This is Phase 1, in early access.** Everything on this page is built, with automated tests on Windows, macOS and Linux, and Claude Code is also tested with the real agent. Try it on your own projects and tell us what you find. We're working on the next phases and will open them soon.
+> **Orchestraty is in early access.** Everything on this page is built, with automated tests on Windows, macOS and Linux, and Claude Code is also tested with the real agent. Team sync is new in 0.3.0, and off until you turn it on. Try it on your own projects and tell us what you find.
 
 ## What it does
 
@@ -52,9 +52,9 @@ with both forms; otherwise agree with that session if the old form must stay. St
 functions only; calls at module level and dynamic calls are not analysed.
 ```
 
-Every note is filled in from a template with facts from git and the code. Orchestraty never calls an AI model, never runs your agents for you, and nothing leaves your machine.
+Every note is filled in from a template with facts from git and the code. Orchestraty never calls an AI model, never runs your agents for you, and nothing leaves your machine unless you turn on [team sync](#with-your-team).
 
-**Who it's for.** Phase 1 is for developers, and anyone building software with coding agents, who run two or more agent sessions on the same repository at once. It works best today with **Claude Code**, in the terminal or the desktop app, on **Python** code. Codex and Antigravity can be tried too, but are less tested.
+**Who it's for.** Developers, and anyone building software with coding agents, who run two or more agent sessions on the same repository at once, alone or as a team. It works best today with **Claude Code**, in the terminal or the desktop app, on **Python** code. Codex and Antigravity can be tried too, but are less tested.
 
 ## Quick start
 
@@ -131,7 +131,17 @@ Mostly nothing. Notes go to the agents, not to you, and only when one session's 
 
 Each session hears about a finding once, and a weak overlap never interrupts anyone: see [the silence rule](https://github.com/samratrajsharma/Orchestraty/blob/main/docs/rules.md#the-silence-rule).
 
-## What's in Phase 1
+## With your team
+
+Your teammates' agents can break your agents' work too. With team sync on, your agents also hear about changes on your teammates' branches, and theirs about yours.
+
+1. `orch team init` prints two small files to start from: who is on the team, and what may be shared. Commit them to the repository's default branch.
+2. Each teammate runs `orch team on` in their own clone. It shows what would be shared and who could read it, and asks first.
+3. Work and push as usual. When a teammate's pushed change breaks something your agent is using, your agent gets a note that names the teammate and their branch.
+
+It goes through your repository's own git remote: no server, and no account. What is shared is a small record, such as which branches have agent sessions on them, never your code, prompts or uncommitted work. `orch team preview` shows the exact record before anything is sent. It is tested with two machines through GitHub; for GitLab, Bitbucket, Azure DevOps and others, see [other git hosts](https://github.com/samratrajsharma/Orchestraty/blob/main/orchestraty/docs/git-hosts.md).
+
+## Commands
 
 | Command | What it does |
 | --- | --- |
@@ -143,7 +153,8 @@ Each session hears about a finding once, and a weak overlap never interrupts any
 | `orch together on` | Run your tests on two overlapping sessions' work merged, and tell both if it fails together (opt-in) |
 | `orch ts on` | TypeScript contracts (opt-in; its notes say they are heuristic) |
 | `orch mcp --config claude` | Let agents ask before they edit: who else is changing this file? |
-| `orch remote on` | Include cloud agents' branches (opt-in; the one use of the network) |
+| `orch team on` | Share with your team through git, and hear about their branches (opt-in) |
+| `orch remote on` | Include cloud agents' branches (opt-in; it only fetches) |
 | `orch config steer on`, `orch config wake on` | Stop an edit on a strong note, or wake an idle session with it (opt-in) |
 | `orch findings`, `orch label`, `orch missed`, `orch stats`, `orch feedback` | Tell us how it went |
 | `orch restore`, `orch uninstall` | Take the hooks out, or everything |
@@ -176,7 +187,7 @@ Your verdicts decide what gets built next.
 
 ## Privacy
 
-- **Nothing leaves your machine.** There is no account and no telemetry. The only network use is opt-in: `orch remote on` fetches cloud agents' branches from your repository's own remote.
+- **Nothing leaves your machine unless you turn on team sync.** There is no account and no telemetry. The network is used only for what you opt in to, and only with your repository's own remote: `orch remote on` fetches cloud agents' branches, and `orch team on` shares a small record with your team, which `orch team preview` shows first.
 - **The hooks record names, not content:** event names, session ids, folders and the paths of edited files. Never prompts, file contents, commands or tool output.
 - **No AI model, and no text from other sessions,** in any note: one session cannot give another instructions through Orchestraty.
 - **It asks before it changes anything,** and backs up every settings file first.
