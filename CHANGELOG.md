@@ -2,7 +2,7 @@
 
 Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestraty`.
 
-## 0.3.0 (16 December 2026)
+## 0.3.0 (15 December 2026)
 
 Team sync: your agents also hear about the branches your teammates push, and theirs about yours, through your repository's own git remote; it is off until you turn it on with `orch team on`. Overlaps are found more often and are wrong less often, TypeScript contracts were measured and corrected, large repositories are indexed faster and where you work, and a long list of bugs is fixed.
 
