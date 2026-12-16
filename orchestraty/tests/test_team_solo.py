@@ -102,7 +102,9 @@ def test_solo_status_text_and_json_are_0_1_1(solo):
     play(state, tmp_path)
     data = status.collect(state, now=T / NS + 100)
     assert local(status.render(data), tmp_path) == (GOLDEN / "status.txt").read_text(encoding="utf-8")
-    assert local_json(data, tmp_path) == json.loads((GOLDEN / "status.json").read_text(encoding="utf-8"))
+    got = local_json(data, tmp_path)
+    assert got.pop("as_of") == "2026-11-18T11:08:20Z"              # the moment it describes: added in 0.3.0
+    assert got == json.loads((GOLDEN / "status.json").read_text(encoding="utf-8"))
 
 
 def test_solo_state_folder_files_unchanged(solo):
