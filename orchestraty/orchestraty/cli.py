@@ -11,7 +11,7 @@ from orchestraty.capture import install as hooks
 from orchestraty.paths import State
 
 PRIVACY = ("The hooks record event names, session ids, folders and the paths of edited files; never prompts, "
-           "file contents, commands or tool output. Nothing leaves this machine.")
+           "file contents, commands or tool output. Nothing leaves this machine unless you turn on team sync.")
 
 
 def _settings_target(args):
@@ -313,7 +313,8 @@ def _offer_tracking(state, assume_yes):
         return
     print("Orchestraty can follow every project your agents work in, from wherever you run orch init: a git "
           "repository, or a folder without git, through its own snapshots in its state folder. Each one is "
-          "recorded on this computer only, and nothing is sent anywhere; orch unwatch in a project leaves it out.")
+          "recorded on this computer only, and nothing is sent anywhere unless you turn on team sync in it; orch "
+          "unwatch in a project leaves it out.")
     if confirm("Follow every project?", assume_yes):
         config.set_watch_all(state, True)
         print("Following every project your agents work in.")
@@ -1229,7 +1230,7 @@ def cmd_remote(args):
               f"matching {', '.join(chosen['patterns'])};")
         print(f"  - into a repository of Orchestraty's own, {shadow.path}, which reads your repository's objects "
               "and writes none.")
-        print("Your .git is not changed. This is the one thing Orchestraty does on the network, and git never "
+        print("Your .git is not changed. This only fetches: nothing is sent. git never "
               "asks for credentials: without them, a fetch fails and the failure is shown in orch status.")
         if not confirm("Turn it on?", args.yes):
             print("Nothing changed.")

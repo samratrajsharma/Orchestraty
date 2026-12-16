@@ -12,7 +12,7 @@ bare repository of Orchestraty's own, in the state folder (``shadows/<key>.git``
 ``objects/info/alternates`` points at the user's object store, so a fetch downloads only what
 the user's repository lacks. Fetches go into ``refs/orch/<remote>/<branch>`` there, with the
 remote's default branch as ``refs/orch/<remote>/HEAD``, from the URL the user's repository has
-for that remote. This is the one place Orchestraty uses the network, and only once the user has
+for that remote. This and team sync are the only uses of the network, each only once the user has
 turned it on: git runs with no terminal prompt and no askpass, ssh in batch mode, and a
 timeout, so it never asks for credentials and never hangs.
 

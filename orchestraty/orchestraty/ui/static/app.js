@@ -1259,8 +1259,7 @@ function settingsView () {
           s.together && s.together.on ? 'orch together off --repo ' + folder
             : s.together && s.together.command ? 'orch together on --repo ' + folder
               : 'orch together set "<your test command>" --repo ' + folder),
-          line('Cloud agents’ branches', s.cloud && s.cloud.on, r.team ? 'Fetch cloud agents’ branches read-only and compare them. It asks first.'
-            : 'Fetch cloud agents’ branches read-only and compare them. The one use of the network; it asks first.',
+          line('Cloud agents’ branches', s.cloud && s.cloud.on, 'Fetch cloud agents’ branches read-only and compare them. It only fetches; it asks first.',
             s.cloud && s.cloud.on ? 'orch remote off --repo ' + folder : 'orch remote on --repo ' + folder),
           line('Team sync', s.team && s.team.on, 'Share a closed record of your sessions with teammates through git, as the repository’s policy allows. It asks first.',
             s.team && s.team.on ? 'orch team off --repo ' + folder : 'orch team on --repo ' + folder),
