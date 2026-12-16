@@ -139,7 +139,7 @@ Your teammates' agents can break your agents' work too. With team sync on, your 
 2. Each teammate runs `orch team on` in their own clone. It shows what would be shared and who could read it, and asks first.
 3. Work and push as usual. When a teammate's pushed change breaks something your agent is using, your agent gets a note that names the teammate and their branch.
 
-It goes through your repository's own git remote: no server, and no account. What is shared is a small record, such as which branches have agent sessions on them, never your code, prompts or uncommitted work. `orch team preview` shows the exact record before anything is sent. It is tested with two machines through GitHub; for GitLab, Bitbucket, Azure DevOps and others, see [other git hosts](https://github.com/samratrajsharma/Orchestraty/blob/main/orchestraty/docs/git-hosts.md).
+It goes through your repository's own git remote: no server, and no account. What is shared is a small record, such as which branches have agent sessions on them, never your code, prompts or uncommitted work. `orch team preview` shows the exact record before anything is sent. It is tested through GitHub, with two machines simulated on one computer; for GitLab, Bitbucket, Azure DevOps and others, see [other git hosts](https://github.com/samratrajsharma/Orchestraty/blob/main/orchestraty/docs/git-hosts.md).
 
 ## Commands
 
