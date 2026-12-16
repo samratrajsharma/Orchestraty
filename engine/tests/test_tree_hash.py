@@ -178,7 +178,10 @@ def _corpus():
             continue
         texts.append(("snippet", snippet))
     for name in _STDLIB:
-        spec = importlib.util.find_spec(name)
+        try:
+            spec = importlib.util.find_spec(name)
+        except ModuleNotFoundError:                    # re is one file, not a package, before Python 3.11
+            continue
         if spec is not None and spec.origin and spec.origin.endswith(".py"):
             with open(spec.origin, encoding="utf-8") as fh:
                 texts.append((name, fh.read()))
