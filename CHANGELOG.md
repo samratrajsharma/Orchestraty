@@ -2,6 +2,14 @@
 
 Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestraty`.
 
+## 0.3.1 (unreleased)
+
+Fixes from the first end-to-end test of 0.3.0, on Windows and Linux and against a real GitHub repository.
+
+### Fixed
+
+- A teammate's record that one team fetch left out, past its limits (64 writers, four devices a person, 4 MiB), was then dropped as a rollback for good, until that teammate pushed again. It is admitted again as soon as a fetch has room for it; an older record put in its place is still dropped.
+
 ## 0.3.0 (16 December 2026)
 
 Team sync: your agents also hear about the branches your teammates push, and theirs about yours, through your repository's own git remote; it is off until you turn it on with `orch team on`. Overlaps are found more often and are wrong less often, TypeScript contracts were measured and corrected, large repositories are indexed faster and where you work, and a long list of bugs is fixed.
