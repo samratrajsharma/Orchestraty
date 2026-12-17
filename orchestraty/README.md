@@ -360,6 +360,10 @@ before anyone's second, and the people in the people file before others. `orch s
 limit left a record out. See the team data under `team.sessions`, `team.fetch` and `team.writers`
 in the [status JSON reference](docs/status-json.md).
 
+If another machine wrote this device's record (a copied state folder, or someone writing in your
+name), this machine stops sending and `orch doctor` says so: `orch team device --new` gives it a
+new identity.
+
 If the remote refuses the records branch too, `orch team log` and `orch doctor` say so and how
 to allow pushes to `orchestraty/records`. A failed connection keeps the record where it was:
 it goes again after 30 seconds, then after a minute, two, and so on, at most once an hour.

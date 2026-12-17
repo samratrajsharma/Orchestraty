@@ -51,6 +51,7 @@ BRANCH_TRIES = 3
 LOCK_WAIT = 30
 COMPACT_COMMITS = 100
 COMPACT_DAYS = 30
+MAX_UNANSWERED = 20               # pushes of one device's record whose answer is not known that are remembered
 DAY = 86400
 
 Sent = namedtuple("Sent", "kind detail accepted", defaults=("",))  # accepted tip when a ref push could not be confirmed
@@ -267,6 +268,25 @@ def _author(person, email, written):
             "GIT_COMMITTER_EMAIL": email, "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp}
 
 
+def _file_record(shadow, name):
+    """The record in the file git names `<commit>:<path>`, None for no file or no record of this format."""
+    rc, data = shadow.git(["cat-file", "blob", name], raw=True)
+    return _parsed(data) if rc == 0 else None
+
+
+def _unanswered(kept):
+    """The last record commits pushed to this device's ref with no answer that they landed."""
+    commits = kept.get("unanswered")
+    return [c for c in commits if grammar.sha(c)][1 - MAX_UNANSWERED:] if isinstance(commits, list) else []
+
+
+def _parsed(data):
+    try:
+        return recordfile.parse_structure(data).record
+    except recordfile.Refused:
+        return None
+
+
 def _record_path(path):
     parts = path.split("/")
     return (len(parts) == 3 and parts[0] == "records" and grammar.person(parts[1])
@@ -285,7 +305,8 @@ class BranchStore:
     def push(self, url, data, record, now, stale_days, ssh_configured=False):
         """Write the record's bytes as this writer's file on the branch and push it with a lease
         on the tip it was built on: a writer that pushed meanwhile makes it fetch and build again,
-        at most three times. Returns a Sent (pushed, unchanged, stale, refused, denied or failed)."""
+        at most three times. Returns a Sent (pushed, unchanged, stale, refused, denied, failed, or
+        held: another machine wrote a record as this device that teammates would go on reading)."""
         try:
             seal.verify(data)
             names = _author(self.person, self.email, record.written)
@@ -300,6 +321,9 @@ class BranchStore:
             tip = _rev(self.shadow, self.seen)
             if tip and not self._record_tree(tip):
                 return Sent("held", "the records branch contains files other than team records")
+            if self._clashes(tip, data, record.seq):
+                teamfile.update(self.shadow, clash={"device": self.device, "at": int(now)})
+                return Sent("held", clash_message(self.device))
             commit = self._commit(tip, data, record, now, stale_days, names)
             result = self.shadow.push(url, commit, BRANCH, tip, ssh_configured=ssh_configured)
             if result.kind in ("new", "fast-forward", "forced", "up to date"):
@@ -363,6 +387,14 @@ class BranchStore:
         except (remote.RemoteError, remote.ShadowBroken, gitio.GitError, OSError):
             return False
         return True
+
+    def _clashes(self, tip, data, seq):
+        """Whether this device's file on the branch is a record it never wrote: its records only go
+        up in seq, so another one at the same seq or a higher one came from another machine. Written
+        over, it would stay what teammates read last, and they would drop this device's own."""
+        rc, there = self.shadow.git(["cat-file", "blob", f"{tip}:{self.path}"], raw=True) if tip else (1, b"")
+        record = _parsed(there) if rc == 0 and there != data else None
+        return record is not None and record.seq >= seq
 
     def _record_tree(self, tip):
         rc, listing = self.shadow.git(["ls-tree", "-r", "-z", tip])
@@ -459,19 +491,31 @@ class Outbox:
         if not tip:
             return there
         kept = teamfile.read(self.shadow)
-        # The older custom ref can stay on the host while the fallback outbox compacts.
-        if there in (tip, kept.get("last_pushed"), kept.get("last_ref_pushed")) or self._ancestor(there, tip):
+        # The older custom ref can stay on the host while the fallback outbox compacts. A push whose
+        # answer was lost can have landed, and the record written after it does not go on it.
+        own = [tip, kept.get("last_pushed"), kept.get("last_ref_pushed"), *_unanswered(kept)]
+        if there in own or self._ancestor(there, tip):
             return tip
         teamfile.update(self.shadow, clash={"device": self.device, "at": int(time.time())})
         raise Clash(clash_message(self.device))
 
     def next_seq(self):
-        """The seq the next record has: one more than its parent's, 1 at first."""
+        """The seq the next record has: one more than the last this device wrote, 1 at first."""
         try:
             parent = self.parent()
         except Clash:
             parent = self.tip()
-        return self._seq(parent) + 1 if parent else 1
+        return self._last_seq(parent) + 1
+
+    def _last_seq(self, parent):
+        """The highest seq known of this device's records: the parent's, the last one written here,
+        and, when the chain is lost, its file's on the records branch. A teammate drops a record at
+        or below the last seq it read, so a chain made anew must not start again at 1."""
+        kept = teamfile.read(self.shadow).get("seq")
+        known = [self._seq(parent), kept if grammar.seq(kept) else 0]
+        branch = "" if parent else _rev(self.shadow, STORE.format(self.remote_name))
+        there = _file_record(self.shadow, f"{branch}:records/{self.person}/{self.device}.json") if branch else None
+        return max(known + [there.seq if there is not None else 0])
 
     def clashed(self):
         kept = teamfile.read(self.shadow).get("clash") or {}
@@ -496,7 +540,7 @@ class Outbox:
         if before is not None and recordfile.content_key(before) == recordfile.content_key(record):
             if previous == parent or self._pending_matches(previous, parent, before):
                 return None
-        expected_seq = before.seq + 1 if before is not None else 1
+        expected_seq = self._last_seq(previous) + 1
         if record.seq != expected_seq:
             raise seal.SealError(f"the record's seq is {record.seq}, not the next one ({expected_seq})")
         compact = bool(parent) and self._compaction_due(parent, now, compact_commits)
@@ -554,6 +598,7 @@ class Outbox:
         tip = self.tip()
         if not tip:
             return Sent("unchanged", "nothing written yet")
+        teamfile.update(self.shadow, unanswered=[c for c in _unanswered(kept) if c != tip] + [tip])
         accepted = kept.get("last_ref_pushed")
         expected = self.remote_tip() or (accepted if grammar.sha(accepted) else "")
         for _ in range(2):
@@ -581,7 +626,7 @@ class Outbox:
         read = self._fetch_own(url, ssh_configured)
         seen = self.remote_tip() if read else ""
         if seen == tip:
-            teamfile.update(self.shadow, store="ref", last_pushed=tip, last_ref_pushed=tip)
+            teamfile.update(self.shadow, store="ref", last_pushed=tip, last_ref_pushed=tip, unanswered=[])
             return Sent(kind, "")
         if not read:
             return Sent("failed", "the pushed record ref could not be read", tip)
@@ -615,13 +660,7 @@ class Outbox:
         return rc == 0
 
     def _record(self, commit):
-        rc, data = self.shadow.git(["cat-file", "blob", f"{commit}:record.json"], raw=True)
-        if rc != 0:
-            return None
-        try:
-            return recordfile.parse_structure(data).record
-        except recordfile.Refused:
-            return None
+        return _file_record(self.shadow, f"{commit}:record.json")
 
     def _seq(self, commit):
         record = self._record(commit) if commit else None

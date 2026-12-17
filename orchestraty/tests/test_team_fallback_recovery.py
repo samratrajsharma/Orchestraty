@@ -1,11 +1,13 @@
-"""A team's records move back to custom refs when its Git host allows them again."""
+"""A team's records move back to custom refs when its Git host allows them again, and a record
+another machine wrote in the records branch under this device's name is not written over."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
 
-from orchestraty import config, remote, status
-from orchestraty.team import commands, store
+from orchestraty import config, doctor, remote, status
+from orchestraty.team import checks, commands, store
 from team_harness import BILLING, NS, REFUSE_HOOK, run_git, team  # noqa: F401 (fixture)
 
 pytestmark = pytest.mark.heavy
@@ -125,6 +127,52 @@ def test_an_older_custom_ref_is_known_after_the_fallback_outbox_compacts(team, r
     assert run_git(team.remote, "rev-parse", source) != old
 
 
+def forge(team, path, **fields):  # noqa: F811
+    """Change a record in the records branch with git's plumbing, as anyone who can push can."""
+    record = dict(json.loads(run_git(team.remote, "cat-file", "blob", f"{store.BRANCH}:{path}")), **fields)
+    data = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
+    blob = run_git(team.remote, "hash-object", "-w", "--stdin", data=data)
+    files = [line for line in run_git(team.remote, "ls-tree", "-r", store.BRANCH).splitlines() if not line.endswith("\t" + path)]
+    person, device = path.split("/")[1:]
+    inner = run_git(team.remote, "mktree", data=f"100644 blob {blob}\t{device}\n".encode())
+    assert not files                                                              # alice's is the only one here
+    tree = run_git(team.remote, "mktree", data=f"040000 tree {inner}\t{person}\n".encode())
+    tree = run_git(team.remote, "mktree", data=f"040000 tree {tree}\trecords\n".encode())
+    commit = run_git(team.remote, "commit-tree", tree, "-p", store.BRANCH, "-m", "a record", identity=(person, f"{person}@example.com"))
+    run_git(team.remote, "update-ref", store.BRANCH, commit)
+    return commit
+
+
+def test_a_record_another_machine_wrote_in_the_branch_is_not_written_over(team):  # noqa: F811
+    alice, bob = team.alice, team.bob
+    refuse_refs(team.remote)
+    alice.team_on()
+    bob.team_on()
+    first = alice.push_work("A1", "feat/charge", "pkg/billing.py", BILLING.replace("currency)", "currency, tax)"))
+    bob_reads(bob, first)
+    device = alice.device()["id"]
+    forged = forge(team, f"records/alice/{device}.json", seq=2 ** 53, sessions=[])
+    bob.clock.advance(150)
+    bob.settle()
+    assert block(bob)["sessions"] == []                  # nothing tells the forged record from hers
+
+    push_next(alice, 2)
+    sent = block(alice)["sent"]
+    assert not sent["ok"] and sent["error"] == f"held: {store.clash_message(device)}"
+    assert run_git(team.remote, "rev-parse", store.BRANCH) == forged
+    (problem,) = [(c.text, c.fix) for c in checks.checks(alice.state, str(alice.clone), doctor.ok, doctor.problem, doctor.note)
+                  if c.kind == "fix"]
+    assert problem[0].startswith("team: another machine writes records as this device") and "device --new" in problem[1]
+
+    commands.device(alice.state, SimpleNamespace(new=True, label=None), None)      # what it says to do
+    tip = push_next(alice, 3)
+    assert block(alice)["sent"]["ok"]
+    bob.clock.advance(150)
+    bob.settle()
+    (session,) = block(bob)["sessions"]
+    assert (session["branch"], session["team"]["tip"]) == ("origin/feat/charge", tip)
+
+
 def test_off_forget_takes_this_devices_record_out_of_the_records_branch(team):  # noqa: F811
     alice, bob = team.alice, team.bob
     refuse_refs(team.remote)
@@ -144,6 +192,22 @@ def test_off_forget_takes_this_devices_record_out_of_the_records_branch(team):  
     bob.clock.advance(150)
     bob.settle()
     assert block(bob)["sessions"] == []                  # the record is gone, so is her session
+
+
+@pytest.mark.parametrize("fallback", [False, True], ids=["ref", "branch"])
+def test_a_device_that_forgot_is_read_again_once_it_is_back(team, fallback):  # noqa: F811
+    alice, bob = team.alice, team.bob
+    if fallback:
+        refuse_refs(team.remote)
+    alice.team_on()
+    bob.team_on()
+    bob_reads(bob, alice.push_work("A1", "feat/charge", "pkg/billing.py", BILLING.replace("currency)", "currency, tax)")))
+    assert commands.off(alice.state, SimpleNamespace(repo=str(alice.clone), forget=True, yes=True), lambda *a: True) == 0
+    bob.clock.advance(150)
+    bob.settle()
+    assert block(bob)["sessions"] == []
+    alice.team_on()
+    bob_reads(bob, push_next(alice, 2))                  # its sequence goes on from the last one teammates read
 
 
 def test_a_refused_forget_still_turns_sync_off(team, monkeypatch):  # noqa: F811

@@ -180,6 +180,37 @@ def test_lost_outbox_continues_from_remote_seq(team):  # noqa: F811
     assert run_git(team.remote, "rev-parse", f"{commit}^") == third                 # on top of what the remote had
 
 
+def test_a_lost_chain_never_starts_below_what_teammates_read(team):  # noqa: F811
+    alice = team.alice
+    started(alice)
+    fetch(alice)
+    for n in range(3):
+        send(alice, sealed_with(alice, 1_795_000_080 + 60 * n, n + 1))
+    outbox = outbox_of(alice)
+    gitio.remove_tree(outbox.shadow.path)                                          # the shadow is lost, and no team
+    outbox.shadow.ensure()                                                         # fetch has read the remote again
+    assert outbox.remote_tip() == "" and outbox.next_seq() == 4
+
+
+def test_a_push_whose_answer_was_lost_is_this_devices_own(team, monkeypatch):  # noqa: F811
+    alice = team.alice
+    started(alice)
+    fetch(alice)
+    send(alice, sealed_with(alice, 1_795_000_080, 1))
+    real = remote.Shadow.push
+
+    def lost(shadow, *args, **kwargs):
+        assert real(shadow, *args, **kwargs).ok
+        return remote.PushResult("failed", "the connection was reset")
+    with monkeypatch.context() as m:
+        m.setattr(remote.Shadow, "push", lost)
+        landed, sent = send(alice, sealed_with(alice, 1_795_000_140, 2))
+    assert sent.kind == "failed" and ref_on_remote(team, alice) == landed
+    commit, sent = send(alice, sealed_with(alice, 1_795_000_200, outbox_of(alice).next_seq()))
+    assert (sent.kind, sent.detail) == ("pushed", "") and ref_on_remote(team, alice) == commit
+    assert not outbox_of(alice).clashed()
+
+
 def test_lease_detects_a_copied_state_folder(team, tmp_path):  # noqa: F811
     alice = team.alice
     started(alice)
