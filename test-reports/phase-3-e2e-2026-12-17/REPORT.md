@@ -48,7 +48,7 @@ In the first part (one machine, and team sync against local remotes) I found **1
 It needed two shims, both forced by this container's git proxy (section 3.3). The attacks on GitHub found **4 more medium issues, 3 low ones and 1 informational note**:
 
 - **Medium:**
-  - F-17: a teammate's record that was capped once (more than 64 writers, or more than 4 devices for one person) is then dropped as a "rollback", although nobody changed it. Writers whose refs are gone stay listed as admitted. I reproduced it locally in 2.5 s with the repository's own test harness. A 3-line fix is in `scripts/fix_cap_rollback.diff`: with it the first regression test passes, and so do the 428 team and coordinator tests. The second regression test, on writers that are gone, needs one more change (F-17, point 3).
+  - F-17: a teammate's record that was capped once (more than 64 writers, or more than 4 devices for one person) is then dropped as a "rollback", although nobody changed it. Writers whose refs are gone stay listed as admitted. I reproduced it locally in 2.5 s with the repository's own test harness. The fix is on its own branch, `claude/fix-team-cap-rollback`, with 9 regression tests. My first 3-line fix, `scripts/fix_cap_rollback.diff`, is withdrawn: it lets an older record through (F-17, point 1). The writers that are gone are not part of the fix (F-17, point 3).
   - F-18: one forged record that carries the largest allowed sequence number (2^53) for a teammate's real device makes every machine that read it drop that device's real records for good. The teammate is not told.
   - F-19: the read limits (64 writers, 4 devices a person, 4 MiB) are filled in name order, before any check. 64 junk files whose names sort first hid every real teammate; 4 forged devices hid alice's real one. Dead devices pile up the same way without any attacker.
   - F-20: the records-branch fallback starts only when git reports the ref as rejected. This container's proxy answers a push of any ref outside `refs/heads/` with HTTP 403, which Orchestraty counts as a network failure, so no record was ever sent. With F-22, this means team sync cannot work today from a Claude Code cloud container like this one.
@@ -80,7 +80,7 @@ Section 9 gives a suggested order of work. Most fixes are small.
 | [F-14](#f-12-informational-notes) | Info | Antigravity | The hook answers `{"decision":"allow"}` at PreToolUse; SECURITY.md's "never answers ... with allow" should explain it | Docs |
 | [F-15](#f-12-informational-notes) | Info | Supply chain, dev only | `semver` ReDoS (GHSA-rfgr-cjwv-66j6) through `@vscode/vsce` in the VS Code extension's dev dependencies | npm audit |
 | [F-16](#f-12-informational-notes) | Info | Repo metadata | The GitHub repository description still says "Phase 1, early access" | Observed |
-| [F-17](#f-17-a-record-capped-once-is-then-dropped-as-a-rollback-gone-writers-stay-listed) | Medium | Correctness (team reader) | A record capped once (64 writers, 4 devices) is then dropped as a "rollback" though unchanged; writers whose refs are gone stay listed as admitted | Confirmed on GitHub and locally; fix verified |
+| [F-17](#f-17-a-record-capped-once-is-then-dropped-as-a-rollback-gone-writers-stay-listed) | Medium | Correctness (team reader) | A record capped once (64 writers, 4 devices) is then dropped as a "rollback" though unchanged; writers whose refs are gone stay listed as admitted | Confirmed on GitHub and locally; fix on its own branch |
 | [F-18](#f-18-one-forged-record-with-the-top-sequence-number-locks-a-device-out-for-good) | Medium | Integrity (team) | One forged record with seq 2^53 for a real device makes readers drop that device's real records for good; its writer is not told | Confirmed on GitHub |
 | [F-19](#f-19-read-limits-are-filled-in-name-order-before-any-check) | Medium | Availability (team) | 64 writers, 4 devices a person and 4 MiB are filled in name order before admission: junk or forged files hide real teammates; dead devices pile up | Confirmed on GitHub |
 | [F-20](#f-20-the-records-branch-fallback-never-starts-on-an-http-403) | Medium | Compatibility (team) | A 403 for the whole push (a gateway that refuses custom refs) counts as a failure, so the records-branch fallback never starts; nothing is shared from a cloud container like this one | Confirmed on GitHub |
@@ -565,12 +565,19 @@ The second half: rows are never deleted. Nothing deletes from `team_writers` (`o
 **Probable solution.**
 1. Keep, for each writer, the commit and seq last *admitted*, apart from the last verdict. A tip equal to the last admitted commit (in the records branch: the same bytes) is unchanged, whatever the verdicts in between.
 
-   The minimal version is verified: keep the commit id through a cap, and let `_previous_seq` treat `ignored` like `admitted` (`scripts/fix_cap_rollback.diff`, 3 lines). With it:
-   - the first regression test passes; the second, on writers that are gone, needs point 3;
-   - the team and coordinator test files pass on a local clone of this branch with the diff applied: 428 passed, 2 skipped (one test is for Windows only, and one cannot run as root).
+   This is done on branch `claude/fix-team-cap-rollback`, from `main` (commit `7d9104e`, not merged):
+   - the row of a writer that a limit held back keeps the commit and the store of the record admitted before. `_previous_seq` lets that exact record through again, also after it moved between its custom ref and the records branch;
+   - the kept commit counts only for a record at the row's own seq, and a row held back after a drop names no record. So an older record, or another one at the same seq, stays dropped;
+   - 9 regression tests are in `orchestraty/tests/test_team_reader.py`. 4 of them fail on 0.3.0. The other 5 guard the rollback check, and 0.3.0 passes them;
+   - the whole orchestraty test suite passes on the branch: 1574 passed, 0 failed, 102 skipped, 5 xfailed (90 of the skips are the TypeScript sample tests: no TypeScript compiler was installed for this run).
+
+   **My first version, `scripts/fix_cap_rollback.diff` (3 lines), is withdrawn.** It kept the commit through a cap and let `_previous_seq` treat `ignored` like `admitted`. It fails 3 of the 19 tests in the branch's `test_team_reader.py`:
+   - a record that moved from its custom ref to the records branch while held back is still dropped. The diff keeps the commit but not the store, so the admitted bytes are looked for at the wrong path;
+   - a record dropped as a rollback just before the 4 MiB limit held its writer back is admitted once the limit lifts, even an older one (seq 2 after seq 3). The tip past the limit is not read, but 0.3.0 keeps its commit in the row, and the diff takes that commit for the admitted record;
+   - for the same reason, a row that 0.3.0 left that way lets an older record through after an upgrade.
 2. Call it a rollback only when the seq is lower than the last admitted one. An equal seq with different bytes is a forgery case (F-18), not a rollback.
 3. Mark the rows of writers that the last successful fetch did not see as `gone`, or delete them, and leave them out of status.
-4. Move `scripts/regress_cap_then_rollback.py` into the team tests, for example `orchestraty/tests/test_team_reader.py`: it uses `team_harness.py` as it is.
+4. Move `scripts/regress_cap_then_rollback.py` into the team tests, for example `orchestraty/tests/test_team_reader.py`: it uses `team_harness.py` as it is. The branch does this for the first test, in more cases. The second one, on writers that are gone, waits for point 3.
 
 ### F-18. One forged record with the top sequence number locks a device out for good
 
@@ -774,7 +781,9 @@ Listed so that the first-pass numbers in the logs are not misread.
     - one run of the regression tests had the copy with the fix in the wrong place on `PYTHONPATH`, so it tested the unchanged code;
     - a copy of only `orchestraty/` and `engine/` failed 3 tests that need the rest of the repository (its `scripts/` folder, and `git ls-files`).
 
-    The numbers in F-17 come from the last run: a local clone of this branch, with the new files staged, the diff applied, and pytest's own exit status. It ran the regression tests and the team and coordinator test files together.
+    The numbers for the 3-line diff (Appendix B) come from the last run: a local clone of this branch, with the new files staged, the diff applied, and pytest's own exit status. It ran the regression tests and the team and coordinator test files together.
+
+12. **The 3-line fix.** I gave it as verified, but my two regression tests did not cover a record dropped just before the 4 MiB limit held its writer back. With the diff, that record is admitted once the limit lifts, even an older one. I found this while writing the tests for the fix branch, and withdrew the diff (F-17, point 1).
 
 ## 8. Not covered
 
@@ -793,7 +802,7 @@ Listed so that the first-pass numbers in the logs are not misread.
 ## 9. Suggested order of work
 
 1. **F-01:** read only regular files, without blocking or following links. Small change, removes a total outage.
-2. **F-17:** keep the last admitted commit through a cap. The 3-line fix and its regression tests are ready (`scripts/fix_cap_rollback.diff`, `scripts/regress_cap_then_rollback.py`). Then the clean-up of rows for writers that are gone.
+2. **F-17:** keep the last admitted commit through a cap. The fix and 9 regression tests are ready on branch `claude/fix-team-cap-rollback`, from `main`. Do not use the 3-line `scripts/fix_cap_rollback.diff`: it is withdrawn. Then the clean-up of rows for writers that are gone.
 3. **F-02:** a private state folder (0700 or umask 077), and no snapshots of secret files.
 4. **F-03:** blank repository-scope filter drivers in the change scan, and run the together check with an empty hooks path.
 5. **F-20, F-21, F-22:** treat an HTTP 403 on a record push as a refusal, show the real push error, and warn instead of refusing when the probe went through a proxy. Together these let team sync work from a cloud container like this one.
@@ -858,7 +867,7 @@ The scripts that produced every result above are in [`scripts/`](scripts/). Each
 | `gh_p2_audit.py` | what is on GitHub: every record, its commits, and who can read them (section 4.8.3) |
 | `gh_p3_attacks.py`, `gh_p3b_attacks.py` | attacks through the records branch: S1 to S4, then S5 to S10 (F-17, F-18, F-19, F-23) |
 | `regress_cap_then_rollback.py` | F-17 as 2 tests in the repository's own test harness; both fail on 0.3.0 |
-| `fix_cap_rollback.diff` | the 3-line fix for F-17; with it, the first of those tests passes |
+| `fix_cap_rollback.diff` | my first, 3-line fix for F-17, **withdrawn**: it lets an older record through (F-17, point 1). The fix is on branch `claude/fix-team-cap-rollback` |
 
 How to run them, from a checkout of this repository (POSIX shell, git and Python 3.10 or later):
 
@@ -898,7 +907,7 @@ cd orchestraty/tests
 PYTHONPATH=..:../../engine:. python3 -m pytest -p conftest --rootdir . ../../test-reports/phase-3-e2e-2026-12-17/scripts/regress_cap_then_rollback.py
 ```
 
-On 0.3.0 both fail. To try the fix, run `git apply test-reports/phase-3-e2e-2026-12-17/scripts/fix_cap_rollback.diff` from the repository root, then the same command: the first test passes.
+On 0.3.0 both fail. The fix is on branch `claude/fix-team-cap-rollback`, with its tests in `orchestraty/tests/test_team_reader.py`: check out the branch and run that file. Do not apply `scripts/fix_cap_rollback.diff`: it is withdrawn (F-17, point 1).
 
 ## Appendix B: raw evidence
 
@@ -988,11 +997,24 @@ alice/f958eae167e3  ignored seq=2 cap 1   alice/f958eae167e3  dropped seq=2 roll
 0.3.0:          FAILED test_a_capped_record_is_admitted_again_when_the_cap_lifts
                     assert ('dropped', 'rollback') == ('admitted', '')
                 FAILED test_a_writer_whose_ref_is_gone_leaves_team_writers
-with the fix:   1 failed, 1 passed (the first passes; the second still finds the 64 rows aaaa/000000000000 ...)
+with the 3-line diff: 1 failed, 1 passed (the first passes; the second still finds the 64 rows aaaa/000000000000 ...)
 
-with the fix, together with the team and coordinator test files, on a local clone of this branch:
+with the 3-line diff, together with the team and coordinator test files, on a local clone of this branch:
                 FAILED ::test_a_writer_whose_ref_is_gone_leaves_team_writers
                 1 failed, 429 passed, 2 skipped in 155.45s
+```
+
+**F-17, the fix on branch `claude/fix-team-cap-rollback`** (`orchestraty/tests/test_team_reader.py`: 19 tests, 9 of them new):
+
+```
+0.3.0:              4 failed, 15 passed (the 4 that show the bug fail; the 5 guards pass)
+the branch:         19 passed; the whole orchestraty suite: 1574 passed, 0 failed, 102 skipped, 5 xfailed (90 of the skips are the TypeScript sample tests: no TypeScript compiler was installed for this run)
+the 3-line diff:    FAILED ::test_a_record_that_moves_to_the_records_branch_past_the_writer_limit_is_admitted_again
+                    FAILED ::test_an_edit_at_the_same_seq_stays_dropped_through_the_size_limit[before]
+                    FAILED ::test_an_ignored_row_naming_a_tip_never_read_does_not_let_an_older_record_through
+                    3 failed, 16 passed
+                    the size-limit test with an older record (seq 2) dropped before the limit:
+                        assert ('admitted', '', 2) == ('dropped', 'rollback', 3)
 ```
 
 **F-18** (`gh_p3b_attacks.py`):

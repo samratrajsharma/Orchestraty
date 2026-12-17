@@ -1,3 +1,7 @@
+WITHDRAWN. This first fix lets an older record through when it was dropped just before the
+4 MiB read limit held its writer back. The fix is on branch claude/fix-team-cap-rollback.
+See REPORT.md, F-17, point 1. git apply skips these lines; do not apply this diff.
+
 --- a/orchestraty/orchestraty/team/sync.py
 +++ b/orchestraty/orchestraty/team/sync.py
 @@ -124,7 +124,7 @@
