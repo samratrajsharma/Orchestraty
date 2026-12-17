@@ -20,6 +20,7 @@ Fixes from the first end-to-end test of 0.3.0, on Linux and against a real GitHu
 - A record someone else wrote in this device's file on `orchestraty/records` was written over, and teammates who had read it then dropped this device's own records, for good when its sequence number was high. This device now sends nothing more and says so, as it already did for its record ref: `orch team device --new` gives it a new identity.
 - A record push that arrived but whose answer was lost (a dropped connection) could make the next one end in "another machine writes as this device", with nothing sent after it.
 - A device that turned team sync off with `--forget` and on again, or whose copy of the records was lost, numbered its records from 1 again, and teammates dropped them as old. The numbers go on from the last one.
+- `orch team push` by hand did not show in `orch status` or among the sent records of `orch team log`.
 
 ## 0.3.0 (16 December 2026)
 

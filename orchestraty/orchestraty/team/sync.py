@@ -25,7 +25,7 @@ import random
 import threading
 from collections import namedtuple
 
-from orchestraty import config, gitio, remote, team
+from orchestraty import config, feedback, gitio, remote, team
 from orchestraty.team import admit, commands, identity, people, probe, pushwatch, recordfile, seal, store, teamfile, view
 
 NS = 1_000_000_000
@@ -34,8 +34,36 @@ ARM_SECONDS = 120                   # after the pre-push hook's line, the reflog
 PUSH_RETRY_SECONDS = 30            # a failed send goes again after this long, doubled each failure in a row
 JITTER = 0.2                        # each fetch interval is a fifth longer or shorter, at random
 MAX_BACKOFF_SECONDS = 3600
+SENT = "team-sent"                  # orch team push's line in orch's own spool
+MAX_WITHHELD = 1000                 # items one such line carries
 
 Outcome = namedtuple("Outcome", "common_dir remote store ts seq commit size sessions result withheld")
+
+
+def tell(state, o):
+    """Append what a record push by hand came to, for the coordinator, the record's only writer, to
+    keep as it keeps its own (team_sent)."""
+    feedback.append_line(state, SENT, o.ts / NS, at=o.ts, common_dir=o.common_dir, remote=o.remote, store=o.store,
+                         seq=o.seq, commit=o.commit, bytes=o.size, sessions=o.sessions, result=o.result,
+                         withheld=[list(w) for w in o.withheld[:MAX_WITHHELD]])
+
+
+def told(line):
+    """The Outcome one such line carries, checked, or None for a line of any other shape."""
+    texts = [line.get(key) for key in ("common_dir", "remote", "store", "commit", "result")]
+    numbers = [line.get(key) for key in ("at", "seq", "bytes", "sessions")]
+    withheld = line.get("withheld")
+    if not all(isinstance(t, str) and len(t) <= 4096 for t in texts) or not texts[0] or texts[2] not in ("ref", "branch"):
+        return None
+    if not all(isinstance(n, int) and not isinstance(n, bool) and 0 <= n < 2 ** 63 for n in numbers):
+        return None
+    if not isinstance(withheld, list) or len(withheld) > MAX_WITHHELD or not all(
+            isinstance(w, list) and len(w) == 3 and all(isinstance(t, str) and len(t) <= 200 for t in w) for w in withheld):
+        return None
+    common_dir, remote_name, where, commit, result = texts
+    at, seq, size, sessions = numbers
+    return Outcome(common_dir, remote_name, where, at, seq, commit, size, sessions, result,
+                   tuple(seal.Withheld(*w) for w in withheld))
 
 
 def send(state, common_dir, now, now_ns, retry_ref=False):

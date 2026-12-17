@@ -617,6 +617,7 @@ def push(state, args, confirm):
     if outcome is None:
         print(f"Nothing new to send: {chosen['remote']} has this device's last record.")
         return 0
+    sync.tell(state, outcome)                            # orch status and orch team log show it too
     print(f"Record {outcome.seq} ({outcome.sessions} sessions, {outcome.size} bytes): {outcome.result}.")
     return 0 if outcome.result in ("pushed", "unchanged") else 1
 
@@ -660,7 +661,7 @@ def log(state, args, confirm):
     if os.path.exists(state.record):
         rec = Record(state.record, readonly=True)
         try:
-            rows = rec.team_sent(rec.repo_id(info["common_dir"]), limit=20)
+            rows = rec.team_sent(rec.known_repo(info["common_dir"]), limit=20)
         finally:
             rec.close()
         for r in rows:

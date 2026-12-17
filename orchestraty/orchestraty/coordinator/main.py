@@ -780,13 +780,16 @@ class Coordinator:
         outcomes = self.team.outcomes()
         if not outcomes:
             return
-        from orchestraty.team import seal
         with self.record.transaction():
             for o in outcomes:
-                repo_id = self.record.repo_id(o.common_dir)
-                self.record.add_team_sent(repo_id, o.remote, o.store, o.ts, o.seq, o.commit, o.size, o.sessions,
-                                          o.result, len(o.withheld))
-                seal.remember(self.record, repo_id, o.ts, o.withheld)
+                self._keep_team_sent(o)
+
+    def _keep_team_sent(self, o):
+        from orchestraty.team import seal
+        repo_id = self.record.repo_id(o.common_dir)
+        self.record.add_team_sent(repo_id, o.remote, o.store, o.ts, o.seq, o.commit, o.size, o.sessions, o.result,
+                                  len(o.withheld))
+        seal.remember(self.record, repo_id, o.ts, o.withheld)
         self._status_dirty = True
 
     def _pushing(self, line):
@@ -968,6 +971,8 @@ class Coordinator:
                 self.handle_claim(line, ts)
             elif line.get("event") == "team-task":
                 self.handle_team_task(line, ts)
+            elif line.get("event") == "team-sent":
+                self.handle_team_sent(line)
             else:
                 self.handle_feedback(line, ts)
             return
@@ -1071,6 +1076,18 @@ class Coordinator:
         task = "" if item["clear"] else item.get("line", old["line"])
         self.record.put_confirmed(item["session_id"], ticket, task, ts)
         self._status_dirty = True
+
+    def handle_team_sent(self, line):
+        """A line orch team push appended: what a record push by hand came to, kept as this
+        process's own pushes are."""
+        from orchestraty.team import sync
+        outcome = sync.told(line)
+        if outcome is None:
+            self.bad_lines += 1
+        elif not config.is_watched(self.cfg, outcome.common_dir):
+            self.log.info("a record push for a repository that is not watched was dropped")
+        else:
+            self._keep_team_sent(outcome)
 
     def _made(self, ts):
         """When a declaration or a claim counts as made: its line's time, or now when that is

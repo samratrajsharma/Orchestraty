@@ -386,6 +386,11 @@ class Record:
                               (key, os.path.normpath(common_dir), repo_name(common_dir)))
         return cur.lastrowid
 
+    def known_repo(self, common_dir):
+        """The id of a repository the record has, or None: for readers, who cannot add one."""
+        row = self.db.execute("SELECT id FROM repos WHERE key = ?", (repo_key(common_dir),)).fetchone()
+        return row[0] if row else None
+
     def repos(self):
         return [dict(r) for r in self.db.execute("SELECT * FROM repos ORDER BY id")]
 

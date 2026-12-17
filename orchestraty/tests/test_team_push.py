@@ -9,13 +9,14 @@ import socket
 import subprocess
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from orchestraty import remote
+from orchestraty import remote, status
 from orchestraty.capture import hook
 from orchestraty.coordinator.record import Record
-from orchestraty.team import identity, store, sync, teamfile
+from orchestraty.team import commands, identity, seal, store, sync, teamfile
 from team_harness import BILLING, NS, run_git, team  # noqa: F401  (fixtures)
 
 pytestmark = pytest.mark.heavy        # git-heavy: the quick Windows run in CI leaves it to the full run
@@ -222,6 +223,44 @@ def test_a_coordinator_brought_up_for_a_push_leaves_soon(team):  # noqa: F811
     alice.start("A1", "feat/refunds")
     alice.settle()
     assert c.idle_after() == c.cfg["idle_seconds"]                                 # an agent's session: as ever
+
+
+def test_a_push_by_hand_reaches_the_status_and_the_log(team, monkeypatch, capsys):  # noqa: F811
+    alice = team.alice
+    working(alice)
+    monkeypatch.setattr(commands, "time", SimpleNamespace(time=lambda: team.clock() / NS, time_ns=team.clock,
+                                                          strftime=time.strftime, gmtime=time.gmtime))
+    args = SimpleNamespace(repo=str(alice.clone))
+    assert commands.push(alice.state, args, None) == 0
+    assert sent_rows(alice) == []                                                  # the coordinator writes the record
+    alice.settle()
+    (row,) = sent_rows(alice)
+    assert (row["result"], row["seq"], row["commit_id"], row["store"]) == ("pushed", 1, on_remote(team, alice), "ref")
+    assert row["ts"] == team.clock()
+    (repo,) = status.collect(alice.state, now=team.clock() / NS)["repositories"]
+    assert repo["team"]["sent"]["ok"] and repo["team"]["sent"]["seq"] == 1
+    capsys.readouterr()
+    assert commands.log(alice.state, args, None) == 0
+    assert ": seq 1, 1 sessions, ref: pushed" in capsys.readouterr().out
+
+
+def test_a_line_on_a_push_by_hand_is_checked_before_it_is_kept(team):  # noqa: F811
+    alice = team.alice
+    alice.settle()
+    sent = sync.Outcome(common(alice), "origin", "ref", team.clock(), 4, "c" * 40, 900, 2, "pushed",
+                        (seal.Withheld("sessions[].branch", "github-token", "1a2b3c4d"),))
+    sync.tell(alice.state, sent)
+    (line,) = (Path(alice.state.root) / "spool" / "orch").glob("*.jsonl")
+    good = json.loads(line.read_text(encoding="utf-8"))
+    assert sync.told(good) == sent
+    for field, value in (("seq", "4"), ("seq", True), ("sessions", -1), ("at", 2 ** 63), ("store", "elsewhere"),
+                         ("common_dir", ""), ("result", "x" * 5000), ("withheld", [["one", "two"]]), ("withheld", None)):
+        assert sync.told(dict(good, **{field: value})) is None, field
+    elsewhere = sync.told(dict(good, common_dir=str(Path(alice.state.root) / "not-watched")))
+    sync.tell(alice.state, elsewhere)
+    alice.settle()
+    (row,) = sent_rows(alice)                                                      # only the watched repository's
+    assert (row["seq"], row["withheld"]) == (4, 1) and alice.coordinator().bad_lines == 0
 
 
 def git_lines(root):
