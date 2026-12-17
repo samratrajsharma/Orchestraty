@@ -13,7 +13,7 @@ read locally, from config.json, the record and the shadow: no network.
 import time
 
 from orchestraty import remote, team
-from orchestraty.team import identity, people, policy, probe, teamfile
+from orchestraty.team import identity, people, policy, probe, store, teamfile
 
 PEOPLE_FILE = ".orchestraty/people.yml"
 NS = 1_000_000_000
@@ -29,6 +29,8 @@ DROPPED = {"writer-mismatch": "written by an email not listed for {person}", "un
            "newer-format": "a newer format: upgrade Orchestraty to read it", "not-a-record": "not a record",
            "bad-json": "not a record of this format", "duplicate-key": "not a record of this format",
            "bad-structure": "not a record of this format"}
+LIMITS = {"cap:writers": "past the 64 writers one read takes",
+          "cap:devices": "four of {person}'s devices have newer records", "cap:bytes": "past the 4 MiB one read takes"}
 
 
 def _iso(seconds):
@@ -161,7 +163,7 @@ def _writer(w, with_lines):
         if with_lines:
             entry["line"] = str(e.get("line") or "")
         entries.append(entry)
-    return {"person": w["person"], "device": w["device"], "label": "", "written": _iso(w["written"]),
+    return {"person": w["person"], "device": w["device"], "label": "", "store": w["store"], "written": _iso(w["written"]),
             "verdict": w["verdict"], "why": w["why"], "entries": entries}
 
 
@@ -236,16 +238,12 @@ def lines(t, tty=False, local=None):
                        f"branches{nxt}")
         else:
             out.append(f"    last read {local(f['at'])}: failed ({f['failures']} in a row): {f['error']}{nxt}")
-    for w in t["writers"]:                          # an agent's view has no device: "bob's record"
-        name = f"{w['person']} ({w['device'][:6]})" if w["device"] else w["person"]
-        ref = f"refs/orchestraty/{w['person']}/{w['device']}" if w["device"] else f"{w['person']}'s record"
-        if w["verdict"] == "ignored":
-            out.append(f"    ignored: {ref} (past one read's limits: 64 writers, 4 devices a person, 4 MiB)")
-            continue
+    left_out = {}
+    for w in t["writers"]:
         if w["verdict"] != "admitted":
-            why = DROPPED.get(w["why"].split(":", 1)[0], "a field that breaks its grammar")
-            out.append(f"    dropped: {ref} ({why.format(person=w['person'])})")
+            left_out.setdefault((w["verdict"], _left_out(w), w["person"], w.get("store")), []).append(w["device"])
             continue
+        name = f"{w['person']} ({w['device'][:6]})" if w["device"] else w["person"]
         if not w["entries"]:
             out.append(f"    {name}  no sessions shared, as of {local(w['written'])}")
         for e in w["entries"]:
@@ -254,4 +252,25 @@ def lines(t, tty=False, local=None):
             line = f"  {e['line']}" if tty and e.get("line") else ""
             ended = "" if e["state"] == "live" else f"  ({e['state']})"
             out.append(f"    {name}  {e['branch']}{pushed}{ticket}{line}{ended}")
+    for (verdict, why, person, where), devices in left_out.items():
+        out.append(f"    {verdict}: {_record_name(person, where, devices)} ({why})")
     return out
+
+
+def _left_out(w):
+    """Why a writer's record is not used, in words."""
+    why = w["why"]
+    words = LIMITS.get(why) or DROPPED.get(why.split(":", 1)[0]) or (
+        "past one read's limits" if w["verdict"] == "ignored" else "a field that breaks its grammar")
+    return words.format(person=w["person"])
+
+
+def _record_name(person, where, devices):
+    """One record by where it is on the remote, or how many of one person there are. An agent's
+    view has no device."""
+    if len(devices) > 1:
+        return f"{len(devices)} records of {person}"
+    if not devices[0]:
+        return f"{person}'s record"
+    return (f"records/{person}/{devices[0]}.json on {store.BRANCH_NAME}" if where == "branch"
+            else f"refs/orchestraty/{person}/{devices[0]}")

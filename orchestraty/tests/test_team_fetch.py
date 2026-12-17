@@ -1,6 +1,6 @@
 """What one team fetch brings and keeps: the branches teammates' records name, each by its whole
 name, and none of the others; one that is gone from the remote is not asked for again at every
-fetch; and the shadow is pruned once it grew."""
+fetch; and the shadow is pruned once it grew. And who is read when more write than one read takes."""
 import os
 import time
 from pathlib import Path
@@ -9,10 +9,11 @@ import pytest
 
 from orchestraty import remote
 from orchestraty.paths import State
-from orchestraty.team import store, teamfile
-from team_harness import run_git
+from orchestraty.team import admit, people, policy, recordfile, store, sync, teamfile, view
+from team_harness import BILLING, NS, publish_raw, run_git, team  # noqa: F401  (fixtures)
 
 DAY = 86400
+TAX = BILLING.replace("currency)", "currency, tax)")
 
 
 @pytest.fixture
@@ -152,3 +153,113 @@ def test_a_shadow_that_cannot_be_pruned_is_tried_again_a_day_later(shadow, origi
     with pytest.raises(remote.ShadowBroken):
         store.tidy(shadow, 5000)
     assert store.tidy(shadow, 5120) is False and len(tries) == 1
+
+
+# ------------------------------------------------------------------------------- who is read
+
+PEOPLE = people.People.parse("version: 1\npeople:\n" + "".join(
+    f"  - handle: {name}\n    emails: [{name}@example.com]\n" for name in ("alice", "bob", "carol")))
+SHARE = policy.parse("version: 1\nsync: on\nvisibility: private\n")
+REFUSE = policy.parse("version: 1\nsync: on\nvisibility: private\npeople:\n  unlisted: refuse\n")
+
+
+def test_each_persons_newest_device_is_read_before_anyones_second():
+    times = {("alice", f"{n:012x}"): 1000 + n for n in range(70)}           # a person with 70 devices
+    times.update({("bob", "b" * 12): 10, ("bob", "c" * 12): 20, ("unlisted-0a1b2c3d", "d" * 12): 5000,
+                  ("carol", "e" * 12): 9_999_999})                          # dated after now: no newer than now
+    order = admit.reading_order(times, PEOPLE, 2000)
+    assert order[:3] == [("carol", "e" * 12), ("alice", f"{69:012x}"), ("bob", "c" * 12)]
+    assert order[3:5] == [("alice", f"{68:012x}"), ("bob", "b" * 12)]
+    assert order[5:8] == [("alice", f"{67:012x}"), ("alice", f"{66:012x}"), ("unlisted-0a1b2c3d", "d" * 12)]
+    assert order[8:] == [("alice", f"{n:012x}") for n in range(65, -1, -1)]
+
+
+@pytest.mark.parametrize("where", ["ref", "branch"])
+def test_writers_nobody_could_admit_take_no_place(monkeypatch, where):
+    """70 records of aaaa, whom people.yml does not list, and one of alice's: hers is read."""
+    read = []
+
+    def tip(shadow, *args):
+        read.append(args[0] if where == "ref" else (args[1].person, args[1].device))
+        return admit.Tip("c" * 40, "alice@example.com", b"{}", "")
+    monkeypatch.setattr(admit, "read_tip", tip)
+    monkeypatch.setattr(store, "read_file", tip)
+    made = [("aaaa", f"{n:012x}") for n in range(70)] + [("alice", "a" * 12), ("unlisted-0a1b2c3d", "d" * 12)]
+    found = ([store.Ref(p, d, (p, d), "c" * 40, 100) for p, d in made], []) if where == "ref" else \
+        ([], [store.File(p, d, "b" * 40, 2, "c" * 40, "x@example.com", 100) for p, d in made])
+    tips, stores = sync.read_in_turn(None, "origin", *found, PEOPLE, SHARE, 1000)
+    assert read == [("alice", "a" * 12), ("unlisted-0a1b2c3d", "d" * 12)]
+    assert {t.why for (p, _), t in tips.items() if p == "aaaa"} == {"unlisted"} and len(tips) == 72
+    assert set(stores.values()) == {where}
+    read.clear()
+    tips, _ = sync.read_in_turn(None, "origin", *found, PEOPLE, REFUSE, 1000)
+    assert read == [("alice", "a" * 12)] and tips["unlisted-0a1b2c3d", "d" * 12].why == "unlisted"
+
+
+def test_no_more_than_64_writers_and_4_mib_are_read(monkeypatch):
+    blob = b"x" * recordfile.MAX_BYTES
+    monkeypatch.setattr(admit, "read_tip", lambda shadow, ref, budget: (
+        admit.Tip("c" * 40, "", blob, "") if budget >= len(blob) else admit.Tip("c" * 40, "", None, "cap:bytes")))
+    names = [f"p{n:02d}" for n in range(70)]
+    folks = people.People.parse("version: 1\npeople:\n" + "".join(
+        f"  - handle: {name}\n    emails: [{name}@example.com]\n" for name in names))
+    refs = [store.Ref(name, "a" * 12, name, "c" * 40, 100 + n) for n, name in enumerate(names)]
+    tips, _ = sync.read_in_turn(None, "origin", refs, [], folks, SHARE, 1000)
+    newest = [tips[name, "a" * 12].why for name in reversed(names)]
+    assert newest == [""] * 16 + ["cap:bytes"] * 48 + ["cap:writers"] * 6
+
+
+def test_a_writer_in_both_stores_is_read_by_its_higher_seq(monkeypatch):
+    def sealed(seq):
+        return recordfile.dumps(recordfile.Record("alice", "a" * 12, "", seq, 0, "0.3.1", "c" * 40, ()))
+    monkeypatch.setattr(admit, "read_tip", lambda shadow, ref, budget: admit.Tip("r" * 40, "", sealed(ref), ""))
+    monkeypatch.setattr(store, "read_file", lambda shadow, name, file, budget: admit.Tip("f" * 40, "", sealed(file.size), ""))
+    for in_ref, in_branch, where in ((4, 3, "ref"), (3, 4, "branch"), (3, 3, "ref")):
+        tips, stores = sync.read_in_turn(None, "origin", [store.Ref("alice", "a" * 12, in_ref, "r" * 40, 5)],
+                                         [store.File("alice", "a" * 12, "b" * 40, in_branch, "f" * 40, "", 9)], PEOPLE,
+                                         SHARE, 1000)
+        assert stores == {("alice", "a" * 12): where}
+
+
+# ------------------------------------------------------------------------------- what status says
+
+def writer(person, device, verdict="dropped", why="unlisted", where="ref"):
+    return {"person": person, "device": device, "label": "", "store": where, "written": "", "verdict": verdict,
+            "why": why, "entries": []}
+
+
+def left_out(writers):
+    block = {"on": True, "remote": "origin", "me": None, "sent": None, "withheld_24h": [], "fetch": None, "sessions": [],
+             "policy": {"blob": "", "visibility": "", "why": "off", "fix": "", "widened": [], "sync": False},
+             "writers": writers}
+    return [line.strip() for line in view.lines(block) if line.startswith(("    dropped: ", "    ignored: "))]
+
+
+def test_status_says_which_limit_left_a_record_out_and_counts_the_same_ones_together():
+    assert left_out([writer("aaaa", f"{n:012x}") for n in range(70)]) == [
+        "dropped: 70 records of aaaa (aaaa is not in people.yml)"]
+    assert left_out([writer("alice", "a" * 12, "ignored", "cap:writers"), writer("alice", "b" * 12, "ignored", "cap:devices"),
+                     writer("alice", "c" * 12, "ignored", "cap:bytes", "branch"), writer("bob", "", "ignored", "cap 1")]) == [
+        f"ignored: refs/orchestraty/alice/{'a' * 12} (past the 64 writers one read takes)",
+        f"ignored: refs/orchestraty/alice/{'b' * 12} (four of alice's devices have newer records)",
+        f"ignored: records/alice/{'c' * 12}.json on orchestraty/records (past the 4 MiB one read takes)",
+        "ignored: bob's record (past one read's limits)"]
+
+
+# ------------------------------------------------------------------------------- on two machines
+
+@pytest.mark.heavy
+def test_bob_reads_alice_past_a_crowd_nobody_lists(team):  # noqa: F811
+    alice, bob = team.alice, team.bob
+    alice.team_on()
+    alice.push_work("A1", "x", "pkg/billing.py", TAX)
+    sibling = run_git(team.remote, "commit-tree", "main^{tree}", "-p", "main", "-m", "sibling",
+                      identity=("eve", "eve@example.com"))
+    run_git(team.remote, "update-ref", "refs/heads/x1", sibling)
+    for n in range(admit.MAX_WRITERS):
+        publish_raw(team.remote, "aaaa", f"{n:012x}", b"{}", "aaaa@example.com", team.clock() / NS)
+    bob.team_on()
+    bob.settle()
+    shadow = remote.Shadow(bob.state, str(bob.clone / ".git"))
+    assert [s["branch"] for s in bob.coordinator().sessions.values() if s["agent"] == "team"] == ["origin/x"]
+    assert shadow.git(["cat-file", "-e", sibling])[0] != 0

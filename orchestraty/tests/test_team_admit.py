@@ -204,7 +204,7 @@ def test_claim_on_a_path_that_exists_nowhere_is_discarded(team):  # noqa: F811
     assert [c.target for c in v.record.sessions[0].claims] == ["pkg", "pkg/billing.py::charge"]
 
 
-def test_caps_per_writer_and_per_fetch(team, monkeypatch):  # noqa: F811
+def test_the_newest_four_devices_of_one_person_are_taken():
     tips = []
     for n in range(6):                                                          # six devices of one person
         record = copy.deepcopy(EXAMPLE)
@@ -214,20 +214,22 @@ def test_caps_per_writer_and_per_fetch(team, monkeypatch):  # noqa: F811
         tips.append(("alice", device, admit.Tip("c", "alice@example.com", canonical(record), "")))
     out = admit.admit_all(tips, PEOPLE, reader(), {}, NOW)
     taken = [d for _, d, _, v in out if v.record is not None]
-    assert taken == [f"{n:012x}" for n in range(2, 6)]                          # the newest four
-    assert all(v.discarded == Counter(cap=1) for _, d, _, v in out if d not in taken)
-    monkeypatch.setattr(admit, "MAX_WRITERS", 2)
+    assert taken == [f"{n:012x}" for n in range(2, 6)]
+    left = [v for _, d, _, v in out if d not in taken]
+    assert [v.why for v in left] == ["cap:devices"] * 2
+    row = admit.writer_row(1, "origin", "alice", DEVICE, tips[0][2], left[0], NOW)
+    assert (row["verdict"], row["why"]) == ("ignored", "cap:devices")
+
+
+def test_a_record_past_the_bytes_one_read_takes_is_not_read(team):  # noqa: F811
     blob = canonical(EXAMPLE)
-    refs = []
-    for person, device in (("alice", DEVICE), ("bob", "1c2d3e4f5a6b"), ("carol", "aaaaaaaaaaaa")):
-        publish_raw(team.remote, person, device, blob, f"{person}@example.com")
-        refs.append((person, device, f"refs/orch-team/origin/records/{person}/{device}"))
-    shadow = shadow_of(team)
-    read = admit.read_tips(shadow, refs)
-    assert [t.why for _, _, t in read] == ["", "", "cap"] and read[2][2].blob is None
-    read = admit.read_tips(shadow, refs[:2], budget=len(blob) + 10)              # 4 MiB a fetch, here less
-    assert [t.why for _, _, t in read] == ["", "cap"] and read[1][2].blob is None
-    assert admit.admit_all(read, PEOPLE, reader(), {}, NOW)[1][3].discarded == Counter(cap=1)
+    commit = publish_raw(team.remote, "alice", DEVICE, blob, "alice@example.com")
+    shadow, ref = shadow_of(team), f"refs/orch-team/origin/records/alice/{DEVICE}"
+    assert admit.read_tip(shadow, ref, len(blob)) == (commit, "alice@example.com", blob, "")
+    tip = admit.read_tip(shadow, ref, len(blob) - 1)
+    assert tip == (commit, "alice@example.com", None, "cap:bytes")
+    out = admit.admit_all([("alice", DEVICE, tip)], PEOPLE, reader(), {}, NOW)
+    assert admit.writer_row(1, "origin", *out[0], NOW)["verdict"] == "ignored"
 
 
 def test_a_ref_that_is_not_a_record_is_reported(team):  # noqa: F811

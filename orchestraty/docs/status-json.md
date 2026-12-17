@@ -346,9 +346,10 @@ A claim a teammate's record shares, as their policy allows. It only informs here
 | `person` | string | The teammate's handle, from their record (from the ref's name when the record was dropped). |
 | `device` | string | Their device id. |
 | `label` | string | Their device's label, or `""`. |
+| `store` | string | Where the record is on the remote: `ref` (`refs/orchestraty/<person>/<device>`) or `branch` (`records/<person>/<device>.json` on the branch `orchestraty/records`). |
 | `written` | string (time) | When they sealed the record, by their clock. |
-| `verdict` | string | `admitted`; `dropped`, with its reason in `why`; or `ignored`, when one read's limits (64 writers, 4 devices a person, 4 MiB) left it unread. |
-| `why` | string | For a dropped record, its reason (`writer-mismatch`, `unlisted`, `rollback`, `too-large`, `bad-json`, `duplicate-key`, `bad-structure`, `newer-format`, `bad-grammar:<field>` or `not-a-record`); for an admitted one, what was dropped from it, counted. |
+| `verdict` | string | `admitted`; `dropped`, with its reason in `why`; or `ignored`, when one read's limits (64 writers, 4 devices a person, 4 MiB) left it out, the limit in `why`. |
+| `why` | string | For a dropped record, its reason (`writer-mismatch`, `unlisted`, `rollback`, `too-large`, `bad-json`, `duplicate-key`, `bad-structure`, `newer-format`, `bad-grammar:<field>` or `not-a-record`); for an ignored one, the limit: `cap:writers`, `cap:devices` (four of the person's devices have newer records) or `cap:bytes`; for an admitted one, what was dropped from it, counted. |
 | `entries` | array | One object a session it shares. See [team writer entry](#team-writer-entry). |
 
 ### Team writer entry

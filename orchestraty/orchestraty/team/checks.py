@@ -137,8 +137,8 @@ def _other_policies(shadow, name, blob, limit=64):
     if not blob:
         return 0
     n = 0
-    for _, _, ref, _ in store.read_writers(shadow, name)[:limit]:
-        rc, data = shadow.git(["cat-file", "blob", f"{ref}:record.json"], raw=True)
+    for writer in store.read_writers(shadow, name)[:limit]:
+        rc, data = shadow.git(["cat-file", "blob", f"{writer.ref}:record.json"], raw=True)
         try:
             record = recordfile.parse_structure(data).record if rc == 0 and len(data) <= recordfile.MAX_BYTES else None
         except recordfile.Refused:

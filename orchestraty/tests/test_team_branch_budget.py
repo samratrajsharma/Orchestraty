@@ -1,8 +1,12 @@
-"""The records branch is read within the same limits as record refs: at most 64 writers, and the
-4 MiB of records a fetch may read in all, shared with the refs."""
+"""The records branch, read: each writer's file under the commit that last changed it, found in one
+walk of the branch's history, and no file read that is too large or past what is left of the 4 MiB
+of records one fetch may read."""
 import subprocess
 
-from orchestraty.team import admit, store
+import pytest
+
+from orchestraty.team import recordfile, store
+from team_harness import run_git
 
 
 class Shadow:
@@ -17,36 +21,59 @@ class Shadow:
         return proc.returncode, proc.stdout if raw else proc.stdout.decode("utf-8", "replace")
 
 
-def branch_with(tmp_path, files):
+@pytest.fixture
+def shadow(tmp_path, git):
     path = tmp_path / "shadow.git"
-    subprocess.run(["git", "init", "-q", "--bare", str(path)], check=True)
-    shadow = Shadow(path)
-    lines = []
-    for name, data in files.items():
-        _, blob = shadow.git(["hash-object", "-w", "--stdin"], data=data)
-        lines.append(f"100644 blob {blob.strip()}\t{name}\n")
-    import os
-    env = dict(os.environ, GIT_INDEX_FILE=str(tmp_path / "index"))
-    subprocess.run(["git", "-C", str(path), "update-index", "--add", "--index-info"], input="".join(lines).encode(),
-                   env=env, check=True)
-    tree = subprocess.run(["git", "-C", str(path), "write-tree"], env=env, capture_output=True, text=True,
-                          check=True).stdout
-    env = ["-c", "user.name=a", "-c", "user.email=a@example.com"]
-    proc = subprocess.run(["git", "-C", str(path)] + env + ["commit-tree", tree.strip(), "-m", "records"],
-                          capture_output=True, text=True, check=True)
-    shadow.git(["update-ref", store.STORE.format("origin"), proc.stdout.strip()])
-    return shadow
+    git(tmp_path, "init", "-q", "--bare", str(path))
+    return Shadow(path)
 
 
-def test_no_more_than_64_writers_are_read(tmp_path):
-    files = {f"records/p{n:02d}/{n:012x}.json": b"{}" for n in range(70)}
-    out = store.read_branch_writers(branch_with(tmp_path, files), "origin")
-    assert len(out) == 70
-    assert sum(1 for _, _, tip in out if tip.why == "cap") == 70 - admit.MAX_WRITERS
-    assert all(tip.blob is None and tip.commit == "" for _, _, tip in out if tip.why == "cap")
+def commit(shadow, files, author, when, parent=""):
+    """A commit of the records branch holding exactly `files` ({path: bytes}). Returns it."""
+    folders = {}
+    for path, data in files.items():
+        _, person, name = path.split("/")
+        blob = run_git(shadow.path, "hash-object", "-w", "--stdin", data=data)
+        folders.setdefault(person, []).append(f"100644 blob {blob}\t{name}\n")
+    people = [f"040000 tree {run_git(shadow.path, 'mktree', data=''.join(lines).encode())}\t{person}\n"
+              for person, lines in folders.items()]
+    records = run_git(shadow.path, "mktree", data="".join(people).encode())
+    tree = run_git(shadow.path, "mktree", data=f"040000 tree {records}\trecords\n".encode())
+    made = run_git(shadow.path, "commit-tree", tree, *(["-p", parent] if parent else []), "-m", "records",
+                   identity=(author, f"{author}@example.com"), when=when)
+    run_git(shadow.path, "update-ref", store.STORE.format("origin"), made)
+    return made
 
 
-def test_the_byte_budget_is_shared_with_the_refs(tmp_path):
-    files = {f"records/p{n}/{n:012x}.json": b"x" * 1000 for n in range(5)}
-    out = store.read_branch_writers(branch_with(tmp_path, files), "origin", budget=2500)
-    assert [tip.why for _, _, tip in out] == ["", "", "cap", "cap", "cap"]
+def device(n):
+    return f"{n:012x}"
+
+
+@pytest.mark.parametrize("walk", [store.MAX_WALK, 2])
+def test_each_file_is_read_under_the_commit_that_last_changed_it(shadow, monkeypatch, walk):
+    monkeypatch.setattr(store, "MAX_WALK", walk)
+    a, b = f"records/alice/{device(1)}.json", f"records/bob/{device(2)}.json"
+    first = commit(shadow, {a: b"alice 1", b: b"bob 1"}, "alice", 100)
+    second = commit(shadow, {a: b"alice 1", b: b"bob 2"}, "bob", 200, first)
+    last = commit(shadow, {a: b"alice 1", b: b"bob 2", "records/not a handle/x.json": b"{}",
+                           f"records/carol/{device(3)}.json": b"carol 1"}, "carol", 300, second)
+    found = store.branch_writers(shadow, "origin")
+    assert [(f.person, f.device, f.size) for f in found] == [
+        ("alice", device(1), 7), ("bob", device(2), 5), ("carol", device(3), 7)]
+    assert [f.time for f in found] == ([100, 200, 300] if walk > 2 else [0, 200, 300])     # older than the walk: last
+    tips = [store.read_file(shadow, "origin", f, 1000) for f in found]
+    assert tips == [(first, "alice@example.com", b"alice 1", ""), (second, "bob@example.com", b"bob 2", ""),
+                    (last, "carol@example.com", b"carol 1", "")]
+
+
+def test_a_file_past_the_bytes_left_or_over_256_kib_is_not_read(shadow):
+    made = commit(shadow, {f"records/alice/{device(1)}.json": b"x" * 1000,
+                           f"records/bob/{device(2)}.json": b" " * (recordfile.MAX_BYTES + 1)}, "alice", 100)
+    small, large = store.branch_writers(shadow, "origin")
+    assert store.read_file(shadow, "origin", small, 999) == (made, "alice@example.com", None, "cap:bytes")
+    assert store.read_file(shadow, "origin", small, 1000).blob == b"x" * 1000
+    assert store.read_file(shadow, "origin", large, 10 ** 9) == (made, "alice@example.com", None, "too-large")
+
+
+def test_no_records_branch_means_no_writers(shadow):
+    assert store.branch_writers(shadow, "origin") == []

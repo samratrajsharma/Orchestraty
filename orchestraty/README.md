@@ -346,7 +346,12 @@ readers, the record goes to the `orchestraty/records` branch. This is an ordinar
 that contains record files only. The next changed record tries the custom ref again. Readers
 check both places and use the newest sequence. The fallback branch is compacted after it grows
 past 100 commits by default, which needs force pushes on that branch. Old records can age out.
-See the team data under `team.sessions` and `team.fetch` in the [status JSON reference](docs/status-json.md).
+
+A read fetches the branches teammates' records name and no others, at most 100. It takes the
+records of at most 64 devices, four of one person, and 4 MiB of them: everyone's newest device
+before anyone's second, and the people in the people file before others. `orch status` says which
+limit left a record out. See the team data under `team.sessions`, `team.fetch` and `team.writers`
+in the [status JSON reference](docs/status-json.md).
 
 If the remote refuses the records branch too, `orch team log` and `orch doctor` say so and how
 to allow pushes to `orchestraty/records`. A failed connection keeps the record where it was:

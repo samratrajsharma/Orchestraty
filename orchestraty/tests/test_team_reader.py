@@ -41,7 +41,7 @@ def shadow_refs(machine, prefix):
     return out.split()
 
 
-def publish_fallback(remote_path, record, parent=""):
+def publish_fallback(remote_path, record, parent="", when=None):
     """Make one fallback tip with the writer's payload, as a new root or an append."""
     oid = run_git(remote_path, "hash-object", "-w", "--stdin", data=recordfile.dumps(record))
     for mode, kind, name in (("100644", "blob", DEVICE + ".json"), ("040000", "tree", "alice"),
@@ -49,7 +49,7 @@ def publish_fallback(remote_path, record, parent=""):
         oid = run_git(remote_path, "mktree", data=f"{mode} {kind} {oid}\t{name}\n".encode("ascii"))
     tip = run_git(remote_path, "commit-tree", oid, *(["-p", parent] if parent else []),
                   "-m", "record after fetch" if parent else "fallback record",
-                  identity=("alice", "alice@example.com"))
+                  identity=("alice", "alice@example.com"), when=when)
     run_git(remote_path, "update-ref", store.BRANCH, tip)
     return tip
 
@@ -209,9 +209,16 @@ def test_named_branch_missing_on_remote_does_not_fail_the_fetch(team):  # noqa: 
 
 
 # One read takes at most 64 writers and four devices a person: a record past either is ignored,
-# not judged, so the record admitted before it must pass again once the limit allows.
-FILLER = [f"{n:012x}" for n in range(64)]                  # 64 writers whose handle, aaaa, sorts first
+# not judged, so the record admitted before it must pass again once the limit allows. The tests
+# lower the limit to three writers; only newer records in alice's own name come before hers.
+FILLER = [f"{n:012x}" for n in range(3)]
 FORGED = [f"f0000000000{n}" for n in range(4)]              # four more devices of alice's
+
+
+@pytest.fixture
+def three_writers(monkeypatch):
+    monkeypatch.setattr(admit, "MAX_WRITERS", len(FILLER))
+    monkeypatch.setattr(admit, "MAX_FETCH_BYTES", len(FILLER) * recordfile.MAX_BYTES)
 
 
 def a_record(team, device=DEVICE, seq=3, ahead=0):
@@ -223,33 +230,41 @@ def a_record(team, device=DEVICE, seq=3, ahead=0):
     return recordfile.Record("alice", device, "", seq, written, "0.2.0", policy, (entry,))
 
 
-def publish_alice(team, record):
-    return publish_raw(team.remote, "alice", record.device, recordfile.dumps(record), "alice@example.com")
+def publish_alice(team, record, when=None):
+    """alice's record as her ref, committed when it was written unless `when` says otherwise."""
+    return publish_raw(team.remote, "alice", record.device, recordfile.dumps(record), "alice@example.com",
+                       record.written if when is None else when)
 
 
-def branch_tip(remote_path, tree, parent):
-    tip = run_git(remote_path, "commit-tree", tree, "-p", parent, "-m", "records",
-                  identity=("aaaa", "aaaa@example.com"))
-    run_git(remote_path, "update-ref", store.BRANCH, tip)
+def branch_tip(team, tree, parent):
+    tip = run_git(team.remote, "commit-tree", tree, "-p", parent, "-m", "records",
+                  identity=("alice", "alice@example.com"), when=team.clock() / NS)
+    run_git(team.remote, "update-ref", store.BRANCH, tip)
     return tip
 
 
-def fill(team, where, parent=""):
-    """FILLER's 64 writers, each a ref or file holding {}: as record refs, or added to the records
-    branch on top of `parent`. Returns the branch's new tip ("" for refs)."""
+def fill(team, where, parent="", data=b"{}", devices=FILLER):
+    """Newer records of alice's other devices, each holding `data`: as record refs, or added to
+    the records branch on top of `parent`. Returns the branch's new tip ("" for refs)."""
+    team.clock.advance(60)
     if where == "ref":
-        for device in FILLER:
-            publish_raw(team.remote, "aaaa", device, b"{}", "aaaa@example.com")
+        for device in devices:
+            publish_raw(team.remote, "alice", device, data, "alice@example.com", team.clock() / NS)
         return ""
 
     def tree(lines):
         return run_git(team.remote, "mktree", data="".join(lines).encode("ascii"))
 
-    blob = run_git(team.remote, "hash-object", "-w", "--stdin", data=b"{}")
-    aaaa = tree(f"100644 blob {blob}\t{device}.json\n" for device in FILLER)
-    alice = run_git(team.remote, "rev-parse", parent + ":records/alice")
-    records = tree([f"040000 tree {aaaa}\taaaa\n", f"040000 tree {alice}\talice\n"])
-    return branch_tip(team.remote, tree([f"040000 tree {records}\trecords\n"]), parent)
+    blob = run_git(team.remote, "hash-object", "-w", "--stdin", data=data)
+    hers = run_git(team.remote, "ls-tree", parent + ":records/alice").splitlines()
+    alice = tree([f"{line}\n" for line in hers] + [f"100644 blob {blob}\t{device}.json\n" for device in devices])
+    records = tree([f"040000 tree {alice}\talice\n"])
+    return branch_tip(team, tree([f"040000 tree {records}\trecords\n"]), parent)
+
+
+def empty(team, devices=FILLER):
+    for device in devices:
+        run_git(team.remote, "update-ref", "-d", f"refs/orchestraty/alice/{device}")
 
 
 def read_again(team):
@@ -259,30 +274,30 @@ def read_again(team):
 
 
 @pytest.mark.parametrize("where", ["ref", "branch"])
-def test_a_record_past_the_writer_limit_is_admitted_again_once_the_limit_allows(team, where):  # noqa: F811
+def test_a_record_past_the_writer_limit_is_admitted_again_once_the_limit_allows(team, three_writers, where):  # noqa: F811
     bob = team.bob
     record = a_record(team)
-    admitted = publish_alice(team, record) if where == "ref" else publish_fallback(team.remote, record)
+    admitted = (publish_alice(team, record) if where == "ref"
+                else publish_fallback(team.remote, record, when=record.written))
     bob.team_on()
     bob.settle()
     assert writers(bob)[("alice", DEVICE)]["verdict"] == "admitted"
 
     filled = fill(team, where, admitted)
     row = read_again(team)
-    assert (row["verdict"], row["seq"]) == ("ignored", 3)                       # past 64 writers: not read
-    assert len([key for key in writers(bob) if key[0] == "aaaa"]) == 64
+    assert (row["verdict"], row["why"], row["seq"]) == ("ignored", "cap:writers", 3)          # not read
+    assert {writers(bob)[("alice", device)]["verdict"] for device in FILLER} == {"dropped"}
 
     if where == "ref":
-        for device in FILLER:
-            run_git(team.remote, "update-ref", "-d", f"refs/orchestraty/aaaa/{device}")
+        empty(team)
     else:
-        branch_tip(team.remote, run_git(team.remote, "rev-parse", admitted + "^{tree}"), filled)
+        branch_tip(team, run_git(team.remote, "rev-parse", admitted + "^{tree}"), filled)
     row = read_again(team)
     assert (row["verdict"], row["why"], row["seq"], row["commit_id"]) == ("admitted", "", 3, admitted)
     assert [e["branch"] for e in row["entries"]] == ["feat/work"]
 
 
-def test_a_record_that_moves_to_the_records_branch_past_the_writer_limit_is_admitted_again(team):  # noqa: F811
+def test_a_record_that_moves_to_the_records_branch_past_the_writer_limit_is_admitted_again(team, three_writers):  # noqa: F811
     bob = team.bob
     record = a_record(team)
     publish_alice(team, record)
@@ -291,12 +306,12 @@ def test_a_record_that_moves_to_the_records_branch_past_the_writer_limit_is_admi
     assert writers(bob)[("alice", DEVICE)]["store"] == "ref"
 
     run_git(team.remote, "update-ref", "-d", f"refs/orchestraty/alice/{DEVICE}")   # the same record, on the branch
-    moved = publish_fallback(team.remote, record)
+    moved = publish_fallback(team.remote, record, when=record.written)
     filled = fill(team, "branch", moved)
     row = read_again(team)
     assert (row["verdict"], row["seq"]) == ("ignored", 3)
 
-    branch_tip(team.remote, run_git(team.remote, "rev-parse", moved + "^{tree}"), filled)
+    branch_tip(team, run_git(team.remote, "rev-parse", moved + "^{tree}"), filled)
     row = read_again(team)
     assert (row["verdict"], row["why"], row["seq"], row["commit_id"]) == ("admitted", "", 3, moved)
     assert row["store"] == "branch"
@@ -310,18 +325,17 @@ def test_a_device_past_the_four_device_limit_is_admitted_again_once_the_limit_al
     for device in FORGED:                                                       # newer: written a day ahead
         publish_alice(team, a_record(team, device=device, seq=1, ahead=86_400))
     row = read_again(team)
-    assert (row["verdict"], row["seq"]) == ("ignored", 3)
+    assert (row["verdict"], row["why"], row["seq"]) == ("ignored", "cap:devices", 3)
     assert {writers(bob)[("alice", device)]["verdict"] for device in FORGED} == {"admitted"}
 
-    for device in FORGED:
-        run_git(team.remote, "update-ref", "-d", f"refs/orchestraty/alice/{device}")
+    empty(team, FORGED)
     row = read_again(team)
     assert (row["verdict"], row["why"], row["seq"], row["commit_id"]) == ("admitted", "", 3, admitted)
 
 
 @pytest.mark.parametrize("planted", ["before", "during"])
-def test_an_older_record_stays_dropped_through_the_writer_limit(team, planted):  # noqa: F811
-    bob = team.bob
+def test_an_older_record_stays_dropped_through_the_writer_limit(team, three_writers, planted):  # noqa: F811
+    bob, start = team.bob, team.clock() / NS
     publish_alice(team, a_record(team))
     bob.team_on()
     bob.settle()
@@ -333,34 +347,32 @@ def test_an_older_record_stays_dropped_through_the_writer_limit(team, planted): 
     fill(team, "ref")
     assert read_again(team)["verdict"] == "ignored"
     if planted == "during":
-        publish_alice(team, a_record(team, seq=2))
+        publish_alice(team, a_record(team, seq=2), when=start)
         assert read_again(team)["verdict"] == "ignored"
 
-    for device in FILLER:
-        run_git(team.remote, "update-ref", "-d", f"refs/orchestraty/aaaa/{device}")
+    empty(team)
     row = read_again(team)
     assert (row["verdict"], row["why"], row["seq"]) == ("dropped", "rollback", 3)
 
 
 @pytest.mark.parametrize("planted", ["before", "during"])
-def test_an_edit_at_the_same_seq_stays_dropped_through_the_size_limit(team, planted):  # noqa: F811
+def test_an_edit_at_the_same_seq_stays_dropped_through_the_size_limit(team, three_writers, monkeypatch, planted):  # noqa: F811
     """Past 4 MiB a tip is not read, though its commit is known: the row keeps the one admitted."""
-    bob = team.bob
+    monkeypatch.setattr(admit, "MAX_WRITERS", 64)
+    bob, start = team.bob, team.clock() / NS
     publish_alice(team, a_record(team))
     bob.team_on()
     bob.settle()
     if planted == "before":
         publish_alice(team, a_record(team, ahead=60))                       # seq 3 again, other bytes
         assert read_again(team)["why"] == "rollback"
-    big = FILLER[:admit.MAX_FETCH_BYTES // recordfile.MAX_BYTES]            # 16 files of 256 KiB: 4 MiB
-    for device in big:
-        publish_raw(team.remote, "aaaa", device, b" " * recordfile.MAX_BYTES, "aaaa@example.com")
+    fill(team, "ref", data=b" " * recordfile.MAX_BYTES)                     # they take all that one read may
     if planted == "during":
-        publish_alice(team, a_record(team, ahead=60))
-    assert read_again(team)["verdict"] == "ignored"
+        publish_alice(team, a_record(team, ahead=60), when=start)
+    row = read_again(team)
+    assert (row["verdict"], row["why"]) == ("ignored", "cap:bytes")
 
-    for device in big:
-        run_git(team.remote, "update-ref", "-d", f"refs/orchestraty/aaaa/{device}")
+    empty(team)
     row = read_again(team)
     assert (row["verdict"], row["why"], row["seq"]) == ("dropped", "rollback", 3)
 

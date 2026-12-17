@@ -149,6 +149,35 @@ def _previous_seq(shadow, person, device, tip, transport, previous):
     return seq
 
 
+def read_in_turn(shadow, remote_name, refs, files, folks, effective, now):
+    """({(person, device): its Tip}, {(person, device): "ref" or "branch"}) of the writers one fetch
+    brought: their record refs (store.read_writers) and their files in the records branch
+    (store.branch_writers). One in both counts once, its higher seq winning. At most 64 writers
+    and 4 MiB are read, in admit.reading_order."""
+    refs, files = {(r.person, r.device): r for r in refs}, {(f.person, f.device): f for f in files}
+    times = {key: max(w[key].time for w in (refs, files) if key in w) for key in refs.keys() | files.keys()}
+    tips, stores, writers, budget = {}, {}, admit.MAX_WRITERS, admit.MAX_FETCH_BYTES
+    for key in admit.reading_order(times, folks, now):
+        ref, file = refs.get(key), files.get(key)
+        stores[key] = "ref" if ref is not None else "branch"
+        if not admit.could_admit(key[0], folks, effective):
+            tips[key] = admit.Tip("", "", None, "unlisted")
+            continue
+        if not writers:
+            tips[key] = admit.Tip("", "", None, "cap:writers")
+            continue
+        writers -= 1
+        if ref is not None:
+            tips[key] = admit.read_tip(shadow, ref.ref, budget)
+            budget -= len(tips[key].blob or b"")
+        if file is not None:
+            tip = store.read_file(shadow, remote_name, file, budget)
+            budget -= len(tip.blob or b"")
+            if ref is None or _seq(tip) > _seq(tips[key]):
+                tips[key], stores[key] = tip, "branch"
+    return tips, stores
+
+
 def retry_seconds(failures):
     """How long a failed send waits before it goes again: 30 seconds, doubled for each failure in a
     row before it, at most an hour, so a device offline for a day tries some thirty times."""
@@ -390,17 +419,9 @@ class TeamSync:
             return []
         _, folks, eff, me, device = gate
         refs = store.read_writers(shadow, remote_name) if refs is None else refs
-        mine = [(p, d, r) for p, d, r, _ in refs if (p, d) != (me.person, device.id)]
-        tips, stores = {}, {}
-        for person, device_id, tip in admit.read_tips(shadow, mine):
-            tips[(person, device_id)], stores[(person, device_id)] = tip, "ref"
-        left = admit.MAX_FETCH_BYTES - sum(len(t.blob) for t in tips.values() if t.blob is not None)
-        for person, device_id, tip in store.read_branch_writers(shadow, remote_name, max(left, 0)):
-            if (person, device_id) == (me.person, device.id):
-                continue
-            held = tips.get((person, device_id))
-            if held is None or _seq(tip) > _seq(held):          # a writer in both stores: the higher seq wins
-                tips[(person, device_id)], stores[(person, device_id)] = tip, "branch"
+        others = [[w for w in found if (w.person, w.device) != (me.person, device.id)]
+                  for found in (refs, store.branch_writers(shadow, remote_name))]
+        tips, stores = read_in_turn(shadow, remote_name, *others, folks, eff, now / NS)
         self._stores[common_dir] = stores
         last_seqs = {(p, d): _previous_seq(shadow, p, d, tips[(p, d)], stores[(p, d)], row)
                      for (p, d), row in previous.items() if (p, d) in tips}

@@ -53,22 +53,24 @@ class Clock:
         return self.ns
 
 
-def git_env(identity=None):
+def git_env(identity=None, when=None):
     """The environment the harness runs git in: the test's empty user and system config, no
     prompt, the file protocol only, and an identity only where one is given (otherwise the
-    repository's own user.name and user.email decide)."""
+    repository's own user.name and user.email decide). `when` (seconds) dates its commits."""
     env = {k: v for k, v in os.environ.items() if k not in IDENTITY}
     env.update(GIT_TERMINAL_PROMPT="0", GIT_ALLOW_PROTOCOL="file")
+    if when is not None:
+        env.update(GIT_AUTHOR_DATE=f"@{int(when)} +0000", GIT_COMMITTER_DATE=f"@{int(when)} +0000")
     if identity:
         name, email = identity
         env.update(GIT_AUTHOR_NAME=name, GIT_AUTHOR_EMAIL=email, GIT_COMMITTER_NAME=name, GIT_COMMITTER_EMAIL=email)
     return env
 
 
-def run_git(cwd, *args, identity=None, data=None):
+def run_git(cwd, *args, identity=None, data=None, when=None):
     """git in `cwd`, as the harness runs it; its output, stripped. Fails the test on an error."""
     proc = subprocess.run(["git"] + GIT_SWITCHES + list(args), cwd=cwd, input=data, capture_output=True,
-                          env=git_env(identity), timeout=120)
+                          env=git_env(identity, when), timeout=120)
     if proc.returncode != 0:
         raise AssertionError(f"git {args} failed: {proc.stderr.decode('utf-8', 'replace')}")
     return proc.stdout.decode("utf-8").strip()
@@ -182,18 +184,18 @@ class Machine:
             self._coordinator = None
 
 
-def publish_raw(remote_path, person, device, data: bytes, author_email):
+def publish_raw(remote_path, person, device, data: bytes, author_email, when=None):
     """Plumbing only: writes bytes under refs/orchestraty/<person>/<device> on the bare remote,
     as record.json in a commit whose author is `author_email` (on top of that ref's last commit,
-    when it has one). Lets tests read records before the transport that writes them exists, and
-    forge hostile ones. Returns the commit."""
+    when it has one), dated `when` (seconds; by default now). Lets tests read records before the
+    transport that writes them exists, and forge hostile ones. Returns the commit."""
     ref, identity = f"refs/orchestraty/{person}/{device}", (person, author_email)
     blob = run_git(remote_path, "hash-object", "-w", "--stdin", data=data)
     tree = run_git(remote_path, "mktree", data=f"100644 blob {blob}\trecord.json\n".encode("utf-8"))
     old = subprocess.run(["git", "rev-parse", "--verify", "--quiet", ref], cwd=remote_path, capture_output=True,
                          env=git_env()).stdout.decode("utf-8").strip()
     commit = run_git(remote_path, "commit-tree", tree, *(["-p", old] if old else []), "-m", "record",
-                     identity=identity)
+                     identity=identity, when=when)
     run_git(remote_path, "update-ref", ref, commit)
     return commit
 

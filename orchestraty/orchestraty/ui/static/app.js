@@ -794,6 +794,12 @@ function glance (live) {
     teamCards())
 }
 
+const LIMITS = {                                    // why one read left a record out
+  'cap:writers': 'past the 64 writers one read takes',
+  'cap:devices': 'four of their devices have newer records',
+  'cap:bytes': 'past the 4 MiB one read takes'
+}
+
 // Team sync, one card a repository that has it. A teammate's words (handle, branch, ticket, task
 // line) come from their record: like every name here, they reach the page as text, never as HTML.
 function teamCards () {
@@ -804,9 +810,11 @@ function teamCards () {
     const who = t.me ? 'as ' + t.me.person + (t.me.label ? ' on ' + t.me.label : '') : 'no git email is set'
     const held = (t.withheld_24h || []).reduce((n, w) => n + w.count, 0)
     const rows = []
+    const leftOut = new Map()                        // what is said of a record not used: how many it is said of
     for (const w of sharing ? t.writers || [] : []) {
       if (w.verdict !== 'admitted') {
-        rows.push(h('li', { class: 'meta' }, 'Dropped: ' + w.person + ' (' + w.why + ')'))
+        const said = (w.verdict === 'ignored' ? 'Ignored: ' : 'Dropped: ') + w.person + ' (' + (LIMITS[w.why] || w.why) + ')'
+        leftOut.set(said, (leftOut.get(said) || 0) + 1)
         continue
       }
       for (const e of w.entries || []) {
@@ -824,6 +832,7 @@ function teamCards () {
         files.length ? h('span', { class: 'faint' }, ' · ' + files.slice(0, 3).join(', ') +
           (files.length > 3 ? ' and ' + (files.length - 3) + ' more' : '')) : ''))
     }
+    for (const [said, n] of leftOut) rows.push(h('li', { class: 'meta' }, said + (n > 1 ? ', ' + n + ' records' : '')))
     return h('div', { class: 'card pad stack', 'data-anim': 'g:team' },
       h('span', { class: 'meta' }, 'Team sync · ' + r.name),
       h('div', { class: 'row-flex' }, chip(sharing ? 'Sharing' : 'Not sharing', sharing ? 'ok' : 'medium', true),

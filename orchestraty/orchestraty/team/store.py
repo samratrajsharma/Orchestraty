@@ -43,6 +43,7 @@ MAX_NAMED = 100                   # teammates' branches one fetch brings
 MISSING_SECONDS = 3600            # a named branch the remote does not have is asked for again after this long
 PRUNE_GROWTH = 20 * 1024          # KiB the shadow's own objects grow by before they are pruned
 PRUNE_OLDER = "3.days.ago"        # what nothing refers to is kept this long (a trial merge's trees: coordinator/team.py)
+MAX_WALK = 1000                   # commits of the records branch read for who last changed each file
 BRANCH = "refs/heads/orchestraty/records"
 BRANCH_NAME = BRANCH[len("refs/heads/"):]
 BRANCH_COMPACT_COMMITS = 100      # past this, a writer starts a new history for the records branch
@@ -53,6 +54,8 @@ COMPACT_DAYS = 30
 DAY = 86400
 
 Sent = namedtuple("Sent", "kind detail accepted", defaults=("",))  # accepted tip when a ref push could not be confirmed
+Ref = namedtuple("Ref", "person device ref commit time")           # a writer's record ref, and when it was committed
+File = namedtuple("File", "person device blob size commit author time")     # a writer's file in the records branch
 
 
 class Busy(Exception):
@@ -175,18 +178,18 @@ def tidy(shadow, now):
 
 
 def read_writers(shadow, remote_name):
-    """[(person, device, ref, commit)] of the writers the last fetch brought, sorted. A ref there
-    of any other depth, or whose person or device no writer could have, is not read at all."""
+    """[Ref] of the writers' record refs the last fetch brought, sorted. A ref there of any other
+    depth, or whose person or device no writer could have, is not read at all."""
     if not shadow.exists():
         return []
     prefix = RECORDS.format(remote_name) + "/"
-    rc, out = shadow.git(["for-each-ref", "--format=%(refname) %(objectname)", prefix])
+    rc, out = shadow.git(["for-each-ref", "--format=%(refname) %(objectname) %(committerdate:unix)", prefix])
     found = []
     for line in out.splitlines() if rc == 0 else []:
-        ref, _, commit = line.partition(" ")
+        ref, commit, time_ = line.split(" ")
         parts = ref[len(prefix):].split("/")
         if len(parts) == 2 and grammar.person(parts[0]) and grammar.device(parts[1]):
-            found.append((parts[0], parts[1], ref, commit))
+            found.append(Ref(parts[0], parts[1], ref, commit, int(time_) if time_.isdigit() else 0))
     return sorted(found)
 
 
@@ -198,38 +201,54 @@ def drop_unnamed(shadow, remote_name, names):
         shadow.git(["update-ref", "-d", ref])
 
 
-def read_branch_writers(shadow, remote_name, budget=None):
-    """[(person, device, admit.Tip)] of the records in the records branch as last fetched: each
-    file records/<person>/<device>.json, under the commit that last changed it. A file of any
-    other place or name is not read, nor one over 256 KiB. As for record refs, at most 64
-    writers, and at most `budget` bytes (by default 4 MiB, what the refs left of it) are read: a
-    file past either is not (its Tip's why is cap)."""
-    from orchestraty.team.admit import MAX_FETCH_BYTES, MAX_WRITERS, Tip
-    budget = MAX_FETCH_BYTES if budget is None else budget
+def branch_writers(shadow, remote_name):
+    """[File] of the records in the records branch as last fetched, sorted: each file
+    records/<person>/<device>.json with the commit that last changed it. A file of any other
+    place or name is left out. No record is read."""
     tip = _rev(shadow, STORE.format(remote_name))
     if not tip:
         return []
     rc, out = shadow.git(["ls-tree", "-r", "-l", "-z", tip, "--", "records/"])
-    found = []
+    changed, found = _last_changes(shadow, tip) if rc == 0 else {}, []
     for entry in out.split("\0") if rc == 0 else []:
         meta, tab, path = entry.partition("\t")
         fields, parts = meta.split(), path.split("/")
-        if not tab or len(fields) != 4 or fields[:2] != ["100644", "blob"] or not _record_path(path):
-            continue
-        person, device = parts[1], parts[2][:-len(".json")]
-        size = int(fields[3])
-        if len(found) >= MAX_WRITERS or size <= recordfile.MAX_BYTES and size > budget:
-            found.append((person, device, Tip("", "", None, "cap")))
-            continue
-        rc, log = shadow.git(["log", "-1", "--format=%H %ae", tip, "--", path])
-        commit, _, author = log.strip().partition(" ")
-        if int(fields[3]) > recordfile.MAX_BYTES:
-            found.append((person, device, Tip(commit, author, None, "too-large")))
-            continue
-        rc, data = shadow.git(["cat-file", "blob", fields[2]], raw=True)
-        budget -= size
-        found.append((person, device, Tip(commit, author, data if rc == 0 else None, "" if rc == 0 else "not-a-record")))
-    return sorted(found, key=lambda x: (x[0], x[1]))
+        if tab and len(fields) == 4 and fields[:2] == ["100644", "blob"] and _record_path(path):
+            commit, author, when = changed.get(path, ("", "", 0))
+            found.append(File(parts[1], parts[2][:-len(".json")], fields[2], int(fields[3]), commit, author, when))
+    return sorted(found)
+
+
+def _last_changes(shadow, tip):
+    """{path: (commit, author email, time)} of the commit that last changed each file of the
+    records branch, from one walk of its newest MAX_WALK commits."""
+    rc, out = shadow.git(["log", "--first-parent", "-m", f"--max-count={MAX_WALK}", "--name-only",
+                          "--format=%x01%H %ct %ae", tip])
+    changed, commit = {}, None
+    for line in out.splitlines() if rc == 0 else []:
+        if line.startswith("\x01"):
+            sha, when, author = line[1:].split(" ", 2)
+            commit = (sha, author, int(when) if when.isdigit() else 0)
+        elif line and commit is not None:
+            changed.setdefault(line, commit)
+    return changed
+
+
+def read_file(shadow, remote_name, file, budget):
+    """The admit.Tip of one File of branch_writers: its record's bytes, under the commit that last
+    changed it; none, and why, when it is over 256 KiB or over `budget` bytes."""
+    from orchestraty.team.admit import Tip
+    commit, author = file.commit, file.author
+    if not commit:                                       # changed before the commits branch_writers walked
+        path = f"records/{file.person}/{file.device}.json"
+        rc, log = shadow.git(["log", "-1", "--format=%H %ae", STORE.format(remote_name), "--", path])
+        commit, _, author = log.strip().partition(" ") if rc == 0 else ("", "", "")
+    if file.size > recordfile.MAX_BYTES:
+        return Tip(commit, author, None, "too-large")
+    if file.size > budget:
+        return Tip(commit, author, None, "cap:bytes")
+    rc, data = shadow.git(["cat-file", "blob", file.blob], raw=True)
+    return Tip(commit, author, data, "") if rc == 0 else Tip(commit, author, None, "not-a-record")
 
 
 def _rev(shadow, ref):

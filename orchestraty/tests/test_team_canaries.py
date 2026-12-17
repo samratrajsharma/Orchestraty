@@ -79,8 +79,8 @@ def read_as(machine, remote_path, now):
     for ref in out.split():
         person, _, device = ref[len("refs/orch-team/origin/records/"):].partition("/")
         refs.append((person, device, ref))
-    verdicts = admit.admit_all(admit.read_tips(shadow, refs), folks, eff, {}, now,
-                               admit.exists_in(shadow, "refs/orch/origin/HEAD"))
+    tips = [(person, device, admit.read_tip(shadow, ref)) for person, device, ref in refs]
+    verdicts = admit.admit_all(tips, folks, eff, {}, now, admit.exists_in(shadow, "refs/orch/origin/HEAD"))
     rec = Record(machine.state.record)
     try:
         repo_id = rec.repo_id(common)
