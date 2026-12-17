@@ -109,7 +109,7 @@ def test_bob_reads_alices_record_after_one_fetch(team):  # noqa: F811
     assert [(e["agent"], e["branch"], e["pushed"]) for e in row["entries"]] == [("claude", "feat/refunds", True)]
     status = fetched(bob)
     assert status["ok"] is True and status["writers"] == 1
-    assert "refs/orch-team/origin/heads/feat/refunds" in shadow_refs(bob, "refs/orch-team/origin/heads/")
+    assert shadow_refs(bob, "refs/orch-team/origin/heads/") == [store.head_ref("origin", "feat/refunds")]
 
 
 def test_own_device_skipped_own_other_device_read(team, tmp_path):  # noqa: F811
@@ -201,8 +201,7 @@ def test_named_branch_missing_on_remote_does_not_fail_the_fetch(team):  # noqa: 
     bob.team_on()
     bob.settle()
     assert fetched(bob)["ok"] is True
-    heads = shadow_refs(bob, "refs/orch-team/origin/heads/")
-    assert "refs/orch-team/origin/heads/feat/invoices" in heads and "refs/orch-team/origin/heads/feat/refunds" not in heads
+    assert shadow_refs(bob, "refs/orch-team/origin/heads/") == [store.head_ref("origin", "feat/invoices")]
     shadow = remote.Shadow(bob.state, common(bob))
     outbox = store.Outbox(shadow, "origin", "bob", identity.Device.load(bob.state).id, "bob@example.com")
     assert outbox.remote_tip() == ""                                               # bob has sent nothing yet

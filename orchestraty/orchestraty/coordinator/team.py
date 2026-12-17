@@ -20,6 +20,8 @@ from orchestraty.team import store
 
 TEAM_AGENT = sessionkinds.TEAM
 MIN_PER_PASS = 2                 # teammates' branches compared in one pass at least (see settle's budget)
+FACTS_SECONDS = 86400            # how long what was worked out stands: a trial merge's trees are in no ref of the
+                                 # shadow, so they are written anew well before store.PRUNE_OLDER
 
 TeamFacts = namedtuple("TeamFacts", "sid branch tip base view_base view_tip merged tip_time as_of "
                                     "people own writers agents task claims pending")
@@ -35,6 +37,7 @@ class TeamWork:
     def __init__(self, state):
         self.state = state
         self._facts = {}                # (shadow, remote, branch) -> ((tip, default tip), (fork, coverage))
+        self._facts_until = 0           # when (seconds) they are all worked out again
         self.patch_ids = merged_ladder.PatchIds()
         self._ancestors = {}            # (shadow, older, newer) -> whether older is an ancestor of newer
         self._apart = {}                # common_dir -> {frozenset((team sid, local sid))}
@@ -92,6 +95,9 @@ class TeamWork:
         default, heads = _refs(shadow, remote_name)
         if not default:
             return {}
+        if now >= self._facts_until:
+            self._facts.clear()
+            self._facts_until = now + FACTS_SECONDS
         named = {}
         for person, device, _, verdict in admitted:
             record = verdict.record
@@ -102,7 +108,7 @@ class TeamWork:
         started, compared = time.monotonic(), 0
         for branch, entries in named.items():
             sid = session_id(common_dir, remote_name, branch)
-            tip, tip_time = heads.get(branch, ("", 0))
+            tip, tip_time = heads.get(store.head_ref(remote_name, branch), ("", 0))
             due = bool(tip) and self._due(shadow, remote_name, branch, tip, default)
             deferred = (due and budget is not None and compared >= MIN_PER_PASS
                         and time.monotonic() - started >= budget)
@@ -167,7 +173,8 @@ def _fork_before_merge(shadow, tip, default):
 
 
 def _refs(shadow, remote_name):
-    """Read the default and all fetched team heads with one Git call."""
+    """The default branch's tip and {store.head_ref: (tip, time)} of the teammates' branches
+    fetched, with one Git call."""
     if not shadow.exists():
         return "", {}
     default_ref = f"refs/orch/{remote_name}/HEAD"
@@ -182,5 +189,5 @@ def _refs(shadow, remote_name):
         if ref == default_ref:
             default = oid
         elif ref.startswith(prefix):
-            heads[ref[len(prefix):]] = (oid, int(date) if date.isdigit() else 0)
+            heads[ref] = (oid, int(date) if date.isdigit() else 0)
     return default, heads

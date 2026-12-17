@@ -4,7 +4,7 @@ Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestr
 
 ## 0.3.1 (unreleased)
 
-Fixes from the first end-to-end test of 0.3.0, on Windows and Linux and against a real GitHub repository.
+Fixes from the first end-to-end test of 0.3.0, on Linux and against a real GitHub repository.
 
 ### Fixed
 
@@ -12,6 +12,8 @@ Fixes from the first end-to-end test of 0.3.0, on Windows and Linux and against 
 - A TypeScript file that could not be read (saved in an encoding other than UTF-8, say) had every export reported as removed, in the fallback that reads exports from source. It is listed as not compared instead, as is a file over 2,000,000 bytes, which is no longer read whole.
 - A teammate's record that one team fetch left out, past its limits (64 writers, four devices a person, 4 MiB), was then dropped as a rollback for good, until that teammate pushed again. It is admitted again as soon as a fetch has room for it; an older record put in its place is still dropped.
 - A teammate whose record is no longer on the remote (after `orch team off --forget`, say) stayed listed in `orch status` and the dashboard as if it were there, and so did the teammates of a remote synced before. They are left out; the last sequence read still holds if the record comes back.
+- A team fetch brought every branch whose name starts with a name in a teammate's record (a record that names `f` fetched `feat/...` and `fix/...` too), and what was no longer needed stayed in Orchestraty's own repository for good. It fetches the named branches and no others (of more than 100, those the newest records name), and prunes its repository, at most once a day, once it has grown by 20 MiB.
+- On Windows and macOS, teammates' branches whose folders differ only in case (`Feature/login` and `feature/signup`) were mixed up, so one of them counted as deleted. On every system, a branch `feat` could not be fetched after `feat/x`.
 
 ## 0.3.0 (16 December 2026)
 

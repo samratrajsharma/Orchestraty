@@ -170,7 +170,7 @@ class TeamSync:
         self._outcomes = queue.Queue()
         self._started = set()           # repositories whose first team fetch this coordinator made
         self._fetch_now = set()         # repositories whose team fetch is due at once
-        self._names = {}                # common_dir -> the branches the last admitted records name
+        self._names = {}                # common_dir -> {branch the last admitted records name: the tip they say}
         self._gates = {}                # common_dir -> (key, people, effective, me, device)
         self._read = {}                 # common_dir -> (what was read, [(person, device, Tip, Admitted)])
         self._stores = {}               # common_dir -> {(person, device): "ref" or "branch"}
@@ -266,6 +266,7 @@ class TeamSync:
         shadow = remote.Shadow(self.state, common_dir)
         try:
             with store.locked(shadow):
+                self._tidy(shadow, common_dir, now)
                 ok, writers = self._fetch_once(shadow, common_dir, remote_name, now)
                 kept = teamfile.read(shadow).get("fetch") or {}
                 failures = int(kept.get("failures") or 0)
@@ -282,6 +283,17 @@ class TeamSync:
         finally:
             self.fetched.add(common_dir)
 
+    def _tidy(self, shadow, common_dir, now):
+        """Once a day, see whether the shadow needs pruning; one that cannot be pruned stays as it is."""
+        try:
+            pruned = store.tidy(shadow, now / NS)
+        except (gitio.GitError, remote.ShadowBroken, OSError) as exc:
+            if self.log is not None:
+                self.log.warning("the shadow of %s could not be pruned: %s", common_dir, exc)
+            return
+        if pruned and self.log is not None:
+            self.log.info("the shadow of %s was pruned", common_dir)
+
     def _fetch_once(self, shadow, common_dir, remote_name, now):
         """One fetch, and a second one for branches it found named and did not bring. (ok, writers)."""
         try:
@@ -292,11 +304,11 @@ class TeamSync:
                                                failures=int(kept.get("failures") or 0) + 1))
             return False, 0
         ssh = remote._ssh_configured(common_dir)
-        names = set(self._names.get(common_dir, ()))
+        names = self._names.get(common_dir, {})
         if not store.fetch_records(shadow, url, remote_name, now / NS, names, ssh):
             return False, 0
         found = self._named(shadow, common_dir, remote_name, now)
-        if found - names and not store.fetch_records(shadow, url, remote_name, now / NS, found, ssh):
+        if found.keys() - names.keys() and not store.fetch_records(shadow, url, remote_name, now / NS, found, ssh):
             return False, 0
         store.drop_unnamed(shadow, remote_name, found)
         self._names[common_dir] = found
@@ -308,13 +320,16 @@ class TeamSync:
         return True, len(store.read_writers(shadow, remote_name))
 
     def _named(self, shadow, common_dir, remote_name, now):
-        """The branches the records just fetched name, as the incoming gate admits them."""
-        found = set()
-        for _, _, _, verdict in self._admitted(shadow, common_dir, remote_name, now, {}):
-            for e in verdict.record.sessions if verdict.record is not None else ():
+        """{branch: the tip its newest record says} of the branches the records just fetched name,
+        as the incoming gate admits them: of at most 100, those named by the newest records."""
+        records = [v.record for _, _, _, v in self._admitted(shadow, common_dir, remote_name, now, {})
+                   if v.record is not None]
+        found = {}
+        for record in sorted(records, key=lambda r: -r.written):
+            for e in record.sessions:
                 if e.pushed is not None and e.pushed.ref.startswith("refs/heads/"):
-                    found.add(e.pushed.ref[len("refs/heads/"):])
-        return set(sorted(found)[:store.MAX_NAMED])
+                    found.setdefault(e.pushed.ref[len("refs/heads/"):], e.pushed.tip)
+        return dict(list(found.items())[:store.MAX_NAMED])
 
     # reading
     def records(self, record, common_dir, remote_name, now):

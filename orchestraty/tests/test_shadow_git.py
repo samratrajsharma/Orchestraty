@@ -83,12 +83,26 @@ def test_fetch_stdin_missing_glob_succeeds(state, repo, origin, git):
 
 
 def test_fetch_stdin_explicit_missing_ref_fails(state, repo, origin):
-    """Why the team fetch asks for a branch by a glob: one exact name the remote no longer has
-    fails the whole fetch."""
+    """One exact name the remote does not have fails the whole fetch, whatever the user's language:
+    the team fetch then lists the remote's branches and goes again without it."""
     shadow = remote.Shadow(state, str(repo / ".git"))
-    with pytest.raises(remote.RemoteError, match="no-such-branch"):
+    with pytest.raises(remote.NoBranch, match="no-such-branch"):
         shadow.fetch_refspecs(str(origin), ["+HEAD:refs/orch/origin/HEAD",
                                             "+refs/heads/no-such-branch:refs/orch-team/origin/heads/no-such-branch"])
+
+
+def test_the_branches_of_a_remote_are_listed(state, repo, origin, git):
+    git(origin, "update-ref", "refs/heads/feat/a", "HEAD")
+    git(origin, "update-ref", "refs/other/b", "HEAD")
+    shadow = remote.Shadow(state, str(repo / ".git"))
+    assert shadow.heads(str(origin)) == {"main", "feat/a"}
+    with pytest.raises(remote.RemoteError):
+        shadow.heads(str(origin) + ".away")
+
+
+def test_git_is_asked_to_speak_english(monkeypatch):
+    monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+    assert remote.fetch_env()["LC_ALL"] == "C"              # its messages are read: a missing branch, a refused push
 
 
 def test_push_new_then_with_a_lease(state, repo, origin, git):

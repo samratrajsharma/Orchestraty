@@ -52,6 +52,7 @@ PUSHED = ("new", "fast-forward", "forced", "up to date")        # PushResult kin
 MAX_BACKOFF_SECONDS = 3600
 PROTOCOLS = "file:git:http:https:ssh"
 _NO_HEAD = re.compile(r"couldn't find remote ref HEAD", re.I)
+_NO_BRANCH = re.compile(r"couldn't find remote ref refs/heads/", re.I)
 SOURCE = "orchestraty-source"    # the remote a fetch names: its URL is set in that git's environment only
 # git's words for an object the shadow lacks. Not "Could not read from remote repository": that is
 # git's line for any remote it cannot reach (an ssh failure, a missing path), and remaking the
@@ -100,6 +101,10 @@ def parse_push(returncode, stdout, stderr, dst):
 
 class RemoteError(Exception):
     """A fetch, or a setting, that cannot be done; the message says why."""
+
+
+class NoBranch(RemoteError):
+    """A fetch named a branch the remote does not have, so git fetched nothing."""
 
 
 class TooLarge(Exception):
@@ -264,13 +269,13 @@ def with_url(env, url, name=SOURCE):
 
 def fetch_env(environ=None, ssh_configured=False):
     """The environment a fetch runs in: git never prompts, no askpass program runs, ssh runs
-    in batch mode (unless the user set their own ssh command), and only the usual transports
-    are allowed."""
+    in batch mode (unless the user set their own ssh command), only the usual transports are
+    allowed, and git speaks English, since what it says is read (_failed, parse_push)."""
     env = dict(os.environ if environ is None else environ)
     for name in gitio.INHERITED:
         env.pop(name, None)
     env.update(GIT_TERMINAL_PROMPT="0", GIT_ASKPASS="", SSH_ASKPASS="", SSH_ASKPASS_REQUIRE="never",
-               GCM_INTERACTIVE="never", GIT_ALLOW_PROTOCOL=PROTOCOLS, GIT_OPTIONAL_LOCKS="0")
+               GCM_INTERACTIVE="never", GIT_ALLOW_PROTOCOL=PROTOCOLS, GIT_OPTIONAL_LOCKS="0", LC_ALL="C")
     if not (ssh_configured or env.get("GIT_SSH_COMMAND") or env.get("GIT_SSH")):
         env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=20"
     return env
@@ -363,7 +368,7 @@ class Shadow:
         err = proc.stderr.decode("utf-8", "replace")
         if broken_error(err) and not self.broken():
             raise ShadowBroken(_clean_error(err))
-        raise RemoteError(_clean_error(err))
+        raise (NoBranch if _NO_BRANCH.search(err) else RemoteError)(_clean_error(err))
 
     def _fetch(self, url, remote, patterns, ssh_configured, timeout):
         self.ensure()
@@ -390,14 +395,25 @@ class Shadow:
         """Fetch `refspecs` from `url` in one connection, with the cloud fetch's options, the
         refspecs given on stdin (so a long list never meets a command line's limit). A refspec
         with a glob that matches nothing fetches nothing; one that names a missing ref exactly
-        fails the whole fetch. Pruning touches only these refspecs' destinations. Raises
-        RemoteError with git's reason, or ShadowBroken."""
+        fails the whole fetch (NoBranch, for a branch). Pruning touches only these refspecs'
+        destinations. Raises RemoteError with git's reason, or ShadowBroken."""
         self.ensure()
         env = with_url(fetch_env(ssh_configured=ssh_configured), url)
         proc = self._network(["fetch", "--stdin", "--no-tags", "--prune", "--no-recurse-submodules", "--quiet",
                               SOURCE], env, timeout, safe_url(url), data="".join(r + "\n" for r in refspecs))
         if proc.returncode != 0:
             self._failed(proc)
+
+    def heads(self, url, timeout=FETCH_TIMEOUT, ssh_configured=False):
+        """The names of the branches `url` has now. Raises RemoteError with git's reason, or
+        ShadowBroken."""
+        self.ensure()
+        env = with_url(fetch_env(ssh_configured=ssh_configured), url)
+        proc = self._network(["ls-remote", "--heads", SOURCE], env, timeout, safe_url(url))
+        if proc.returncode != 0:
+            self._failed(proc)
+        lines = proc.stdout.decode("utf-8", "replace").splitlines()
+        return {line.partition("\trefs/heads/")[2] for line in lines} - {""}
 
     def push(self, url, src, dst, expected, timeout=PUSH_TIMEOUT, ssh_configured=False):
         """Push `src` (a commit or a ref of the shadow) to the ref `dst` on `url`, only if the
@@ -414,12 +430,20 @@ class Shadow:
         return parse_push(proc.returncode, proc.stdout.decode("utf-8", "replace"),
                           proc.stderr.decode("utf-8", "replace"), dst)
 
-    def prune(self, timeout=PRUNE_TIMEOUT):
+    def size(self):
+        """How many KiB the shadow's own objects take."""
+        rc, out = self._git(["count-objects", "-v"])
+        counts = dict(line.split(": ", 1) for line in out.splitlines() if ": " in line) if rc == 0 else {}
+        return sum(int(counts.get(name, 0)) for name in ("size", "size-pack"))
+
+    def prune(self, older="now", timeout=PRUNE_TIMEOUT):
         """Drop the shadow's own objects that no ref of it reaches any more (an older record, a
-        branch no longer followed). Only the shadow's object store is touched: what it reads from
-        the user's repository through objects/info/alternates is never copied, moved or removed.
-        Raises gitio.GitError, or ShadowBroken."""
-        for args in (["repack", "-a", "-d", "-l", "-q"], ["prune", "--expire=now"]):
+        branch no longer followed), when they were last written before `older` (a date as git reads
+        one). Only the shadow's object store is touched: what it reads from the user's repository
+        through objects/info/alternates is never copied, moved or removed. Raises gitio.GitError,
+        or ShadowBroken."""
+        for args in (["repack", "-A", "-d", "-l", "-q", f"--unpack-unreachable={older}"],
+                     ["prune", f"--expire={older}"]):
             rc, _ = self._git(args, timeout)
             if rc != 0:
                 raise gitio.GitError(f"git {args[0]} failed in the shadow")
@@ -430,7 +454,7 @@ class Shadow:
         bytes when `raw`. `env` adds to git's environment and `data` is its input. Raises
         ShadowBroken when git says an object is missing."""
         argv, full = git_command(args, self.path)
-        full["GIT_OPTIONAL_LOCKS"] = "0"
+        full.update(GIT_OPTIONAL_LOCKS="0", LC_ALL="C")      # broken_error reads git's English
         full.update(env or {})
         stdin = {"input": data} if data is not None else {"stdin": subprocess.DEVNULL}
         try:

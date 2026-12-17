@@ -25,6 +25,7 @@ its author. Records older than four times ``team_stale_days`` are left out.
 
 Callers hold the shadow's lock (``locked``), which the cloud fetch shares.
 """
+import hashlib
 import os
 import time
 from collections import namedtuple
@@ -39,6 +40,9 @@ RECORDS = "refs/orch-team/{}/records"
 STORE = "refs/orch-team/{}/store"
 HEADS = "refs/orch-team/{}/heads"
 MAX_NAMED = 100                   # teammates' branches one fetch brings
+MISSING_SECONDS = 3600            # a named branch the remote does not have is asked for again after this long
+PRUNE_GROWTH = 20 * 1024          # KiB the shadow's own objects grow by before they are pruned
+PRUNE_OLDER = "3.days.ago"        # what nothing refers to is kept this long (a trial merge's trees: coordinator/team.py)
 BRANCH = "refs/heads/orchestraty/records"
 BRANCH_NAME = BRANCH[len("refs/heads/"):]
 BRANCH_COMPACT_COMMITS = 100      # past this, a writer starts a new history for the records branch
@@ -90,33 +94,83 @@ def branch_push_problem(pushed):
     return message, fix + ". Allow force pushes on that branch if compaction is blocked"
 
 
+def head_ref(remote_name, branch):
+    """Where the shadow keeps a teammate's branch: under a digest of its name. A ref by that name
+    could not take the place of a folder (feat, after feat/x), and Feat/x and feat/y would share
+    one folder where the file system ignores case, so that git lists one of them wrongly."""
+    return f"{HEADS.format(remote_name)}/{hashlib.sha1(branch.encode('utf-8')).hexdigest()}"
+
+
 def refspecs(remote_name, names=()):
     """The team fetch's refspecs: the default branch, every writer's record ref, the records
-    branch and the branches records name (at most 100). A glob never fails for a ref that is
-    not there, so each named branch is one: `feat/x*` brings feat/x (and siblings, never used)."""
+    branch and the branches `names`, each by its whole name: `feat/x*` would bring every branch
+    whose name starts with feat/x, which no record named."""
     out = [f"+HEAD:refs/orch/{remote_name}/HEAD", f"+refs/orchestraty/*:{RECORDS.format(remote_name)}/*",
            f"+refs/heads/orchestraty/records*:{STORE.format(remote_name)}*"]
-    return out + [f"+refs/heads/{n}*:{HEADS.format(remote_name)}/{n}*" for n in sorted(names)[:MAX_NAMED]]
+    return out + [f"+refs/heads/{n}:{head_ref(remote_name, n)}" for n in sorted(names)]
 
 
-def fetch_records(shadow, url, remote_name, now, names=(), ssh_configured=False):
+def fetch_records(shadow, url, remote_name, now, names=None, ssh_configured=False):
     """Fetch the remote's default branch, every writer's record ref and the branches `names`
-    into the shadow, in one connection, and keep how it went in the team file. True when it
-    worked. --prune touches only these refspecs' destinations: never the cloud fetch's refs."""
-    refspecs_now = refspecs(remote_name, names)
+    ({branch: the tip its record names}) into the shadow, and keep how it went in the team file.
+    True when it worked. git fetches nothing at all when one of them is not on the remote: then
+    the remote's branches are listed, the shadow's copies of those that are gone are deleted, and
+    the rest is fetched. A branch that was not there is not asked for again within an hour, unless
+    its record names another tip. --prune touches only the refspecs' own destinations: never the
+    cloud fetch's refs."""
+    names, kept = dict(names or {}), teamfile.read(shadow).get("missing")
+    missing = {n: [tip, at] for n, (tip, at) in (kept if isinstance(kept, dict) else {}).items()
+               if names.get(n) == tip and 0 <= now - at < MISSING_SECONDS}
+
+    def fetch():
+        shadow.fetch_refspecs(url, refspecs(remote_name, names.keys() - missing.keys()),
+                              ssh_configured=ssh_configured)
+
+    def attempt():
+        nonlocal missing
+        try:
+            fetch()
+        except remote.NoBranch:
+            there = shadow.heads(url, ssh_configured=ssh_configured)
+            missing = {n: [tip, int(now)] for n, tip in names.items() if n not in there}
+            for n in missing:
+                shadow.git(["update-ref", "-d", head_ref(remote_name, n)])
+            fetch()
+
     try:
         try:
-            shadow.fetch_refspecs(url, refspecs_now, ssh_configured=ssh_configured)
+            attempt()
         except remote.ShadowBroken:
             shadow.mark_broken(now)
-            shadow.fetch_refspecs(url, refspecs_now, ssh_configured=ssh_configured)
+            attempt()
     except (remote.RemoteError, remote.ShadowBroken, gitio.GitError, OSError) as exc:
         kept = teamfile.read(shadow).get("fetch") or {}
         teamfile.update(shadow, fetch=dict(kept, at=int(now), ok=False, error=remote._clean_error(str(exc))[:300],
                                            failures=int(kept.get("failures") or 0) + 1))
         return False
     kept = teamfile.read(shadow).get("fetch") or {}
-    teamfile.update(shadow, fetch=dict(kept, at=int(now), ok=True, error="", failures=0, last_ok=int(now)))
+    teamfile.update(shadow, fetch=dict(kept, at=int(now), ok=True, error="", failures=0, last_ok=int(now)),
+                    missing=missing)
+    return True
+
+
+def tidy(shadow, now):
+    """Once a day, prune what no ref of the shadow reaches any more, when its own objects grew by
+    20 MiB since it was last pruned: finding out what is reachable walks the whole history, the
+    user's objects too. True when it pruned. For before a fetch: the records read last are still
+    there then, when the next ones are compared with them. Raises gitio.GitError or
+    remote.ShadowBroken when it could not; the next try is a day later all the same."""
+    kept = teamfile.read(shadow).get("pruned")
+    kept = kept if isinstance(kept, dict) else {}
+    if not shadow.exists() or 0 <= now - kept.get("at", -DAY) < DAY:
+        return False
+    size = shadow.size()
+    before = min(size, kept.get("size", 0))               # less: the shadow was made afresh
+    teamfile.update(shadow, pruned={"at": int(now), "size": before})
+    if size - before < PRUNE_GROWTH:
+        return False
+    shadow.prune(PRUNE_OLDER)
+    teamfile.update(shadow, pruned={"at": int(now), "size": shadow.size()})
     return True
 
 
@@ -137,13 +191,11 @@ def read_writers(shadow, remote_name):
 
 
 def drop_unnamed(shadow, remote_name, names):
-    """Delete the shadow's copies of teammates' branches that no record names any more (and the
-    siblings a glob brought)."""
-    prefix = HEADS.format(remote_name) + "/"
-    rc, out = shadow.git(["for-each-ref", "--format=%(refname)", prefix]) if shadow.exists() else (1, "")
-    for ref in out.split() if rc == 0 else []:
-        if ref[len(prefix):] not in names:
-            shadow.git(["update-ref", "-d", ref])
+    """Delete the shadow's copies of the teammates' branches that no record names any more."""
+    rc, out = shadow.git(["for-each-ref", "--format=%(refname)", HEADS.format(remote_name) + "/"]) \
+        if shadow.exists() else (1, "")
+    for ref in set(out.split() if rc == 0 else []) - {head_ref(remote_name, n) for n in names}:
+        shadow.git(["update-ref", "-d", ref])
 
 
 def read_branch_writers(shadow, remote_name, budget=None):

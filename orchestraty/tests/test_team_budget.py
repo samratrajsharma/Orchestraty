@@ -5,6 +5,7 @@ import time
 from types import SimpleNamespace
 
 from orchestraty.coordinator import team as cteam
+from orchestraty.team import store
 
 
 def admitted(branches):
@@ -18,7 +19,7 @@ def admitted(branches):
 
 def test_branches_not_compared_within_the_budget_wait_for_a_later_pass(tmp_path, monkeypatch):
     branches = [f"feat/b{n}" for n in range(6)]
-    tips = {b: ("tip-" + b, 100) for b in branches}
+    tips = {store.head_ref("origin", b): ("tip-" + b, 100) for b in branches}
     monkeypatch.setattr(cteam, "_refs", lambda shadow, remote_name: ("default-1", tips))
     compared = []
 
@@ -44,3 +45,25 @@ def test_branches_not_compared_within_the_budget_wait_for_a_later_pass(tmp_path,
     assert sorted(compared) == sorted(branches)            # each compared once, over later passes
     full = work.settle("c", "origin", admitted(branches), "bob", set(branches), 200)
     assert not any(f.pending for f in full.values())
+
+
+def test_branches_are_compared_again_once_a_day(tmp_path, monkeypatch):
+    """A trial merge's trees are in no ref of the shadow: they must be written anew before it is
+    pruned of what is three days old."""
+    monkeypatch.setattr(cteam, "_refs", lambda shadow, remote_name: (
+        "default-1", {store.head_ref("origin", "feat/b"): ("tip-b", 100)}))
+    compared = []
+
+    class Shadow:
+        path = str(tmp_path)
+
+        def git(self, args):
+            compared.append(args)
+            return 0, "base\n"
+    monkeypatch.setattr(cteam.remote, "Shadow", lambda state, common_dir: Shadow())
+    monkeypatch.setattr(cteam.merged_ladder, "coverage", lambda *a: cteam.merged_ladder.Coverage("", "", ""))
+    work = cteam.TeamWork(SimpleNamespace(root=str(tmp_path)))
+    for now, times in ((200, 1), (300, 1), (200 + cteam.FACTS_SECONDS, 2), (300 + cteam.FACTS_SECONDS, 2)):
+        facts = work.settle("c", "origin", admitted(["feat/b"]), "bob", {"feat/b"}, now)
+        assert [f.base for f in facts.values()] == ["base"]
+        assert compared == [["merge-base", "tip-b", "default-1"]] * times
