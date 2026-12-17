@@ -41,6 +41,7 @@ from orch_engine.ingest import MAX_BLOB_BYTES, read_blobs
 from orch_engine.track import diff, file_fingerprint
 
 from orchestraty import adapters, gitio
+from orchestraty import files as project_files
 from orchestraty.livemap import changes as git_changes
 from orchestraty.livemap import routes as route_changes
 from orchestraty.livemap import snapshots
@@ -270,8 +271,7 @@ def _heads_on_disk(cache, top, python):
         if status == "D":
             continue
         try:
-            with open(os.path.join(top, *path.split("/")), "rb") as fh:
-                data = fh.read(MAX_BLOB_BYTES + 1)
+            data = project_files.read(os.path.join(top, *path.split("/")), MAX_BLOB_BYTES)
         except OSError:
             unread[path] = NOT_READ
             continue
@@ -480,8 +480,7 @@ class LiveMap:
             data = None
             if status != "D":
                 try:
-                    with open(os.path.join(view.worktree, *path.split("/")), "rb") as fh:
-                        data = fh.read(MAX_BLOB_BYTES + 1)
+                    data = project_files.read(os.path.join(view.worktree, *path.split("/")), MAX_BLOB_BYTES)
                 except OSError:
                     data = None
             view.ts_blobs[path] = blob_id(data) if data is not None and len(data) <= MAX_BLOB_BYTES else None
@@ -553,8 +552,7 @@ class LiveMap:
             except (gitio.GitError, OSError):
                 return None
         try:
-            with open(os.path.join(view.worktree, *path.split("/")), "rb") as fh:
-                data = fh.read(MAX_BLOB_BYTES + 1)
+            data = project_files.read(os.path.join(view.worktree, *path.split("/")), MAX_BLOB_BYTES)
         except OSError:
             return None
         return data if blob_id(data) == blob else None

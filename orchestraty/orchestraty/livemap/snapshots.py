@@ -16,14 +16,17 @@ the session is first seen, named ``snap:<id>``. Everything lives in the state fo
 
 Files: every file under the folder up to MAX_FILE_BYTES, skipping version-control and tool
 folders, dependencies, virtual environments and build output; a folder with more than MAX_FILES
-such files is too large to follow this way (``TooLarge``). Symbolic links are not followed.
+such files is too large to follow this way (``TooLarge``). Symbolic links are not followed, and
+what is no file (a named pipe, a socket, a device) is left out.
 """
 import hashlib
 import json
 import os
 import shutil
+import stat
 import time
 
+from orchestraty import files as project_files
 from orchestraty.livemap.index import blob_id
 
 PREFIX = "snap:"
@@ -72,7 +75,10 @@ def walk(folder):
                          and not os.path.islink(os.path.join(top, d)))
         for name in files:
             path = os.path.join(top, name)
-            if os.path.islink(path):
+            try:
+                if not stat.S_ISREG(os.lstat(path).st_mode):           # a link, a pipe, a socket or a device
+                    continue
+            except OSError:                                            # gone meanwhile
                 continue
             out.append((os.path.relpath(path, folder).replace(os.sep, "/"), path))
             if len(out) > MAX_FILES:
@@ -117,8 +123,7 @@ def current(state_root, folder, store=False):
         blob = old[2] if isinstance(old, list) and len(old) == 3 and old[:2] == mark else None
         if blob is None or (store and not os.path.exists(_object(state_root, blob))):
             try:
-                with open(path, "rb") as fh:
-                    data = fh.read(MAX_FILE_BYTES + 1)
+                data = project_files.read(path, MAX_FILE_BYTES)
             except OSError:
                 continue
             if len(data) > MAX_FILE_BYTES:

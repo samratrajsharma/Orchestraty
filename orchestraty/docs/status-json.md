@@ -210,7 +210,7 @@ Opt-in, for each repository. For a session that changes .ts files, the project's
 | `why` | string | For the fallback, why: no tsconfig.json or compiler, a config with `outFile`, which side took too long, or which side did not compile (no declarations written, or an error about the project itself: its options, its inputs, its tsconfig.json), with that error. `""` otherwise. |
 | `head` | object or null | The compiler run on the working copy: `{"exit_code", "timed_out", "seconds", "error"}` (exit code 2: errors in the code, the declarations written all the same); null when the compiler did not run. |
 | `base` | object or null | The same for the base commit, checked out into the state folder; null when it did not run. |
-| `not_compared` | array of strings | Files of the working copy whose exports were not compared this time (at most 20): a syntax error the base commit does not have, as in a file caught mid-edit. From the compiler, its TS1xxx errors; in the fallback, brackets, template literals or comments left open. |
+| `not_compared` | array of strings | Files of the working copy whose exports were not compared this time (at most 20): a syntax error the base commit does not have, as in a file caught mid-edit, or, in the fallback, a file that cannot be read (over 2,000,000 bytes, not UTF-8, or no regular file). From the compiler, its TS1xxx errors; in the fallback, brackets, template literals or comments left open. |
 
 ### `cloud`
 

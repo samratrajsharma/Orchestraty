@@ -148,6 +148,6 @@ def test_a_file_with_a_syntax_error_is_not_compared(state, tmp_path, git, compil
         assert (run_a["source"], run_a["head"]["exit_code"], run_a["not_compared"]) == ("compiler", 2, ["src/pay.ts"])
         assert not [k for k in c.livemap.views["A"].symbols if k.startswith("src/pay.ts::")]
         assert not [f for f in c.record.findings() if f["rule"] in ("O3", "O4")]
-        assert "A: compiled (with errors); not compared, a syntax error: src/pay.ts" in status.render(status.collect(state))
+        assert "A: compiled (with errors); not compared, a syntax error or not readable: src/pay.ts" in status.render(status.collect(state))
     finally:
         c.close()

@@ -8,6 +8,8 @@ Fixes from the first end-to-end test of 0.3.0, on Windows and Linux and against 
 
 ### Fixed
 
+- On Linux and macOS, a named pipe (or a device) in a project stopped the background process for every project: it waited for ever to read it. Orchestraty now reads regular files only, and never waits for one; pipes, sockets and devices in a folder project are left out, and a tracked file that became one is listed as not compared.
+- A TypeScript file that could not be read (saved in an encoding other than UTF-8, say) had every export reported as removed, in the fallback that reads exports from source. It is listed as not compared instead, as is a file over 2,000,000 bytes, which is no longer read whole.
 - A teammate's record that one team fetch left out, past its limits (64 writers, four devices a person, 4 MiB), was then dropped as a rollback for good, until that teammate pushed again. It is admitted again as soon as a fetch has room for it; an older record put in its place is still dropped.
 
 ## 0.3.0 (16 December 2026)

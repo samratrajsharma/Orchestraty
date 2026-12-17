@@ -150,10 +150,31 @@ def test_a_file_caught_mid_edit_is_not_compared(state, project):
         assert not [f for f in c.record.findings() if f["rule"] in ("O3", "O4")]
         assert typescript.runs(state)["A"]["not_compared"] == ["src/pay.ts"]
         assert ("A: exports read from the source, heuristic: no tsconfig.json at the top of the worktree; "
-                "not compared, a syntax error: src/pay.ts") in status.render(status.collect(state))
+                "not compared, a syntax error or not readable: src/pay.ts") in status.render(status.collect(state))
         edit(state, c, "A", wa, "src/pay.ts", PAY.replace(", currency: string", ""))       # the edit done
         assert [f["key"] for f in c.record.findings() if f["rule"] == "O3"] == ["O3|src/pay.ts::charge|A|B|src/use.ts"]
         assert typescript.runs(state)["A"]["not_compared"] == []
+    finally:
+        c.close()
+
+
+@pytest.mark.parametrize("why", ["not UTF-8", "too large"])
+def test_a_file_that_cannot_be_read_is_not_compared(state, project, monkeypatch, why):
+    """Its exports are not read, which is not the same as gone."""
+    repo, wa, wb = project
+    typescript.save_settings(state, str(repo / ".git"), on=True)
+    c = coordinator(state, repo, wa, wb)
+    try:
+        edit(state, c, "B", wb, "src/use.ts", USE + "\nexport const again = 1\n")
+        if why == "too large":
+            monkeypatch.setattr(typescript, "MAX_BLOB_BYTES", len(PAY) + 10)
+            edit(state, c, "A", wa, "src/pay.ts", PAY + "// a longer file\n")
+        else:
+            (wa / "src" / "pay.ts").write_bytes((PAY + "// caf\u00e9\n").encode("latin-1"))
+            edit(state, c, "A", wa, "src/other.ts", "export const other = 1\n")
+        assert not [k for k in c.livemap.views["A"].symbols if k.startswith("src/pay.ts::")]
+        assert not [f for f in c.record.findings() if f["rule"] in ("O3", "O4")]
+        assert typescript.runs(state)["A"]["not_compared"] == ["src/pay.ts"]
     finally:
         c.close()
 

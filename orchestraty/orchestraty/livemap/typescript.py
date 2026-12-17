@@ -37,7 +37,10 @@ import shutil
 import threading
 import time
 
+from orch_engine.ingest import MAX_BLOB_BYTES
+
 from orchestraty import config, gitio, together, usercommand
+from orchestraty import files as project_files
 from orchestraty.coordinator.record import repo_key
 from orchestraty.livemap import dts, tsimports
 
@@ -102,7 +105,7 @@ def describe(run):
         line = "exports read from the source, heuristic: " + (run.get("why") or "no compiler run")
     unread = list(run.get("not_compared") or [])
     if unread:
-        line += "; not compared, a syntax error: " + ", ".join(unread[:3]) + (
+        line += "; not compared, a syntax error or not readable: " + ", ".join(unread[:3]) + (
             f" and {len(unread) - 3} more" if len(unread) > 3 else "")
     return line
 
@@ -122,13 +125,7 @@ def project_problem(root):
     if not os.path.isfile(os.path.join(root, "tsconfig.json")):
         return "no tsconfig.json at the top of the worktree"
 
-    def read(path):
-        try:
-            with open(os.path.join(root, *path.split("/")), "r", encoding="utf-8") as fh:
-                return fh.read()
-        except (OSError, UnicodeDecodeError):
-            return None
-    cfg = tsimports.TsConfig("tsconfig.json", read)
+    cfg = tsimports.TsConfig("tsconfig.json", lambda path: _read(os.path.join(root, *path.split("/"))))
     if not cfg.ok:
         return "tsconfig.json could not be read"
     if cfg.options.get("outFile") or cfg.options.get("out"):
@@ -306,11 +303,8 @@ def head_declarations(state, worktree, tsc, timeout):
 
 # ------------------------------------------------------------------------------ comparing
 def _read(path):
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            return fh.read()
-    except (OSError, UnicodeDecodeError):
-        return None
+    """A source file's text, or None when it is no file, is not UTF-8 or is past MAX_BLOB_BYTES."""
+    return project_files.read_text(path, MAX_BLOB_BYTES)
 
 
 def _export_lines(text):
@@ -463,17 +457,17 @@ def _source_module(text):
 
 def fallback_changes(worktree, base, ts_files):
     """(changes, files not compared): the changes the exports of the changed files' source show
-    (heuristic). `ts_files` is {posix path: "A" | "M" | "D"}. A file of the working copy left open
-    (a bracket, a template literal or a comment: dts.balanced) is not compared."""
+    (heuristic). `ts_files` is {posix path: "A" | "M" | "D"}. A file of the working copy that cannot
+    be read, or is left open (a bracket, a template literal or a comment: dts.balanced), is not
+    compared: none of its exports is gone."""
     base_mods, head_mods, unread = {}, {}, []
     for path, status in sorted(ts_files.items()):
         if status != "D":
             text = _read(os.path.join(worktree, *path.split("/")))
-            if text is not None and not dts.balanced(dts.tokens(text, source=True)):
+            if text is None or not dts.balanced(dts.tokens(text, source=True)):
                 unread.append(path)
                 continue
-            if text is not None:
-                head_mods[path] = _source_module(text)
+            head_mods[path] = _source_module(text)
         if status != "A":
             text = _base_text(worktree, base, path)
             if text is not None:
