@@ -285,7 +285,7 @@ class BranchStore:
     def push(self, url, data, record, now, stale_days, ssh_configured=False):
         """Write the record's bytes as this writer's file on the branch and push it with a lease
         on the tip it was built on: a writer that pushed meanwhile makes it fetch and build again,
-        at most three times. Returns a Sent (pushed, unchanged, stale, refused or failed)."""
+        at most three times. Returns a Sent (pushed, unchanged, stale, refused, denied or failed)."""
         try:
             seal.verify(data)
             names = _author(self.person, self.email, record.written)
@@ -306,7 +306,7 @@ class BranchStore:
                 self.shadow.git(["update-ref", self.seen, commit])
                 return Sent("pushed", "")
             if result.kind != "stale":
-                return Sent("refused" if result.kind == "refused" else "failed", result.detail)
+                return Sent(result.kind if result.kind in ("refused", "denied") else "failed", result.detail)
         return Sent("stale", result.detail if result else "")
 
     def forget(self, url, now, ssh_configured=False):
@@ -543,8 +543,9 @@ class Outbox:
     def push(self, url, now=None, ssh_configured=False, read_url=None):
         """Push the outbox's tip to the remote with a lease. Returns a Sent: pushed, unchanged
         (the remote had it), stale (the remote's ref was not what the last fetch read: tried once
-        more after reading it again), refused (the remote rejects or hides the ref), failed (no answer
-        about the ref) or held (no team fetch yet, or another machine writes as this device)."""
+        more after reading it again), refused (the remote rejects or hides the ref, or denies the push),
+        failed (no answer about the ref) or held (no team fetch yet, or another machine writes as this
+        device)."""
         kept = teamfile.read(self.shadow)
         if not (kept.get("fetch") or {}).get("last_ok"):
             return Sent("held", "no team fetch has read the remote yet")
@@ -561,7 +562,7 @@ class Outbox:
                 kind = "unchanged" if result.kind == "up to date" else "pushed"
                 return self._pushed(tip, kind, read_url or url, ssh_configured)
             if result.kind != "stale":
-                return Sent("refused" if result.kind == "refused" else "failed", result.detail)
+                return Sent("refused" if result.kind in ("refused", "denied") else "failed", result.detail)
             if not self._fetch_own(url, ssh_configured):
                 return Sent("failed", "the record ref could not be read after a stale lease")
             try:

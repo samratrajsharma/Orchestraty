@@ -102,6 +102,9 @@ def send(state, common_dir, now, now_ns, retry_ref=False):
             sent = branch.push(url, sealed.data, sealed.record, now, cfg["team_stale_days"], ssh)
             if sent.kind in ("pushed", "unchanged"):
                 updates["last_pushed"] = tip
+            elif sent.kind == "denied":                  # a branch too: the host takes no push now, whatever the ref
+                sent = sent._replace(kind="failed")
+                updates.pop("store")
         kept = teamfile.read(shadow).get("push") or {}
         ok = sent.kind in ("pushed", "unchanged")
         pushed = {"at": int(now), "ok": ok, "error": "" if ok else sent.detail[:300],

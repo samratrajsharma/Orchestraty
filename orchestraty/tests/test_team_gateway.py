@@ -122,6 +122,58 @@ def doctor_says(machine):
                                                            doctor.note)]
 
 
+def test_records_go_through_the_branch_when_only_branches_may_be_pushed(team, gateway):  # noqa: F811
+    alice, bob = team.alice, team.bob
+    alice.team_on()
+    bob.team_on()
+    run_git(alice.clone, "config", "--global", "push.negotiate", "true")       # a one-commit push has nothing to negotiate
+    gateway.handler.asked.clear()
+    tip = alice.push_work("A1", "feat/charge", "pkg/billing.py", TAX)
+    device = alice.device()["id"]
+    ref = f"refs/orchestraty/alice/{device}"
+    pushed = [a for a in gateway.handler.asked if a.startswith("refs/")]
+    assert pushed == ["refs/heads/feat/charge", ref, store.BRANCH]
+    between = gateway.handler.asked[gateway.handler.asked.index("refs/heads/feat/charge") + 1:gateway.handler.asked.index(ref)]
+    assert not [a for a in between if a.endswith("/git-upload-pack")]          # and did not
+    assert run_git(team.remote, "ls-tree", "-r", "--name-only", store.BRANCH) == f"records/alice/{device}.json"
+    assert block(alice)["store"] == "branch" and block(alice)["sent"]["ok"]
+    assert any("origin refuses custom refs" in text for _, text, _ in doctor_says(alice))
+    bob.clock.advance(150)
+    bob.settle()
+    (writer,), (session,) = block(bob)["writers"], block(bob)["sessions"]
+    assert (writer["person"], writer["verdict"], writer["store"]) == ("alice", "admitted", "branch")
+    assert (session["branch"], session["team"]["tip"]) == ("origin/feat/charge", tip)
+
+
+def test_a_gateway_that_takes_no_record_at_all_is_a_failure_that_says_why(team, gateway):  # noqa: F811
+    alice = team.alice
+    alice.team_on()
+    gateway.handler.takes = r"refs/heads/feat/"
+    alice.push_work("A1", "feat/charge", "pkg/billing.py", TAX)
+    kept = teamfile.read(remote.Shadow(alice.state, common(alice)))
+    assert kept.get("store") in (None, "ref") and kept["push"]["failures"] == 1
+    assert "HTTP 403" in kept["push"]["error"]
+    sent = block(alice)["sent"]
+    assert not sent["ok"] and sent["error"].startswith("failed: ") and "403" in sent["error"]
+    gateway.handler.takes = r"refs/"                                            # allowed now: the next try sends it
+    alice.clock.advance(sync.PUSH_RETRY_SECONDS + 1)
+    alice.settle()
+    assert block(alice)["sent"]["ok"] and block(alice)["store"] == "ref"
+
+
+def test_a_record_ref_the_gateway_will_not_delete_is_named_with_the_command(team, gateway):  # noqa: F811
+    alice = team.alice
+    alice.team_on()
+    gateway.handler.takes = r"refs/"
+    alice.push_work("A1", "feat/charge", "pkg/billing.py", TAX)
+    ref = f"refs/orchestraty/alice/{alice.device()['id']}"
+    assert run_git(team.remote, "for-each-ref", "--format=%(refname)", "refs/orchestraty") == ref
+    gateway.handler.takes = r"refs/heads/"
+    with pytest.raises(commands.Refused, match=f"git push origin --delete {ref}"):
+        commands.off(alice.state, SimpleNamespace(repo=str(alice.clone), forget=True, yes=True), lambda *a: True)
+    assert not commands.team.settings(config.load(alice.state), common(alice))["on"]
+
+
 def test_a_private_repository_behind_a_proxy_that_signs_in_is_not_called_public(team, gateway, capsys):  # noqa: F811
     alice = team.alice
     shadow = remote.Shadow(alice.state, common(alice))

@@ -4,7 +4,7 @@ Team sync uses the repository's own git remote. Nothing else is needed on the ho
 
 The host decides two things:
 
-- **Whether it keeps custom refs.** If it refuses `refs/orchestraty/...`, or accepts it but hides it from readers, the record goes to the ordinary branch `orchestraty/records` instead. After each custom-ref push, Orchestraty fetches the ref back through the remote's fetch URL to check that readers can see it. The next changed record tries the custom ref again, and readers read both places.
+- **Whether it keeps custom refs.** If it refuses `refs/orchestraty/...`, or accepts it but hides it from readers, the record goes to the ordinary branch `orchestraty/records` instead. After each custom-ref push, Orchestraty fetches the ref back through the remote's fetch URL to check that readers can see it. The next changed record tries the custom ref again, and readers read both places. A gateway that answers HTTP 403 to a push of anything but a branch, such as the git proxy of an agent's cloud container, counts as a refusal too.
 - **Whether writers can push `orchestraty/records`.** If the host refuses that branch too, `orch team log` and `orch doctor` name the branch and say how to allow it.
 
 A failed connection is not a refusal: the record stays where it was and goes again after 30 seconds, then after a minute, two, and so on, at most once an hour.

@@ -307,9 +307,11 @@ Someone with push access can write a record under another person's name. See
 
 Run `orch team off` in your clone. This machine stops sending and reading team records for
 the repository. Records already on the remote can still be read there. Use
-`orch team off --forget` to also try to remove this device's custom record ref, with
-confirmation. It cannot remove a record from the fallback branch or from someone else's
-copy. To stop sharing for everyone, set `sync: off` on the remote's default branch.
+`orch team off --forget` to also remove this device's record from the remote, with
+confirmation: its custom ref, and its file in the fallback branch, whose earlier commits keep
+it until the branch is next compacted. It cannot remove it from someone else's copy. When the
+host does not let you delete the ref, the command to delete it is printed. To stop sharing for
+everyone, set `sync: off` on the remote's default branch.
 
 ### Team commands
 
@@ -317,7 +319,7 @@ copy. To stop sharing for everyone, set `sync: off` on the remote's default bran
 orch team                                    Show the team settings of the repository here.
 orch team init [--write]                     Print example files. --write asks before creating missing files.
 orch team on [--remote NAME] [--yes]         Show what can be shared and turn on sync after you agree.
-orch team off [--forget] [--yes]             Stop sending and reading. --forget also tries to remove this device's record ref.
+orch team off [--forget] [--yes]             Stop sending and reading. --forget also tries to remove this device's record.
 orch team whoami                             Show this clone's Git email, handle and device.
 orch team preview [--json]                   Show the exact record and what was withheld.
 orch team push                               Send this device's record now.
@@ -344,11 +346,13 @@ the coordinator runs. `orch team push` sends the record by hand and retries the 
 
 A device normally writes to `refs/orchestraty/<handle>/<device>`. A plain clone or fetch
 does not bring those custom refs. After a custom-ref push, the writer fetches the ref back
-through the remote's fetch URL. If the host refuses the ref, or accepts it but hides it from
-readers, the record goes to the `orchestraty/records` branch. This is an ordinary Git branch
-that contains record files only. The next changed record tries the custom ref again. Readers
-check both places and use the newest sequence. The fallback branch is compacted after it grows
-past 100 commits by default, which needs force pushes on that branch. Old records can age out.
+through the remote's fetch URL. If the host refuses the ref (or answers the push with HTTP 403),
+or accepts it but hides it from readers, the record goes to the `orchestraty/records` branch.
+This is an ordinary Git branch that contains record files only, so every clone has it and the
+host lists it with the others; `git push origin --delete orchestraty/records` removes it, and the
+next record sent that way makes it again. The next changed record tries the custom ref again.
+Readers check both places and use the newest sequence. The fallback branch is compacted after it
+grows past 100 commits by default, which needs force pushes on that branch. Old records can age out.
 
 A read fetches the branches teammates' records name and no others, at most 100. It takes the
 records of at most 64 devices, four of one person, and 4 MiB of them: everyone's newest device

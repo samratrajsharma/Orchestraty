@@ -335,7 +335,9 @@ def _forget(state, common_dir, remote_name):
         if sent.kind in ("deleted", "up to date"):
             done.append(f"Deleted {dst} on {remote_name}.")
         else:
-            failed.append(f"{dst} was not deleted on {remote_name}: {sent.kind} ({sent.detail})")
+            failed.append(f"{dst} was not deleted on {remote_name}: {sent.kind} ({sent.detail})"
+                          + (f". Whoever {remote_name} lets delete it can run git push {remote_name} --delete {dst}"
+                             if sent.kind in ("refused", "denied") else ""))
     if failed:
         raise Refused(" ".join(done + failed))
     shadow.git(["update-ref", "-d", outbox])

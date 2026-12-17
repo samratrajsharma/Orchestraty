@@ -53,6 +53,9 @@ def porcelain(line):
     (128, "", "fatal: unable to access 'https://user:secret@example.invalid/r.git/': Could not resolve host: "
               "example.invalid\n", "failed", "fatal: unable to access 'https://example.invalid/r.git/': Could not "
                                              "resolve host: example.invalid"),
+    (1, "Done\n", "error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403\nsend-pack: unexpected "
+                  "disconnect while reading sideband packet\nfatal: the remote end hung up unexpectedly\n", "denied",
+     "error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403"),
 ])
 def test_push_result_parses_porcelain(code, out, err, kind, detail):
     result = remote.parse_push(code, out, err, DST)

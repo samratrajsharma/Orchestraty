@@ -53,6 +53,7 @@ MAX_BACKOFF_SECONDS = 3600
 PROTOCOLS = "file:git:http:https:ssh"
 _NO_HEAD = re.compile(r"couldn't find remote ref HEAD", re.I)
 _NO_BRANCH = re.compile(r"couldn't find remote ref refs/heads/", re.I)
+_DENIED = re.compile(r"\bHTTP 403\b|returned error: 403\b", re.I)
 SOURCE = "orchestraty-source"    # the remote a fetch names: its URL is set in that git's environment only
 # git's words for an object the shadow lacks. Not "Could not read from remote repository": that is
 # git's line for any remote it cannot reach (an ssh failure, a missing path), and remaking the
@@ -71,8 +72,9 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 class PushResult(namedtuple("PushResult", "kind detail")):
     """What a push of one ref came to: `kind` is new, fast-forward, forced, up to date (the
     remote has our tip), stale (the remote's ref was not what we expected), refused (the
-    remote said no: a hidden ref, a hook), deleted or failed (no answer about the ref: the
-    network, a credential, a timeout). `detail` is git's reason, with no user name or token."""
+    remote said no: a hidden ref, a hook), denied (an HTTP 403 for the push as a whole: some
+    gateways answer so for a ref that is no branch), deleted or failed (no answer about the ref:
+    the network, a credential, a timeout). `detail` is git's reason, with no user name or token."""
 
     @property
     def ok(self):
@@ -96,7 +98,8 @@ def parse_push(returncode, stdout, stderr, dst):
             return PushResult("stale" if reason == "stale info" else "refused", safe_url(reason or summary.strip("[]")))
     if returncode == 0:
         return PushResult("failed", "git said nothing about " + dst)
-    return PushResult("failed", _clean_error(stderr) if stderr.strip() else f"git exited with {returncode}")
+    return PushResult("denied" if _DENIED.search(stderr) else "failed",
+                      _clean_error(stderr) if stderr.strip() else f"git exited with {returncode}")
 
 
 class RemoteError(Exception):
@@ -420,9 +423,9 @@ class Shadow:
         remote's `dst` is still `expected` ("" for not there yet): a forced update with a
         lease. It never prompts and runs no hook, follows no tag and pushes no submodule, whatever
         the user's git config says. Returns a PushResult."""
-        args = ["-c", "push.gpgSign=false", "-c", "push.useForceIfIncludes=false", "push", "--porcelain",
-                "--no-verify", "--no-follow-tags", "--no-recurse-submodules", f"--force-with-lease={dst}:{expected}",
-                SOURCE, f"{src}:{dst}"]
+        args = ["-c", "push.gpgSign=false", "-c", "push.useForceIfIncludes=false", "-c", "push.negotiate=false",
+                "push", "--porcelain", "--no-verify", "--no-follow-tags", "--no-recurse-submodules",
+                f"--force-with-lease={dst}:{expected}", SOURCE, f"{src}:{dst}"]
         try:
             proc = self._network(args, with_url(fetch_env(ssh_configured=ssh_configured), url), timeout, "the remote")
         except RemoteError as exc:
