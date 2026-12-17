@@ -51,8 +51,10 @@ def people_in_force(shadow, name):
 def block(state, cfg, common_dir, writers, withheld, sent, now, with_lines=False, sessions=()):
     """The team block of one repository, or None for a repository without team sync. `writers`,
     `withheld` and `sent` are the record's rows (team_writers, team_withheld from 24 hours ago,
-    team_sent's latest); `sessions` the teammates' branches followed, as status shows sessions."""
+    team_sent's latest); `sessions` the teammates' branches followed, as status shows sessions. A
+    writer whose record is gone from the remote, or who wrote to another remote, is not listed."""
     chosen = team.settings(cfg, common_dir)
+    writers = [w for w in writers if w["verdict"] != "gone" and w.get("remote", chosen["remote"]) == chosen["remote"]]
     if not chosen["on"] and not writers and not sessions:
         return None
     shadow = remote.Shadow(state, common_dir)

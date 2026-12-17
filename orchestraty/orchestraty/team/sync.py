@@ -113,6 +113,12 @@ def send(state, common_dir, now, now_ns, retry_ref=False):
         return outcome(result, sealed, tip)
 
 
+def _admitted_before(row):
+    """What a row keeps that judges no record this time (ignored, or gone): the store and commit of
+    the record admitted last, no commit when the one before it was dropped."""
+    return {"store": row["store"], "commit_id": row["commit_id"] if row["verdict"] != "dropped" else ""}
+
+
 def _seq(tip):
     """The seq a tip's record says, 0 for one that cannot be read."""
     try:
@@ -123,10 +129,11 @@ def _seq(tip):
 
 def _previous_seq(shadow, person, device, tip, transport, previous):
     """The sequence to beat, unless Git still holds the exact record we already admitted. A writer
-    ignored past one read's limits keeps naming the record admitted before it, if any (see records);
-    its commit counts with that record's seq only, as 0.3.0 kept there a tip it had not read."""
+    ignored past one read's limits, or gone for a while, keeps naming the record admitted before it,
+    if any (see records); its commit counts with that record's seq only, as 0.3.0 kept there a tip
+    it had not read."""
     seq = previous["seq"]
-    if previous["verdict"] != "admitted" and not (previous["verdict"] == "ignored" and previous["commit_id"]):
+    if previous["verdict"] != "admitted" and not (previous["verdict"] in ("ignored", "gone") and previous["commit_id"]):
         return seq
     if tip.commit == previous["commit_id"] and (previous["verdict"] == "admitted" or _seq(tip) == seq):
         return 0
@@ -313,7 +320,9 @@ class TeamSync:
     def records(self, record, common_dir, remote_name, now):
         """[(person, device, Tip, Admitted)] of the writers last fetched, this device left out,
         through the incoming gate. Records are read again only when a tip, the policy or the
-        people file changed; each writer's row in team_writers is kept then. No network."""
+        people file changed; each writer's row in team_writers is kept then, and the row of one
+        whose record is no longer on the remote says gone, so that it is not listed and its seq
+        still holds. No network."""
         shadow = remote.Shadow(self.state, common_dir)
         gate = self._gate(shadow, common_dir, remote_name)
         if gate is None:
@@ -324,8 +333,8 @@ class TeamSync:
         if kept is not None and kept[0] == seen:
             return kept[1]
         repo_id = record.repo_id(common_dir)
-        previous = {(w["person"], w["device"]): w for w in record.team_writers(repo_id)
-                    if w["remote"] == remote_name and w["seq"]}
+        rows = {(w["person"], w["device"]): w for w in record.team_writers(repo_id) if w["remote"] == remote_name}
+        previous = {key: w for key, w in rows.items() if w["seq"]}
         out = self._admitted(shadow, common_dir, remote_name, now, previous, refs)
         stores = self._stores.get(common_dir, {})
         with record.transaction():
@@ -336,12 +345,13 @@ class TeamSync:
                 if verdict.record is None and key in previous:
                     row["seq"] = previous[key]["seq"]     # A rejected tip cannot lower the sequence to beat.
                     if row["verdict"] == "ignored":       # Past one read's limits: keep naming what was admitted.
-                        before = previous[key]
-                        if before["verdict"] in ("admitted", "ignored"):
-                            row.update(store=before["store"], commit_id=before["commit_id"])
-                        else:
-                            row["commit_id"] = ""
+                        row.update(_admitted_before(previous[key]))
                 record.put_team_writer(row)
+            read = {(person, device) for person, device, _, _ in out}
+            for key, before in rows.items():
+                if key not in read and before["verdict"] != "gone":
+                    record.put_team_writer(dict(before, **_admitted_before(before), verdict="gone", why="",
+                                                entries=[], read=now))
         self._read[common_dir] = (seen, out)
         return out
 

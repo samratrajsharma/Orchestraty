@@ -9,9 +9,9 @@ from dataclasses import replace
 
 import pytest
 
-from orchestraty import config, remote
+from orchestraty import config, remote, status
 from orchestraty.coordinator.record import Record
-from orchestraty.team import admit, identity, recordfile, store, teamfile
+from orchestraty.team import admit, identity, recordfile, store, teamfile, view
 from team_harness import BILLING, NS, Machine, publish_raw, run_git, team  # noqa: F401  (fixtures)
 
 pytestmark = pytest.mark.heavy        # git-heavy: the quick Windows run in CI leaves it to the full run
@@ -384,3 +384,61 @@ def test_an_ignored_row_naming_a_tip_never_read_does_not_let_an_older_record_thr
         rec.close()
     row = read_again(team)
     assert (row["verdict"], row["why"], row["seq"]) == ("dropped", "rollback", 3)
+
+
+def team_status(machine):
+    block = status.collect(machine.state, now=machine.clock() / NS)["repositories"][0]["team"]
+    return [(w["person"], w["device"], w["verdict"]) for w in block["writers"]], "\n".join(view.lines(block))
+
+
+def test_a_writer_whose_record_is_gone_is_not_listed_and_its_seq_still_holds(team):  # noqa: F811
+    bob, ref = team.bob, f"refs/orchestraty/alice/{DEVICE}"
+    older = publish_alice(team, a_record(team, seq=2))
+    admitted = publish_alice(team, a_record(team))
+    bob.team_on()
+    bob.settle()
+    assert team_status(bob)[0] == [("alice", DEVICE, "admitted")]
+
+    run_git(team.remote, "update-ref", "-d", ref)                   # orch team off --forget, or an admin's clean-up
+    row = read_again(team)
+    assert (row["verdict"], row["why"], row["seq"], row["commit_id"], row["entries"]) == ("gone", "", 3, admitted, [])
+    writers_shown, text = team_status(bob)
+    assert writers_shown == [] and "alice" not in text
+    read = row["read"]
+    assert read_again(team)["read"] == read                         # said once, not at every fetch
+
+    run_git(team.remote, "update-ref", ref, older)                  # an older record in its place
+    row = read_again(team)
+    assert (row["verdict"], row["why"], row["seq"]) == ("dropped", "rollback", 3)
+    run_git(team.remote, "update-ref", "-d", ref)
+    assert read_again(team)["verdict"] == "gone"
+
+    publish_alice(team, a_record(team, seq=4))
+    row = read_again(team)
+    assert (row["verdict"], row["seq"]) == ("admitted", 4)
+
+
+def test_the_same_record_back_after_it_was_gone_is_admitted(team):  # noqa: F811
+    bob, ref = team.bob, f"refs/orchestraty/alice/{DEVICE}"
+    admitted = publish_alice(team, a_record(team))
+    bob.team_on()
+    bob.settle()
+    run_git(team.remote, "update-ref", "-d", ref)
+    assert read_again(team)["verdict"] == "gone"
+    run_git(team.remote, "update-ref", ref, admitted)
+    row = read_again(team)
+    assert (row["verdict"], row["seq"], row["commit_id"]) == ("admitted", 3, admitted)
+
+
+def test_a_writer_of_the_remote_synced_before_is_not_listed(team):  # noqa: F811
+    bob = team.bob
+    publish_alice(team, a_record(team))
+    bob.team_on()
+    bob.settle()
+    rec = Record(bob.state.record)
+    try:
+        row = writers(bob)[("alice", DEVICE)]
+        rec.put_team_writer(dict(row, remote="old", person="carol"))
+    finally:
+        rec.close()
+    assert team_status(bob)[0] == [("alice", DEVICE, "admitted")]
