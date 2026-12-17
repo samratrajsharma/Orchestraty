@@ -54,6 +54,8 @@ def checks(state, cwd, ok, problem, note):
     agreed = policy.from_normalised(chosen["consented"]) if chosen["consented"] else None
     answer, _ = probe.last(shadow)
     effective = policy.effective(force, agreed, chosen["narrow"], chosen["never_branches"], anonymous_read=answer)
+    if probe.unsure(shadow) and effective.visibility == "private":
+        yield note(f"team policy: {probe.UNSURE}")
     off = _policy_problem(effective, answer)
     if off:
         yield problem(f"team policy: {off[0]}", off[1])

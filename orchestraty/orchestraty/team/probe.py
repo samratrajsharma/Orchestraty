@@ -13,6 +13,10 @@ the team fetch; never from a hook or from doctor, which show the last answer kep
 * The answer is True when the branch list comes back, False when the remote asks for credentials
   or says there is no such repository, and None for anything else (no network, no answer, an
   unknown host, a URL not asked). None changes nothing.
+* A proxy set in the environment can sign in for whoever asks through it (the git gateway of an
+  agent's container does), so a branch list that came through one proves nothing: the same is
+  asked again past the proxy, and that answer counts. When nothing answers there, it is None, and
+  orch team on and doctor say so.
 """
 import os
 import re
@@ -23,7 +27,11 @@ from orchestraty import remote
 from orchestraty.team import teamfile
 
 TIMEOUT = 30
+DIRECT_TIMEOUT = 10                 # past a proxy: where only the proxy reaches the host, nothing ever answers
+PROXIES = ("http_proxy", "https_proxy", "all_proxy")             # curl's variables, in either case
 WEEK = 7 * 24 * 3600
+UNSURE = ("whether anyone can read this repository without signing in is not known: git goes through a proxy here, "
+          "which may sign in for you; if anyone can, the policy must say visibility: public")
 _HTTP = re.compile(r"(https?)://([^/\s]+)(/\S*)?", re.I)
 _SSH = re.compile(r"(?:ssh|git\+ssh|ssh\+git)://([^/\s]+)(/\S+)", re.I)
 _SCP = re.compile(r"(?:[^@/\s:]+@)?([A-Za-z0-9][A-Za-z0-9.-]*):(?!//)([^\s]+)")
@@ -72,9 +80,22 @@ def anonymous_read(url, timeout=TIMEOUT):
     target = https_form(url)
     if target is None:
         return None
+    answer = _ask(target, timeout)
+    if answer is True and _proxied():
+        answer = _ask(target, min(timeout, DIRECT_TIMEOUT), direct=True)
+    return answer
+
+
+def _proxied():
+    return any(value and key.lower() in PROXIES for key, value in os.environ.items())
+
+
+def _ask(target, timeout, direct=False):
+    """One request for the branch list, past any proxy when `direct`."""
     argv = ["git", "-c", "credential.helper=", "-c", "core.askPass=", "-c", "credential.interactive=never",
             "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=20", "ls-remote", "--heads", target]
-    env = {key: value for key, value in remote.fetch_env().items() if not key.startswith("GIT_CONFIG")}
+    env = {key: value for key, value in remote.fetch_env().items()
+           if not key.startswith("GIT_CONFIG") and not (direct and key.lower() in PROXIES)}
     env.update(GIT_ALLOW_PROTOCOL="http:https", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
     try:
         with tempfile.TemporaryDirectory() as folder:
@@ -92,8 +113,17 @@ def anonymous_read(url, timeout=TIMEOUT):
 def check(shadow, url, now, timeout=TIMEOUT):
     """Ask now, and keep the answer and its time beside the shadow. Returns the answer."""
     answer = anonymous_read(url, timeout)
-    teamfile.update(shadow, probe={"anonymous_read": answer, "checked": int(now)})
+    kept = {"anonymous_read": answer, "checked": int(now)}
+    if answer is None and _proxied():
+        kept["proxy"] = True
+    teamfile.update(shadow, probe=kept)
     return answer
+
+
+def unsure(shadow):
+    """Whether the last probe kept has no answer, asked where git goes through a proxy."""
+    kept = teamfile.read(shadow).get("probe")
+    return isinstance(kept, dict) and kept.get("anonymous_read") is None and kept.get("proxy") is True
 
 
 def last(shadow):

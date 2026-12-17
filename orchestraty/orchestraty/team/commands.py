@@ -202,6 +202,8 @@ def on(state, args, confirm):
         raise Refused(f"the people file in force cannot be read ({exc}): fix {PEOPLE_FILE}") from None
     me = _sharing_writer(folks, email, force)
     answer = probe.check(shadow, url, time.time()) if asked else None
+    if asked and probe.unsure(shadow):
+        print(f"Note: {probe.UNSURE}.")
     candidate = policy.effective(force, force, chosen["narrow"], chosen["never_branches"], anonymous_read=answer)
     if candidate.off():
         raise Refused("team sync stays off: {}; fix: {}".format(*candidate.off()))

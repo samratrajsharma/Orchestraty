@@ -279,8 +279,11 @@ identifies writers. Access to the records follows the repository's Git permissio
 public repository needs `visibility: public` and `public_sync: true`. For supported HTTPS
 or SSH remotes, the anonymous-read check can keep sync off when the policy says private
 and the remote is readable without credentials. It asks over HTTPS with no credentials and
-none of your git settings, and knows the Azure Repos and GitLab SSH forms. Records are unsigned. Someone with push
-access can try to write a record under another person's name. See [SECURITY.md](../SECURITY.md#between-teammates).
+none of your git settings, and knows the Azure Repos and GitLab SSH forms. A proxy can sign in
+for you, so a yes through one is checked again without it; when that gets no answer, sync may
+turn on and `orch team on` and `orch doctor` say the check could not tell. Records are unsigned.
+Someone with push access can write a record under another person's name. See
+[SECURITY.md](../SECURITY.md#between-teammates).
 
 ### What a teammate sees
 
