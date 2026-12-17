@@ -567,7 +567,7 @@ The second half: rows are never deleted. Nothing deletes from `team_writers` (`o
 
    The minimal version is verified: keep the commit id through a cap, and let `_previous_seq` treat `ignored` like `admitted` (`scripts/fix_cap_rollback.diff`, 3 lines). With it:
    - the first regression test passes; the second, on writers that are gone, needs point 3;
-   - the team and coordinator test files pass: 428 passed, 2 skipped (one test is for Windows only, and one cannot run as root).
+   - the team and coordinator test files pass on a local clone of this branch with the diff applied: 428 passed, 2 skipped (one test is for Windows only, and one cannot run as root).
 2. Call it a rollback only when the seq is lower than the last admitted one. An equal seq with different bytes is a forgery case (F-18), not a rollback.
 3. Mark the rows of writers that the last successful fetch did not see as `gone`, or delete them, and leave them out of status.
 4. Move `scripts/regress_cap_then_rollback.py` into the team tests, for example `orchestraty/tests/test_team_reader.py`: it uses `team_harness.py` as it is.
@@ -769,7 +769,12 @@ Listed so that the first-pass numbers in the logs are not misread.
 8. **GitHub scenario, first run.** It failed at discovery. This was not a mistake in the test: the container's proxy refused the custom ref (F-20, F-21). But the run's branch, `e2e-1217/charge`, could not be deleted afterwards (403 again), so the second run used `e2e-1217/charge-b` (`ORCH_E2E_BRANCH`).
 9. **Attacks, S4.** `gh_p3_attacks.py` stopped at S4: it expected alice's real record to be admitted again once the forged devices were gone. That is F-17, a product bug. The same run had a real gap, though. Alice's machine had no live session, so its coordinator exited when idle and read nothing (F-23). `gh_p3b_attacks.py` starts a session on every machine first.
 10. **`gh_negotiate.py`, third variant.** It pushed the record commit from alice's clone, where that commit does not exist: it lives only in Orchestraty's shadow repository. git said so ("the object ... does not exist"). The variant proves nothing, and the log keeps it only as a record.
-11. **The test run with the fix.** My first command printed the exit status of `tail`, not of pytest. A later check found a second slip: in one run, the copy with the fix was not first on `PYTHONPATH`, so the unchanged code was tested. Both runs were repeated with pytest's own exit status and the copy with the fix first on the path (the numbers in F-17).
+11. **The test runs with the fix.** Three slips, all mine:
+    - my first command printed the exit status of `tail`, not of pytest;
+    - one run of the regression tests had the copy with the fix in the wrong place on `PYTHONPATH`, so it tested the unchanged code;
+    - a copy of only `orchestraty/` and `engine/` failed 3 tests that need the rest of the repository (its `scripts/` folder, and `git ls-files`).
+
+    The numbers in F-17 come from the last run: a local clone of this branch, with the new files staged, the diff applied, and pytest's own exit status. It ran the regression tests and the team and coordinator test files together.
 
 ## 8. Not covered
 
@@ -984,6 +989,10 @@ alice/f958eae167e3  ignored seq=2 cap 1   alice/f958eae167e3  dropped seq=2 roll
                     assert ('dropped', 'rollback') == ('admitted', '')
                 FAILED test_a_writer_whose_ref_is_gone_leaves_team_writers
 with the fix:   1 failed, 1 passed (the first passes; the second still finds the 64 rows aaaa/000000000000 ...)
+
+with the fix, together with the team and coordinator test files, on a local clone of this branch:
+                FAILED ::test_a_writer_whose_ref_is_gone_leaves_team_writers
+                1 failed, 429 passed, 2 skipped in 155.45s
 ```
 
 **F-18** (`gh_p3b_attacks.py`):
