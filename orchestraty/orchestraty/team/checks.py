@@ -12,10 +12,17 @@ secret scanner's self-test; a credential helper or ssh command set in the reposi
 which Orchestraty's fetches and pushes do not use; a shallow or partial clone; how a push is seen
 (git's reflog, or the remote-tracking refs where there is none); the records branch where the
 host refuses custom refs; a git too old for merge-tree; another machine writing as this device;
-the last push and fetch; and teammates' records sealed under another policy.
+the last push and fetch; other devices that share under your name, and one device that shares
+under two; teammates one read had no room for; and records sealed under another policy.
 """
+import os
+import time
+
 from orchestraty import config, gitio, remote, team
+from orchestraty.coordinator.record import Record
 from orchestraty.team import identity, merged, people, policy, probe, pushwatch, recordfile, scan, store, teamfile, view
+
+DAY = 86400
 
 
 def checks(state, cwd, ok, problem, note):
@@ -89,6 +96,7 @@ def checks(state, cwd, ok, problem, note):
     if _git_out(["config", "--get", f"remote.{name}.promisor"], common_dir) == "true":
         yield note("team: a partial clone, so reading a teammate's branch may lack objects this clone has not fetched")
     yield from _sync(state, shadow, common_dir, name, force, problem, note, ok)
+    yield from _writers(state, shadow, common_dir, name, email, note)
 
 
 def _sync(state, shadow, common_dir, name, force, problem, note, ok):
@@ -134,6 +142,41 @@ def _sync(state, shadow, common_dir, name, force, problem, note, ok):
                    "they follow theirs until their default branch is fetched again")
 
 
+def _writers(state, shadow, common_dir, name, email, note, now=None):
+    """Whose name each device's record is in, from the records as last read: they are not signed, so
+    one written in your name looks like yours to everyone but you."""
+    if not os.path.exists(state.record):
+        return
+    rec = Record(state.record, readonly=True)
+    try:
+        rows = [w for w in rec.team_writers(rec.known_repo(common_dir)) if w["remote"] == name]
+    finally:
+        rec.close()
+    since = (time.time() if now is None else now) - config.load(state)["team_stale_days"] * DAY
+    people_of = {}
+    for w in rows:
+        if w["verdict"] == "admitted" and w["written"] >= since:
+            people_of.setdefault(w["device"], {})[w["person"]] = w["written"]
+    try:
+        device = identity.Device.load(state)
+        me = identity.who_am_i(view.people_in_force(shadow, name) or people.People.empty(), email).person if email else ""
+    except (identity.DeviceError, people.Error):
+        device, me = None, ""
+    own = device.id if device is not None else ""
+    others = [f"{d} (last {time.strftime('%Y-%m-%d %H:%M', time.gmtime(names[me]))} UTC)"
+              for d, names in sorted(people_of.items()) if me in names and d != own]
+    if others:
+        yield note(f"team: {len(others)} other device{'s share' if len(others) > 1 else ' shares'} as {me}: "
+                   f"{', '.join(others)}; one that is not yours means someone else writes in your name")
+    for d, names in sorted(people_of.items()):
+        if len(names) > 1:
+            yield note(f"team: one device ({d}) shares as {' and as '.join(sorted(names))}: a handle that changed, or "
+                       "one person writing in another's name")
+    full = sorted({w["person"] for w in rows if w["verdict"] == "ignored" and w["why"] in ("cap:writers", "cap:bytes")})
+    if full:
+        yield note(f"team: the last read had no room for the records of {', '.join(full)}; orch status says which limit")
+
+
 def _other_policies(shadow, name, blob, limit=64):
     """How many writers' last records name another policy blob than `blob`."""
     if not blob:
@@ -176,7 +219,6 @@ def _people(shadow, name, email, effective, problem, note, ok):
 
 def _working_blob(common_dir, top):
     """The blob id of the working copy's policy file, or "" when it has none."""
-    import os
     path = os.path.join(top, *policy.FILE.split("/"))
     if not os.path.isfile(path):
         return ""

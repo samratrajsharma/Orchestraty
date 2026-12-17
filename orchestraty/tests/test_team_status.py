@@ -219,6 +219,38 @@ def test_doctor_team_people_file(state, with_policy, repo, git):
     assert any(kind == "fix" and "shares only for the people it lists" in text for kind, text, _ in run_checks(state, repo))
 
 
+def test_doctor_names_the_devices_that_share_under_your_name(state, with_policy, repo):
+    team_on()
+    from orchestraty.team import identity
+    mine, now = identity.Device.load(state).id, int(time.time())
+    alice = {"person": "alice", "written": now}
+    with_rows(state, repo, writers=[
+        dict(alice, device=mine), dict(alice, device="aaaaaaaaaaaa"), dict(alice, device="bbbbbbbbbbbb", written=now - 60 * 86400),
+        dict(alice, device="cccccccccccc", verdict="gone"), {"device": "dddddddddddd", "written": now}])
+    texts = [text for kind, text, _ in run_checks(state, repo) if kind == "note"]
+    (one,) = [t for t in texts if " as alice" in t]                       # neither this one, nor a stale or gone one
+    when = time.strftime("%Y-%m-%d %H:%M", time.gmtime(now))
+    assert one == (f"team: 1 other device shares as alice: aaaaaaaaaaaa (last {when} UTC); one that is not yours means "
+                   "someone else writes in your name")
+
+
+def test_doctor_names_a_device_that_shares_under_two_names(state, with_policy, repo):
+    team_on()
+    now = int(time.time())
+    with_rows(state, repo, writers=[{"person": "bob", "written": now}, {"person": "carol", "written": now}])
+    assert ("note", "team: one device (1c2d3e4f5a6b) shares as bob and as carol: a handle that changed, or one person "
+                    "writing in another's name", "") in run_checks(state, repo)
+
+
+def test_doctor_says_whose_records_one_read_had_no_room_for(state, with_policy, repo):
+    team_on()
+    with_rows(state, repo, writers=[{"person": "bob", "verdict": "ignored", "why": "cap:writers"},
+                                    {"person": "carol", "verdict": "ignored", "why": "cap:bytes"},
+                                    {"person": "dave", "verdict": "ignored", "why": "cap:devices"}])
+    assert ("note", "team: the last read had no room for the records of bob, carol; orch status says which limit",
+            "") in run_checks(state, repo)
+
+
 def test_doctor_team_probe_contradicts_the_policy(state, with_policy, repo):
     team_on()
     teamfile.update(remote.Shadow(state, str(repo / ".git")), probe={"anonymous_read": True, "checked": 60})

@@ -22,6 +22,10 @@ Fixes from the first end-to-end test of 0.3.0, on Linux and against a real GitHu
 - A device that turned team sync off with `--forget` and on again, or whose copy of the records was lost, numbered its records from 1 again, and teammates dropped them as old. The numbers go on from the last one.
 - `orch team push` by hand did not show in `orch status` or among the sent records of `orch team log`.
 
+### Changed
+
+- `orch doctor` names the other devices that share under your name and a device that shares under two names (records are not signed, so one could be someone else), and whose records the last read had no room for.
+
 ## 0.3.0 (16 December 2026)
 
 Team sync: your agents also hear about the branches your teammates push, and theirs about yours, through your repository's own git remote; it is off until you turn it on with `orch team on`. Overlaps are found more often and are wrong less often, TypeScript contracts were measured and corrected, large repositories are indexed faster and where you work, and a long list of bugs is fixed.

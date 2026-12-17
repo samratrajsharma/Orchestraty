@@ -282,8 +282,8 @@ and the remote is readable without credentials. It asks over HTTPS with no crede
 none of your git settings, and knows the Azure Repos and GitLab SSH forms. A proxy can sign in
 for you, so a yes through one is checked again without it; when that gets no answer, sync may
 turn on and `orch team on` and `orch doctor` say the check could not tell. Records are unsigned.
-Someone with push access can write a record under another person's name. See
-[SECURITY.md](../SECURITY.md#between-teammates).
+Someone with push access can write a record under another person's name; `orch doctor` names the
+other devices that share under yours. See [SECURITY.md](../SECURITY.md#between-teammates).
 
 ### What a teammate sees
 
