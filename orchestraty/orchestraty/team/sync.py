@@ -122,11 +122,13 @@ def _seq(tip):
 
 
 def _previous_seq(shadow, person, device, tip, transport, previous):
-    """The sequence to beat, unless Git still holds the exact record we already admitted."""
+    """The sequence to beat, unless Git still holds the exact record we already admitted. A writer
+    ignored past one read's limits keeps naming the record admitted before it, if any (see records);
+    its commit counts with that record's seq only, as 0.3.0 kept there a tip it had not read."""
     seq = previous["seq"]
-    if previous["verdict"] != "admitted":
+    if previous["verdict"] != "admitted" and not (previous["verdict"] == "ignored" and previous["commit_id"]):
         return seq
-    if tip.commit == previous["commit_id"]:
+    if tip.commit == previous["commit_id"] and (previous["verdict"] == "admitted" or _seq(tip) == seq):
         return 0
     if "branch" in (transport, previous["store"]) and _seq(tip) == seq and previous["commit_id"]:
         # Compaction and a return to custom refs can change the commit while keeping its record.
@@ -333,6 +335,12 @@ class TeamSync:
                                        stores.get(key, "ref"))
                 if verdict.record is None and key in previous:
                     row["seq"] = previous[key]["seq"]     # A rejected tip cannot lower the sequence to beat.
+                    if row["verdict"] == "ignored":       # Past one read's limits: keep naming what was admitted.
+                        before = previous[key]
+                        if before["verdict"] in ("admitted", "ignored"):
+                            row.update(store=before["store"], commit_id=before["commit_id"])
+                        else:
+                            row["commit_id"] = ""
                 record.put_team_writer(row)
         self._read[common_dir] = (seen, out)
         return out
