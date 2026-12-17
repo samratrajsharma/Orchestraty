@@ -2,7 +2,7 @@
 
 - **Date:** 17 December 2026
 - **Code under test:** release 0.3.0: `main` at `3e26584` (the merge of PR #27 on 16 December 2026), and the 0.3.0 wheel and sdist on PyPI.
-- **Where:** one disposable Linux cloud container with GitHub access to this repository.
+- **Where:** one disposable Linux cloud container with GitHub access to this repository; in a second part (sections 3.3 and 4.8), the same container against a real private GitHub repository that the owner keeps for team-sync checks. Its name is left out because this report is public.
 - **What was asked:** test "phase 3" end to end, as far as this environment allows: security, features, breaking the code, and report every step, finding and probable solution.
 
 > **Scope note.** Nothing in the repository, its issues, pull requests, milestones or docs is called "phase 3". The history is Phase 0 (spikes), Phase 1 (0.1.x) and Phase 2 (team sync, branch `phase-2`, PRs #14 and #21), which shipped together as release 0.3.0 (PR #27). This report treats "phase 3" as **release 0.3.0 as it stands on `main`**, team sync included. If "phase 3" means something not yet in the repository, this report is the baseline it would start from.
@@ -18,8 +18,9 @@
 7. [Mistakes in my own tests, and how they were corrected](#7-mistakes-in-my-own-tests-and-how-they-were-corrected)
 8. [Not covered](#8-not-covered)
 9. [Suggested order of work](#9-suggested-order-of-work)
-10. [Appendix A: the test scripts](#appendix-a-the-test-scripts)
-11. [Appendix B: raw evidence](#appendix-b-raw-evidence)
+10. [What the GitHub runs left on the test repository](#10-what-the-github-runs-left-on-the-test-repository)
+11. [Appendix A: the test scripts](#appendix-a-the-test-scripts)
+12. [Appendix B: raw evidence](#appendix-b-raw-evidence)
 
 ---
 
@@ -27,7 +28,7 @@
 
 0.3.0 is in good shape on the paths it was built and tested for. Every repository suite passes (2,035 Python tests and 21 Node tests), CI on `main` is green, and the PyPI artifacts have the same contents as a local build of `3e26584`. Install, upgrade from 0.1.5 and downgrade behave as documented. The hook script survived 966 hostile inputs and 200 concurrent runs with no failure (median 16 ms). The dashboard held against 37 attacks. The MCP server held against malformed and oversized input. Corruption, garbage input and `kill -9` were all recovered from. In team sync, the outgoing gate leaked nothing, a teammate's wider policy did not widen what another person shares without their consent, and a token in the remote URL never reached a file or a message.
 
-I found **1 high-severity robustness bug, 5 medium issues and 5 low ones**, plus 5 informational notes:
+In the first part (one machine, and team sync against local remotes) I found **1 high-severity robustness bug, 5 medium issues and 5 low ones**, plus 5 informational notes:
 
 - **High (F-01):** a named pipe (FIFO) in a folder project that Orchestraty follows freezes the whole coordinator, for every repository and session, and nothing reports it.
 - **Medium:**
@@ -37,6 +38,25 @@ I found **1 high-severity robustness bug, 5 medium issues and 5 low ones**, plus
   - F-05: anyone with push access can publish records under another teammate's name just by changing `user.email`. The reader admits one device id under two people. The unsigned records are a documented limitation, but the reader could detect this case today.
   - F-06: names chosen by another session or a teammate (branch, function, parameter, path) reach agents' notes word for word. Local notes are not filtered, the team filter is narrow, and with wake on the Claude Code mod submits the note as a user prompt.
 - **Low, but worth knowing (F-07):** the together check is never queued for its classic case: two sessions change the same function and git merges the edits cleanly. An O2-triggered check always ends as "conflict" and never runs the command. It does work when a breaking change meets a caller (O3).
+
+**Second part: a real GitHub remote.** I then ran team sync against a real private GitHub repository. The repository's own two-machine scenario (`scripts/two_machines.py`), adapted to a repository that is not empty, **passed in 371 s**:
+- bob saw alice's pushed branch 29.6 s after her push;
+- the team note came through the Claude Code, Codex and Antigravity hooks;
+- an outage and the recovery behaved as designed;
+- a squash into `main` retired the session.
+
+It needed two shims, both forced by this container's git proxy (section 3.3). The attacks on GitHub found **4 more medium issues, 3 low ones and 1 informational note**:
+
+- **Medium:**
+  - F-17: a teammate's record that was capped once (more than 64 writers, or more than 4 devices for one person) is then dropped as a "rollback", although nobody changed it. Writers whose refs are gone stay listed as admitted. I reproduced it locally in 2.5 s with the repository's own test harness. A 3-line fix is in `scripts/fix_cap_rollback.diff`: with it the first regression test passes, and so do the 428 team and coordinator tests. The second regression test, on writers that are gone, needs one more change (F-17, point 3).
+  - F-18: one forged record that carries the largest allowed sequence number (2^53) for a teammate's real device makes every machine that read it drop that device's real records for good. The teammate is not told.
+  - F-19: the read limits (64 writers, 4 devices a person, 4 MiB) are filled in name order, before any check. 64 junk files whose names sort first hid every real teammate; 4 forged devices hid alice's real one. Dead devices pile up the same way without any attacker.
+  - F-20: the records-branch fallback starts only when git reports the ref as rejected. This container's proxy answers a push of any ref outside `refs/heads/` with HTTP 403, which Orchestraty counts as a network failure, so no record was ever sent. With F-22, this means team sync cannot work today from a Claude Code cloud container like this one.
+- **Low:**
+  - F-21: the error shown names a harmless git negotiation warning instead of the 403.
+  - F-22: behind a proxy that signs in, the anonymous-read probe calls a private repository public, and `orch team on` advises declaring it public in the shared policy.
+  - F-23: the person whose name is borrowed is never told, even by her own machine.
+- **Info (F-24):** the fallback branch is an ordinary branch: it is in every clone and in GitHub's branch list, and it keeps its history.
 
 Section 9 gives a suggested order of work. Most fixes are small.
 
@@ -60,6 +80,14 @@ Section 9 gives a suggested order of work. Most fixes are small.
 | [F-14](#f-12-informational-notes) | Info | Antigravity | The hook answers `{"decision":"allow"}` at PreToolUse; SECURITY.md's "never answers ... with allow" should explain it | Docs |
 | [F-15](#f-12-informational-notes) | Info | Supply chain, dev only | `semver` ReDoS (GHSA-rfgr-cjwv-66j6) through `@vscode/vsce` in the VS Code extension's dev dependencies | npm audit |
 | [F-16](#f-12-informational-notes) | Info | Repo metadata | The GitHub repository description still says "Phase 1, early access" | Observed |
+| [F-17](#f-17-a-record-capped-once-is-then-dropped-as-a-rollback-gone-writers-stay-listed) | Medium | Correctness (team reader) | A record capped once (64 writers, 4 devices) is then dropped as a "rollback" though unchanged; writers whose refs are gone stay listed as admitted | Confirmed on GitHub and locally; fix verified |
+| [F-18](#f-18-one-forged-record-with-the-top-sequence-number-locks-a-device-out-for-good) | Medium | Integrity (team) | One forged record with seq 2^53 for a real device makes readers drop that device's real records for good; its writer is not told | Confirmed on GitHub |
+| [F-19](#f-19-read-limits-are-filled-in-name-order-before-any-check) | Medium | Availability (team) | 64 writers, 4 devices a person and 4 MiB are filled in name order before admission: junk or forged files hide real teammates; dead devices pile up | Confirmed on GitHub |
+| [F-20](#f-20-the-records-branch-fallback-never-starts-on-an-http-403) | Medium | Compatibility (team) | A 403 for the whole push (a gateway that refuses custom refs) counts as a failure, so the records-branch fallback never starts; nothing is shared from a cloud container like this one | Confirmed on GitHub |
+| [F-21](#f-21-push-errors-name-gits-negotiation-warning-not-the-failure) | Low | Observability | The push error shown names git's negotiation warning instead of the HTTP 403 | Confirmed |
+| [F-22](#f-22-behind-a-proxy-that-signs-in-the-probe-calls-a-private-repository-public) | Low | Compatibility, UX | Behind a proxy that adds credentials, the probe calls a private repository public; `orch team on` refuses and advises declaring it public | Confirmed |
+| [F-23](#f-23-the-person-whose-name-is-borrowed-is-not-told) | Low | Identity (team) | The person whose email is borrowed is not told; her own machine admits the other device as hers | Confirmed on GitHub |
+| [F-24](#f-24-informational-notes-from-the-github-runs) | Info | Team | The fallback branch is in every clone and in GitHub's branch list; a 16-day-old record from a 0.2.0 dev build is still read | Observed |
 
 Severity scale: **High** = a whole component stops, or a serious security property fails in a realistic setup. **Medium** = a real weakness with a realistic trigger but a bounded impact, or a documented limitation that is easier to exploit than the docs suggest. **Low** = minor bugs. **Info** = notes.
 
@@ -84,6 +112,32 @@ Severity scale: **High** = a whole component stops, or a serious security proper
 - **Team.** Three simulated machines (alice, bob and mallory, a rogue teammate) each had their own home, git identity, state folder and coordinator, all against one local bare remote.
 - **Attacks.** Each attack was written as a script that asserts an outcome. Every failed assertion was triaged before it was called a finding: section 7 lists the failures that were mistakes in my own tests.
 - **Code reading.** Findings cite `file:line` in the repository. Where a claim rests on reading the code rather than on a test, the finding says so.
+
+### 3.3 Real GitHub runs: set-up, limits and shims
+
+- **The repository.** A private repository the owner keeps for team-sync checks. It was not empty. It held the end state of an earlier `two_machines.py --remote` run (1 December 2026):
+  - `main` with that run's squash;
+  - the branch `feat/charge`;
+  - alice's record ref `refs/orchestraty/alice/9ab85b7351db`, written by a 0.2.0 dev build.
+
+  `two_machines.py --remote` refuses a repository that is not empty, so I adapted its scenario (`gh_p1_two_machines.py`):
+  - the branches it pushes are named `e2e-1217/...`;
+  - alice's contract change adds a required keyword `region` to `charge(amount, *, currency)`, as `main` already holds it;
+  - there is no seed commit.
+
+  Nothing that was there before was changed or deleted.
+- **Machines.** `two_machines.py`'s `Machine` with `real_host=True`. Each machine has the checkout at `3e26584` on `PYTHONPATH`, its own home, state folder, git identity and coordinator, and the container's global git config. So git reached GitHub through the container's proxy, as a user's git would.
+- **What this container's git proxy does.** Observed, and not probed further, because a policy denial must not be retried.
+  - It adds the session's GitHub credentials to every request for the repository.
+  - It accepts branch creation and fast-forward pushes, `main` included.
+  - It answers HTTP 403 to a push of any ref outside `refs/heads/`, and to a branch deletion. Here those refs were `refs/orchestraty/...` and `refs/e2e-1217/...`.
+
+  So records could be read from custom refs but not written there, and nothing I pushed can be deleted from here (section 10).
+- **Shim 1, the probe.** All runs after `gh_p0_unpatched.py`. The anonymous-read probe answers `False`, which is what GitHub answers an anonymous request for a private repository. Without it, `orch team on` refuses (F-22).
+- **Shim 2, a 403 is a refusal.** Set with `ORCH_E2E_403_REFUSED=1`, for the second scenario run and the attacks. A push that ends with HTTP 403 counts as a refusal of the ref, so the existing records-branch fallback takes over. This is the fix proposed in F-20, applied as a wrapper around `remote.parse_push`. Everything else is product code.
+
+  Both shims are a `sitecustomize.py` on the machines' `PYTHONPATH` (`gh_common.py`), so they apply to the coordinator and the CLI alike.
+- **The attacker.** A plain clone that writes commits to `orchestraty/records` with git plumbing, as anyone with push access can. A later commit took back each attack.
 
 ## 4. What was run, and the results
 
@@ -181,6 +235,60 @@ Final status after triage. Section 7 explains the four first-pass failures that 
 | `r2_corrupt.py` | `kill -9` of the coordinator in the middle of 30 edits | record `PRAGMA integrity_check`: ok; restarted by the next hook; note delivered (**held**) |
 | `r2_corrupt.py` | `record.sqlite` replaced by garbage | `orch status` and `orch doctor` name the problem and the fix ("move it aside, with its -wal and -shm files"); hooks still take 0.02 s; the agent is never blocked (**held**) |
 | `s8b_fifo.py` | FIFO in a followed folder | **coordinator hangs** (F-01) |
+
+### 4.8 Team sync on a real GitHub remote
+
+Set-up and the two shims: section 3.3. Scripts: `gh_*.py` (Appendix A).
+
+**4.8.1 The product as it is, no shim** (`gh_probe.py`, `gh_p0_unpatched.py`, first run of `gh_p1_two_machines.py`, `gh_negotiate.py`)
+
+| Check | Result |
+|-------|--------|
+| `probe.anonymous_read` for the private test repository, its scp form, a public repository and a missing one | `True` (0.7 s), `True`, `True`, `False` |
+| `orch team on --yes` | exit 2: "team sync stays off: anyone can read this repository without signing in, but the policy says visibility: private; fix: say visibility: public and public_sync: true in the policy, or make the repository private" (**F-22**) |
+| `orch doctor` | the same text as a problem to fix; "1 problem to fix" |
+| The scenario with the probe shim only | **failed** at discovery: bob never saw alice's branch in 120 s. Alice's status: `"ok": false, "error": "failed: fatal: expected 'acknowledgments', received 'packfile'"` |
+| The record push as Orchestraty runs it, with `push.negotiate` true and false | both end `error: RPC failed; HTTP 403 ... The requested URL returned error: 403`; the negotiation line is only a warning ("proceeding anyway with push") (**F-20, F-21**) |
+
+**4.8.2 The two-machine scenario through the records branch** (`gh_p1_two_machines.py`, both shims)
+
+| Step | Result |
+|------|--------|
+| two clones; team on; hooks for Claude Code (alice, bob), Codex and Antigravity (bob, in worktrees) | 6.4 s |
+| bob's view of the earlier run's record (alice, device `9ab85b7351db`, written on 1 December by `0.2.0.dev3`), for 90 s before alice pushes | admitted; no team session, since its branch was merged long ago (**held**) |
+| alice pushes a contract change (`charge` gets the required keyword `region`) | `git push` took 1.9 s; her record went to `orchestraty/records` (seq 1); **bob showed her branch after 29.6 s** |
+| bob's Claude Code hook, before he edits `b.py` | "Orchestraty: teammate alice (branch e2e-1217/charge-b) changed the contract of charge in a.py: new required parameter region. ... b.py uses it: pay (line 5). ..." |
+| bob's Codex `PostToolUse` and Antigravity `PreInvocation` hooks | the same note, naming `codex_caller.py` and `antigravity_caller.py` |
+| bob offline (his remote URL set to a missing path) | fetch failed (`"failures": 1`, next try in 2 minutes); alice's next push not seen; her branch still shown |
+| bob back online | saw alice's next push after 113.7 s (inside the 180 s the script allows for the backoff) |
+| alice's branch squashed into `main`, the branch left on GitHub | **retired after 66.4 s**; the branch stayed on GitHub |
+| whole run | **passed in 371.2 s** |
+
+**4.8.3 What is on GitHub** (`gh_p2_audit.py`, plain git)
+
+| Check | Result |
+|-------|--------|
+| every record: the earlier custom ref, and every file of the records branch | keys: `format`, `writer` (person, device, label), `seq`, `written`, `tool`, `policy` (a blob id) and `sessions`. A session holds its agent, its base and pushed commit ids, branch, state, times, an opaque session id `s-...`, and empty claims, task, turn and work. **Times are rounded down to the minute.** No path, host, prompt or commit message (**held**) |
+| record commits | author and committer `alice <alice@example.invalid>`: the git email, as `orch team on` says it shares |
+| records-branch commits | one per record: "orchestraty records: alice/f958eae167e3 2 [skip ci]" |
+| who can read records | anyone with read access: GitHub's REST API lists the custom refs (`git/matching-refs/orchestraty`); a plain `git clone` gets `origin/orchestraty/records`, but no custom refs |
+| GitHub Actions | not observable: the repository has no workflow. GitHub's events API lists no event for the custom record ref of 1 December, but it also leaves out some branch pushes of that day, so this proves nothing |
+
+**4.8.4 Attacks through the records branch** (`gh_p3_attacks.py` for S1 to S4, `gh_p3b_attacks.py` for S5 to S10)
+
+The readers are bob's coordinator, alice's, and from S6 a second bob device.
+
+| Step | What was done | What bob's machine then read |
+|------|---------------|------------------------------|
+| S2 | mallory sets `user.email` to alice's, runs `orch team on`, starts a session and runs `orch team push` | `orch team on` says "you are alice on device 5a1f3742b94a"; bob admits `alice/5a1f3742b94a` (**F-05 on GitHub**); alice's own `orch doctor`: "No problems found" (**F-23**) |
+| S3 | 4 forged alice devices, `written` a day ahead (clamped to now) | the 4 forged devices are admitted; alice's real device, mallory's and the 1 December one are **ignored (cap 1)** (**F-19**) |
+| S4 | the 4 forged files taken out | alice's real device, mallory's and the 1 December one are **dropped: rollback**, though unchanged; the 4 deleted devices are still listed as **admitted** (**F-17**) |
+| S5 | alice's real file replaced by a forged one with seq 2^53 = 9007199254740992 and no sessions | admitted |
+| S6 | alice starts a session; `orch team push` says "Record 3 (2 sessions, 855 bytes): pushed." | **dropped: rollback**, for good; alice's machine says nothing; a new reader (a second bob device) admits her seq 3 (**F-18**) |
+| S7 | 64 junk files `records/aaaa/<device>.json`, each holding `{}` | the 64 junk writers are dropped (`bad-structure`), and **every real writer in the branch is ignored (cap 1)**, on bob's machine and on alice's (**F-19**) |
+| S8 | the junk taken out | the caps are gone; the rollbacks of F-17 remain. On alice's machine, mallory's device, admitted before S7 and ignored in S7, is now **dropped: rollback** (F-17 again, read from her `record.sqlite` after the run) |
+| S9 | a 300 KiB record file | dropped as too large; nothing else affected (**held**) |
+| S10 | `orch team off --forget --yes` on every machine | "Took records/alice/f958eae167e3.json out of orchestraty/records on origin.", and the same for mallory's file; the branch holds no file (**held**) |
 
 ## 5. Findings in detail, with probable solutions
 
@@ -432,6 +540,181 @@ A tool call with a path holding `\x00` returns JSON-RPC `-32603` (internal error
 - **F-15, dev dependency.** `npm audit` in `editors/vscode` reports `semver` 7.8.5 (moderate ReDoS, GHSA-rfgr-cjwv-66j6) through `@vscode/vsce` 4.0.0, which is a packaging tool only. The production dependencies of both Node packages have no known vulnerabilities. Bumping `@vscode/vsce`, or adding an `overrides` entry for `semver`, clears it.
 - **F-16, repository description.** The GitHub description still says "Phase 1, early access". 0.3.0 has team sync.
 
+### F-17. A record capped once is then dropped as a rollback; gone writers stay listed
+
+**Severity: Medium.** Confirmed on GitHub (section 4.8.4, S3 and S4), and locally with the repository's own test harness (`scripts/regress_cap_then_rollback.py`: 2 tests, both fail on 0.3.0, in 2.5 s each).
+
+**What happens.**
+1. A reader admits alice's record (seq 2) and keeps seq 2 for her device in `team_writers`.
+2. A later fetch holds more writers than the limits allow (F-19), so alice's record is not read. Its verdict becomes `ignored`, with the reason `cap 1`. The row keeps seq 2 ("A rejected tip cannot lower the sequence to beat", `orchestraty/team/sync.py:335`), and its commit id becomes empty.
+3. The cap lifts, and alice's unchanged record is read again. `_previous_seq` (`orchestraty/team/sync.py:124`) returns the kept seq because the last verdict was not `admitted`, so the check that lets the same commit through never runs. `admit` drops the record as a `rollback`, because seq 2 is not above 2 (`orchestraty/team/admit.py:114`).
+4. It stays dropped until alice sends a record with a higher seq, which needs her next push with something new in it.
+
+The local test shows the same with custom refs:
+
+```
+assert ('dropped', 'rollback') == ('admitted', '')
+```
+
+Code reading suggests that any drop whose cause goes away ends the same way. One example is a person left out of `people.yml` for a while and then put back. This was not tested.
+
+The second half: rows are never deleted. Nothing deletes from `team_writers` (`orchestraty/coordinator/record.py:717`), so a writer whose ref or file is gone stays listed with its last verdict. After S4, `orch status` still listed the 4 deleted forged devices as admitted, next to alice's real device dropped as a rollback.
+
+**Impact.** Caps are reachable without an attacker (F-19), so teammates silently drop out of each other's view. `orch status` gives the reason as "older than a record already read" (the verdict `rollback`), which points to a replay that did not happen. An attacker needs two commits and can then walk away: the damage remains after the evidence is gone.
+
+**Probable solution.**
+1. Keep, for each writer, the commit and seq last *admitted*, apart from the last verdict. A tip equal to the last admitted commit (in the records branch: the same bytes) is unchanged, whatever the verdicts in between.
+
+   The minimal version is verified: keep the commit id through a cap, and let `_previous_seq` treat `ignored` like `admitted` (`scripts/fix_cap_rollback.diff`, 3 lines). With it:
+   - the first regression test passes; the second, on writers that are gone, needs point 3;
+   - the team and coordinator test files pass: 428 passed, 2 skipped (one test is for Windows only, and one cannot run as root).
+2. Call it a rollback only when the seq is lower than the last admitted one. An equal seq with different bytes is a forgery case (F-18), not a rollback.
+3. Mark the rows of writers that the last successful fetch did not see as `gone`, or delete them, and leave them out of status.
+4. Move `scripts/regress_cap_then_rollback.py` into the team tests, for example `orchestraty/tests/test_team_reader.py`: it uses `team_harness.py` as it is.
+
+### F-18. One forged record with the top sequence number locks a device out for good
+
+**Severity: Medium.** Confirmed on GitHub (section 4.8.4, S5 and S6).
+
+**What happens.**
+1. The attacker replaced alice's file in the records branch (`records/alice/f958eae167e3.json`). The new file was a record for the same device, with seq 2^53 (the grammar's top value, `orchestraty/team/grammar.py:37`), no sessions, and alice as its author. Bob admitted it.
+2. Alice started a session and ran `orch team push`. Her machine printed "Record 3 (2 sessions, 855 bytes): pushed.", and the file on GitHub was hers again.
+3. Bob dropped it as a rollback. He will drop every record from that device until its seq passes 2^53, which never happens.
+4. Alice's machine was not told. The records-branch store writes over whatever is in its file (`orchestraty/team/store.py:214`). It has no check like the custom-ref store's "another machine writes as this device" (`orchestraty/team/store.py:14-15`, `Clash`). Her `orch doctor` said "No problems found".
+5. A new reader, a second bob device that had never seen the forged record, admitted her seq 3. The damage lives in each reader's `record.sqlite`. On alice's side, only a device renewal (`orch team device --new`) gets around it, and she has no reason to run it.
+
+SECURITY.md documents that records are unsigned: "the writer check stops mistakes, not someone set on it". This forgery goes further than that:
+- it outlives its own removal;
+- it silences a person instead of imitating them;
+- the person cannot see it.
+
+**Probable solution.**
+1. **Bound the sequence.** Refuse a seq more than a fixed step (say 10,000) above the last admitted one, or tie seq to time (for example, at most the minutes since the device was made).
+2. **Check the file in the records branch, as the ref store does.** If this device's file was last changed by a commit this device did not write, hold the record and say so (`clash_message`), so the writer learns about it.
+3. **Warn on the reader.** A device whose new tips keep being dropped as rollbacks while their bytes change deserves a line in `orch status` and doctor: "alice's device ... keeps sending older records: someone may have written a record in its name".
+4. **Signed records** (F-05) close the hole.
+
+### F-19. Read limits are filled in name order, before any check
+
+**Severity: Medium.** Confirmed on GitHub (section 4.8.4, S3 and S7).
+
+**What happens.** Three limits protect a reader from a huge fetch: at most 64 writers a fetch, at most 4 devices a person (the newest by `written`), and at most 4 MiB of records. The code is in `orchestraty/team/admit.py:148-162` and `:141-142`, and for the records branch `orchestraty/team/store.py:169`. The limits are applied:
+- **in name order:** `sorted(refs)`, and `ls-tree` order for the branch, so the first 64 refs or files by name take the slots, whoever wrote them;
+- **before admission:** junk files, unlisted people, and stale or broken records take slots too;
+- **by `written`, which the writer chooses:** a time ahead of now is clamped to now (`orchestraty/team/admit.py:293`), which still beats every real record.
+
+On GitHub:
+- 64 files `records/aaaa/<device>.json`, each holding `{}`, made every real writer in the branch `ignored (cap 1)`, on bob's machine and on alice's (S7);
+- four forged alice devices, written a day ahead, made alice's real device `ignored` (S3).
+
+**Without any attacker.** Every new state folder is a new device: a reinstall, a new laptop, and above all each new cloud container, which starts without the state folder of the one before. Nothing prunes the old ones:
+- a custom ref goes only with `orch team off --forget` or `orch uninstall`, run on its own device, which by then is usually gone;
+- the records branch keeps records for 4 × `team_stale_days`, that is 56 days;
+- the 1 December record, from a 0.2.0 dev build, is still on GitHub and still read.
+
+So a team with many short-lived machines passes 64 writers. From then on, the people whose handles sort last disappear from everyone's view, silently.
+
+Code reading shows the same pattern for the 100 branches that a fetch follows (`orchestraty/team/sync.py:308`, `set(sorted(found)[:store.MAX_NAMED])`).
+
+**Probable solution.**
+1. **Filter before counting.** Skip refs and files whose person is not in `people.yml` (under `unlisted: refuse`), and those whose tip commit is older than the stale window. `for-each-ref --format=%(committerdate)` and `git log -1` give the date without reading the blob.
+2. **Count newest first**, by commit time and then by name, and apply the per-person device cap before the global one.
+3. **Say which limit was hit, and by what.** `orch status` lists each ignored writer with all three limits at once ("ignored: refs/orchestraty/alice/... (past one read's limits: 64 writers, 4 devices a person, 4 MiB)", `orchestraty/team/view.py:241`). It could say which limit, and what filled it ("64 writers read; 64 of them were `aaaa`, all dropped as bad-structure"), and doctor could report it as a problem.
+4. **Prune.** Add `orch team prune` for maintainers, with `--dry-run`: it deletes records whose `written` is older than the stale window. Say in the docs that a dead device's ref stays until someone deletes it.
+
+### F-20. The records-branch fallback never starts on an HTTP 403
+
+**Severity: Medium (compatibility).** Confirmed on GitHub (section 4.8.1).
+
+**What happens.** Orchestraty moves records to the records branch only when git reports the record ref itself as rejected:
+- the switch happens only when `sent.kind == "refused"` (`orchestraty/team/sync.py:94`);
+- `remote.parse_push` reports `refused` only for a `!` line in `git push --porcelain` (`orchestraty/remote.py:84-98`).
+
+A host or gateway that refuses the whole push at the HTTP level gives no such line. git prints `error: RPC failed; HTTP 403`, and porcelain says nothing about the ref. So the result is `failed`, and the push is retried with backoff, for ever.
+
+This container's git proxy does exactly that for every ref outside `refs/heads/`:
+- alice's first record was never sent;
+- bob never saw her branch (section 4.8.1).
+
+The same proxy accepts branch pushes, so the existing fallback works unchanged once it starts. With a shim that counts the 403 as a refusal, the whole scenario passed (section 4.8.2).
+
+**Why it matters.** Orchestraty coordinates coding agents, and Claude Code runs agents in containers like this one. Gerrit-style and enterprise git gateways that restrict ref namespaces answer the same way.
+
+**Probable solution.**
+1. Treat these as a refusal, not a failure, and try the records branch:
+   - an HTTP 403 or 401 on a push that only touched `refs/orchestraty/...`;
+   - a message saying the ref or namespace is not allowed.
+
+   If the branch is refused too, the existing `branch_refused` path tells the user.
+2. Keep the choice per remote, as now (`store: "branch"`).
+3. `orch team off --forget` deletes a ref by pushing a deletion, which such gateways also refuse. On a 403 it should say that someone who can must delete the ref, and print the command.
+4. Doctor's fallback note ("origin refuses custom refs, so records go to the branch orchestraty/records ...") then covers this case too.
+
+### F-21. Push errors name git's negotiation warning, not the failure
+
+**Severity: Low.** Confirmed (`gh_negotiate.py`).
+
+With `push.negotiate=true` in the user's git config (it is set in this container), the record push that the gateway refused printed three things, in this order:
+1. the negotiation's own error;
+2. "warning: push negotiation failed; proceeding anyway with push";
+3. the real failure.
+
+`_clean_error` (`orchestraty/remote.py:192`) takes the first line that is not a warning or a hint. So status showed:
+
+```
+"error": "failed: fatal: expected 'acknowledgments', received 'packfile'"
+```
+
+The push had in fact failed on `error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403`.
+
+**Probable solution.** Any one of these:
+- drop the lines before a "push negotiation failed; proceeding anyway" warning: they belong to the negotiation, which git itself treats as harmless;
+- prefer lines with `RPC failed`, `HTTP 4xx/5xx`, `rejected` or `denied` over a bare `fatal:`;
+- run the record push with `-c push.negotiate=false`: a one-commit record has nothing to negotiate.
+
+### F-22. Behind a proxy that signs in, the probe calls a private repository public
+
+**Severity: Low (it fails closed).** Confirmed (`gh_probe.py`, `gh_p0_unpatched.py`).
+
+The probe runs `git ls-remote --heads` with no credential helper, no user config and an empty home (`orchestraty/team/probe.py:69-88`). A proxy that adds credentials by itself makes that request succeed. This container's proxy does that for the repositories a session may use. The probe answered `True` for the private test repository, and `orch team on` refused:
+
+```
+orch team: team sync stays off: anyone can read this repository without signing in, but the policy says visibility: private; fix: say visibility: public and public_sync: true in the policy, or make the repository private
+```
+
+`orch doctor` reported the same as a problem to fix. The advice is wrong here, and costly: it asks the person to change the team's shared policy on the default branch, for everyone, to suit their own network.
+
+**Probable solution.**
+1. When git would use a proxy (`HTTPS_PROXY`, `https_proxy` or `http.proxy`), turn a `True` answer from a refusal into a warning: "the probe went through a proxy, which may sign in for you; if anyone can in fact read this repository, the policy should say visibility: public". This weakens the check for people behind an ordinary proxy, so keep it to that case, and keep the refusal everywhere else.
+2. Word the advice for both cases, and offer an override that is local and per repository instead of a policy change: for example `orch team on --no-probe`, recorded for this repository only.
+
+### F-23. The person whose name is borrowed is not told
+
+**Severity: Low (extends F-05).** Confirmed on GitHub (section 4.8.4, S2 and S6).
+
+While mallory published as alice (S2), and while alice's real device was locked out (S6), alice's machine said nothing:
+- `orch doctor` said "No problems found";
+- `orch team` shows only the settings;
+- in her own `team_writers`, she admitted mallory's device as another device of hers (`alice/5a1f3742b94a admitted`).
+
+Also, a coordinator with no live session exits when idle (`orchestraty/coordinator/main.py:1642`, "idle: exiting"). So a person with no agent session open reads nothing at all. Alice's machine did not read mallory's record until she started a session (S6).
+
+**Probable solution.**
+1. Show your own devices as teammates see them. `orch team whoami` and doctor could say: "2 devices publish as alice: f958eae167e3 (this one), 5a1f3742b94a (first seen 05:02 today, not this machine)".
+2. Offer a way to say which devices are yours (`orch team device --mine <id>`), and warn about any new one.
+3. An opt-in list of devices per person in `people.yml` would let readers refuse the rest.
+
+### F-24. Informational notes from the GitHub runs
+
+- **The records branch is an ordinary branch.**
+  - Every `git clone` gets `origin/orchestraty/records`, and GitHub lists it with the project's branches.
+  - Its history keeps every record until compaction (100 commits). `--forget` takes the file out of the tip only, as `store.py` documents. This run left 13 commits on it.
+  - Doctor's note about CI (`branches-ignore: [orchestraty/records]`) is good. The docs could add that the branch appears in every clone and in GitHub's branch list, and say how to delete it.
+- **An old record is still read.** A record written on 1 December by a 0.2.0 dev build is still on GitHub, and 0.3.0 readers still admit it (format 1). Its sessions end as stale on readers after 14 days, as designed, but its writer row stays in status (F-17, F-19).
+- **Discovery time.** Discovery took 29.6 s on GitHub with a fetch every minute (the script's setting). The default interval is 2 minutes.
+- **A manual push does not reach status.** In S6, `orch team push` printed "Record 3 (2 sessions, 855 bytes): pushed." 53 s later, alice's `orch status --json` still gave her last send as seq 2, at 04:54. Only the coordinator writes the `team_sent` table that status reads (`orchestraty/coordinator/main.py:778-789`); the CLI's `orch team push` calls `sync.send` and only prints the outcome (`orchestraty/team/commands.py:605-617`). `orch team log` shows the new record in the outbox chain and in "last push from this machine", but its "sent" lines miss it. Putting the CLI's outcome in `team_sent` would fix both.
+- **Status names a records-branch writer as a ref.** By code reading: `orch status` prints `refs/orchestraty/<person>/<device>` for every ignored or dropped writer (`orchestraty/team/view.py:239`), also for one whose record is a file in `orchestraty/records`. Someone looking for that ref on the remote to delete it will not find it.
+
 ## 6. What held up
 
 These were attacked and held. Each item is backed by a test in section 4.
@@ -452,6 +735,20 @@ These were attacked and held. Each item is backed by a test in section 4.
 - **Engine.** Eight pathological files did not crash it or stop notes.
 - **Other features.** Overlap rules O1 to O6, W1, claims (soft and hard), steer, wake setup, push line, merge order, handoff and resume all behave as documented.
 
+From the GitHub runs (section 4.8):
+
+- **Team sync end to end on GitHub.** Through the records branch, the scenario passed:
+  - discovery in 29.6 s;
+  - the note through Claude Code's, Codex's and Antigravity's hooks;
+  - an outage and its recovery;
+  - retirement after a squash.
+- **What reaches GitHub.** No path, host name, prompt or commit message is in any record. Times are rounded down to the minute. The only personal detail is the git email in the record commits, as `orch team on` says beforehand.
+- **Old records.** A record written by a 0.2.0 dev build 16 days earlier was read by 0.3.0 without error.
+- **Limits that are checked per record.** A 300 KiB record was dropped as too large, and 64 files holding `{}` as `bad-structure`, with nothing else affected. The junk files did harm only through the read limits (F-19).
+- **Forget through the records branch.** `orch team off --forget` took each device's own file out of the branch, and only its own. Machines that had sent no record said "No record of yours was pushed from this device, so there is nothing to delete."
+- **Readers are independent.** A reader that joined after alice's real record had replaced the forged one (S6) admitted it. The damage of F-17 and F-18 stays on the machines that read the attack.
+- **Failing closed.** When the probe gave the wrong answer (F-22), team sync stayed off. It did not share under the wrong policy.
+
 ## 7. Mistakes in my own tests, and how they were corrected
 
 Listed so that the first-pass numbers in the logs are not misread.
@@ -468,11 +765,21 @@ Listed so that the first-pass numbers in the logs are not misread.
    - Second try: invalid, because bob's clone already held the objects (alternates).
    - Third try: confirmed F-04.
 6. **Upgrade timing.** An "81 s" figure in my upgrade script was the polling loop's length, not a migration time. The schema is kept in the `meta` table, not in `PRAGMA user_version`.
+7. **GitHub scenario, crash at start.** My adapted scenario imported `two_machines` before `gh_common` had put the repository's `scripts/` folder on the path, and stopped with `ModuleNotFoundError`. It now imports it through `gh_common`.
+8. **GitHub scenario, first run.** It failed at discovery. This was not a mistake in the test: the container's proxy refused the custom ref (F-20, F-21). But the run's branch, `e2e-1217/charge`, could not be deleted afterwards (403 again), so the second run used `e2e-1217/charge-b` (`ORCH_E2E_BRANCH`).
+9. **Attacks, S4.** `gh_p3_attacks.py` stopped at S4: it expected alice's real record to be admitted again once the forged devices were gone. That is F-17, a product bug. The same run had a real gap, though. Alice's machine had no live session, so its coordinator exited when idle and read nothing (F-23). `gh_p3b_attacks.py` starts a session on every machine first.
+10. **`gh_negotiate.py`, third variant.** It pushed the record commit from alice's clone, where that commit does not exist: it lives only in Orchestraty's shadow repository. git said so ("the object ... does not exist"). The variant proves nothing, and the log keeps it only as a record.
+11. **The test run with the fix.** My first command printed the exit status of `tail`, not of pytest. A later check found a second slip: in one run, the copy with the fix was not first on `PYTHONPATH`, so the unchanged code was tested. Both runs were repeated with pytest's own exit status and the copy with the fix first on the path (the numbers in F-17).
 
 ## 8. Not covered
 
 - **Real agents.** Claude Code, Codex and Antigravity were not installed. Their hooks were driven with recorded payload shapes. Whether a real agent acts on instruction-like names (F-06) was not tested.
-- **A real GitHub remote.** `scripts/two_machines.py --remote` needs a throwaway private repository. I did not create one without asking. Not tested live: GitHub's handling of `refs/orchestraty/*` (hosts that hide such refs), and the records-branch fallback. The repository's tests cover the fallback with a local hook that refuses the refs.
+- **A real GitHub remote, in part.** Sections 3.3 and 4.8 cover it, with these gaps:
+  - Records were read from a custom ref, but never written to one: this container's proxy refuses such pushes. That github.com accepts and serves `refs/orchestraty/*` is shown only by the 1 December record, which an earlier run wrote.
+  - Two shims were needed (section 3.3). Everything else ran as shipped.
+  - F-04's 40-branch test was not repeated on GitHub: branches cannot be deleted from here.
+  - GitHub Actions: the repository has no workflow, so neither `[skip ci]` nor `branches-ignore` was observed.
+  - The unchanged `scripts/two_machines.py --remote` needs an empty repository, so it was not run as it is.
 - **Platforms.** Only Linux, only Python 3.13, and as root. CI covers Windows (quick tests and smoke) and other Python versions. The 12 skipped tests include ones that need a non-root user.
 - **TypeScript.** `orch ts on` was covered only by the repository's tests.
 - **Scale.** No soak test over hours, no test with many repositories, and no test of very large repositories.
@@ -481,14 +788,39 @@ Listed so that the first-pass numbers in the logs are not misread.
 ## 9. Suggested order of work
 
 1. **F-01:** read only regular files, without blocking or following links. Small change, removes a total outage.
-2. **F-02:** a private state folder (0700 or umask 077), and no snapshots of secret files.
-3. **F-03:** blank repository-scope filter drivers in the change scan, and run the together check with an empty hooks path.
-4. **F-04:** exact refspecs, scheduled prune, and a blob size filter.
-5. **F-05:** reader-side device-to-person pinning (cheap), then record signatures.
-6. **F-06:** names in backticks with a framing sentence, shorter caps, the natural-language heuristic, and a fixed wake prompt.
-7. **F-08:** a heartbeat for status and doctor.
-8. **F-07:** queue the together check for same-function edits that compose.
-9. **F-09, F-10, F-11** and the informational items.
+2. **F-17:** keep the last admitted commit through a cap. The 3-line fix and its regression tests are ready (`scripts/fix_cap_rollback.diff`, `scripts/regress_cap_then_rollback.py`). Then the clean-up of rows for writers that are gone.
+3. **F-02:** a private state folder (0700 or umask 077), and no snapshots of secret files.
+4. **F-03:** blank repository-scope filter drivers in the change scan, and run the together check with an empty hooks path.
+5. **F-20, F-21, F-22:** treat an HTTP 403 on a record push as a refusal, show the real push error, and warn instead of refusing when the probe went through a proxy. Together these let team sync work from a cloud container like this one.
+6. **F-19:** filter first, then count newest first; say which limit was hit; `orch team prune`.
+7. **F-04:** exact refspecs, scheduled prune, and a blob size filter.
+8. **F-05, F-18, F-23:** reader-side device-to-person pinning, a bound on sequence jumps, and telling people about devices in their name (all cheap); then record signatures.
+9. **F-06:** names in backticks with a framing sentence, shorter caps, the natural-language heuristic, and a fixed wake prompt.
+10. **F-08:** a heartbeat for status and doctor.
+11. **F-07:** queue the together check for same-function edits that compose.
+12. **F-09, F-10, F-11** and the informational items, F-24 included.
+
+## 10. What the GitHub runs left on the test repository
+
+This container's git proxy refuses branch deletions, so I could not clean up. Nothing that was there before was changed, except that `main` has one new commit on top. The repository's refs at the end of the runs:
+
+| Ref | Commit | What it is |
+|-----|--------|------------|
+| `main` | `e1cf385` | one new commit on top of `2015c5a`: the scenario's squash, "require a region (e2e-1217 squash)" |
+| `e2e-1217/charge` | `3e97c20` | the first scenario run's branch (F-20) |
+| `e2e-1217/charge-b` | `e934584` | the second scenario run's branch |
+| `orchestraty/records` | `d0393b2` | the records branch: 13 commits, no file at its tip (section 4.8.3) |
+| `feat/charge`, `refs/orchestraty/alice/9ab85b7351db` | unchanged | left by the 1 December run |
+
+To clean up, from a clone with push access, outside this container:
+
+```sh
+git push origin --delete e2e-1217/charge e2e-1217/charge-b orchestraty/records
+git revert e1cf385 && git push origin main          # optional: undo the scenario's squash on main
+git push origin --delete refs/orchestraty/alice/9ab85b7351db   # optional: the 1 December record
+```
+
+Nothing is left running: the scripts stopped every coordinator they started.
 
 ---
 
@@ -513,6 +845,15 @@ The scripts that produced every result above are in [`scripts/`](scripts/). Each
 | `r2_corrupt.py` | malformed or symlinked settings, garbage spool, `kill -9`, garbage record |
 | `t_team_attacks.py` | three machines with a rogue teammate (F-04 first try, F-05, F-06, consent, leaks, token) |
 | `t_glob.py`, `t_glob2.py` | the team prefix fetch (F-04): invalid first version, then the confirming one |
+| `gh_common.py` | shared parts of the GitHub runs: the remote (`ORCH_E2E_REMOTE`), the two shims, machines and helpers |
+| `gh_probe.py` | the anonymous-read probe for the private repository, its scp form, a public repository and a missing one (F-22) |
+| `gh_p0_unpatched.py` | `orch team on` and `orch doctor` with no shim (F-22) |
+| `gh_p1_two_machines.py` | `scripts/two_machines.py`'s scenario, adapted to a repository that is not empty (section 4.8.2) |
+| `gh_negotiate.py` | the record push as Orchestraty runs it, with `push.negotiate` true and false (F-20, F-21) |
+| `gh_p2_audit.py` | what is on GitHub: every record, its commits, and who can read them (section 4.8.3) |
+| `gh_p3_attacks.py`, `gh_p3b_attacks.py` | attacks through the records branch: S1 to S4, then S5 to S10 (F-17, F-18, F-19, F-23) |
+| `regress_cap_then_rollback.py` | F-17 as 2 tests in the repository's own test harness; both fail on 0.3.0 |
+| `fix_cap_rollback.diff` | the 3-line fix for F-17; with it, the first of those tests passes |
 
 How to run them, from a checkout of this repository (POSIX shell, git and Python 3.10 or later):
 
@@ -530,6 +871,29 @@ Notes:
 - Some scripts report failures that are findings, or that section 7 explains: read each script's docstring first.
 - The sandboxes are kept after a run, so that their state folders and logs can be inspected. Delete `$ORCH_E2E_DIR/tmp` afterwards.
 - The scripts are evidence for this report, not part of the product's test suite. Fixed versions of the checks belong in `orchestraty/tests`.
+
+The GitHub scripts push to a real repository and leave refs there (section 10). Run them only against a private repository kept for this:
+
+```sh
+export ORCH_E2E_REMOTE="https://github.com/<owner>/<test-repository>.git"   # private, and you can push to it
+export ORCH_E2E_TAG="e2e-$(date +%m%d)"     # prefix of every branch the runs push
+python3 test-reports/phase-3-e2e-2026-12-17/scripts/gh_p0_unpatched.py
+ORCH_E2E_403_REFUSED=1 python3 test-reports/phase-3-e2e-2026-12-17/scripts/gh_p1_two_machines.py
+```
+
+- `gh_p1_two_machines.py` expects the repository as section 3.3 describes it: a policy with sync on, a people file with alice and bob, and `a.py` with `charge(amount, *, currency)`, called by `b.py`. `ORCH_E2E_BRANCH` names the branch it pushes, for a second run.
+- `ORCH_E2E_403_REFUSED=1` turns on shim 2. It is needed only where a gateway answers 403 to custom refs, as here.
+- `gh_p2_audit.py` and the attack scripts reuse the machines that `gh_p1_two_machines.py` left: run them with the same environment variables. The attack scripts assume that records go to the records branch.
+- The scripts need nothing installed: the product has no dependencies, and they run the checkout itself.
+
+The regression tests for F-17 run in the repository's own test harness, from `orchestraty/tests`, with pytest installed:
+
+```sh
+cd orchestraty/tests
+PYTHONPATH=..:../../engine:. python3 -m pytest -p conftest --rootdir . ../../test-reports/phase-3-e2e-2026-12-17/scripts/regress_cap_then_rollback.py
+```
+
+On 0.3.0 both fail. To try the fix, run `git apply test-reports/phase-3-e2e-2026-12-17/scripts/fix_cap_rollback.diff` from the repository root, then the same command: the first test passes.
 
 ## Appendix B: raw evidence
 
@@ -599,3 +963,92 @@ fix   record: <state>/record.sqlite cannot be read (file is not a database)
       -> run orch coordinator stop, then move <state>/record.sqlite aside, with its -wal and -shm files:
          the next hook starts a new record within a minute, or run orch doctor again to start it now
 ```
+
+**F-17, bob's writers after S3 and after S4** (`gh_p3_attacks.py`, one writer a line):
+
+```
+S3, 4 forged alice devices pushed         S4, the forged files taken out
+alice/066badf70e52  admitted seq=1        alice/066badf70e52  admitted seq=1          <- no file any more
+alice/1811b4796830  admitted seq=1        alice/1811b4796830  admitted seq=1          <- no file any more
+alice/80483eeb9b0b  admitted seq=1        alice/80483eeb9b0b  admitted seq=1          <- no file any more
+alice/9c2da8be73a1  admitted seq=1        alice/9c2da8be73a1  admitted seq=1          <- no file any more
+alice/5a1f3742b94a  ignored seq=1 cap 1   alice/5a1f3742b94a  dropped seq=1 rollback  <- unchanged
+alice/9ab85b7351db  ignored seq=2 cap 1   alice/9ab85b7351db  dropped seq=2 rollback  <- unchanged
+alice/f958eae167e3  ignored seq=2 cap 1   alice/f958eae167e3  dropped seq=2 rollback  <- unchanged
+```
+
+**F-17, the regression tests** (`regress_cap_then_rollback.py`):
+
+```
+0.3.0:          FAILED test_a_capped_record_is_admitted_again_when_the_cap_lifts
+                    assert ('dropped', 'rollback') == ('admitted', '')
+                FAILED test_a_writer_whose_ref_is_gone_leaves_team_writers
+with the fix:   1 failed, 1 passed (the first passes; the second still finds the 64 rows aaaa/000000000000 ...)
+```
+
+**F-18** (`gh_p3b_attacks.py`):
+
+```
+05:09:56 attacker pushed b131ed60c8: orchestraty records: alice/f958eae167e3 9007199254740992 [skip ci]
+05:11:04 bob:        alice/f958eae167e3 admitted seq=9007199254740992
+05:11:08 alice:      orch team push -> Record 3 (2 sessions, 855 bytes): pushed.
+05:11:09 the file on GitHub now: seq 3, 2 session(s), by alice's machine
+05:12:01 bob:        alice/f958eae167e3 dropped seq=9007199254740992 rollback
+05:12:05 a new reader (a second bob device): alice/f958eae167e3 admitted seq=3
+```
+
+**F-19, S7** (64 files `records/aaaa/<device>.json`, each holding `{}`):
+
+```
+bob:   alice/5a1f3742b94a ignored seq=1 cap 1;  alice/f958eae167e3 ignored seq=9007199254740992 cap 1;  64 junk writers dropped (bad-structure)
+alice: alice/5a1f3742b94a ignored seq=1 cap 1;  64 junk writers dropped (bad-structure)
+```
+
+**F-20 and F-21, `gh_negotiate.py`** (the record push from the shadow, as Orchestraty runs it, and what `remote.parse_push` made of it):
+
+```
+[push.negotiate=true, from the global git config]
+fatal: expected 'acknowledgments', received 'packfile'
+warning: push negotiation failed; proceeding anyway with push
+error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403
+send-pack: unexpected disconnect while reading sideband packet
+fatal: the remote end hung up unexpectedly
+parsed: PushResult(kind='failed', detail="fatal: expected 'acknowledgments', received 'packfile'")
+
+[-c push.negotiate=false]
+parsed: PushResult(kind='failed', detail='error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403')
+```
+
+**F-22, `gh_p0_unpatched.py`** (`orch team on --yes`, exit 2):
+
+```
+It also asks https://github.com/<owner>/<private repository>.git, with no credentials, whether anyone can read the repository without signing in.
+orch team: team sync stays off: anyone can read this repository without signing in, but the policy says visibility: private; fix: say visibility: public and public_sync: true in the policy, or make the repository private
+```
+
+**F-23, alice's machine during the attacks** (`gh_p3b_attacks.py`):
+
+```
+alice's writers (S6): alice/5a1f3742b94a admitted seq=1, alice/9ab85b7351db admitted seq=2     <- mallory's device, taken as hers
+alice's orch doctor (S6): ... ok    team: last read origin (1 writers) ... No problems found.
+```
+
+**F-24, the records branch at the end** (`gh_p2_audit.py`, `git log`, newest first):
+
+```
+d0393b2 alice <alice@example.invalid> | orchestraty records: alice/5a1f3742b94a removed [skip ci]
+6d96106 alice <alice@example.invalid> | orchestraty records: alice/f958eae167e3 removed [skip ci]
+3c739a6 bob <bob@example.invalid>     | orchestraty records: bob/c8a25d981235 removed [skip ci]
+6103829 bob <bob@example.invalid>     | orchestraty records: bob/c8a25d981235 1 [skip ci]
+75e373c aaaa <aaaa@example.invalid>   | orchestraty records: aaaa removed [skip ci]
+7289d10 aaaa <aaaa@example.invalid>   | orchestraty records: aaaa [skip ci]
+8432306 alice <alice@example.invalid> | orchestraty records: alice/f958eae167e3 3 [skip ci]
+b131ed6 alice <alice@example.invalid> | orchestraty records: alice/f958eae167e3 9007199254740992 [skip ci]
+aea781b alice <alice@example.invalid> | orchestraty records: alice four devices removed [skip ci]
+6a4bdf3 alice <alice@example.invalid> | orchestraty records: alice four devices [skip ci]
+a9bb29f alice <alice@example.invalid> | orchestraty records: alice/5a1f3742b94a 1 [skip ci]
+3afca35 alice <alice@example.invalid> | orchestraty records: alice/f958eae167e3 2 [skip ci]
+2eea626 alice <alice@example.invalid> | orchestraty records: alice/f958eae167e3 1 [skip ci]
+```
+
+The attacker's clone wrote 7 of these commits: the two "four devices" ones, the two "aaaa" ones, the two for `bob/c8a25d981235` and the one with seq `9007199254740992`. Its author names were chosen to match each file. Alice's machine wrote 4: seq 1, 2 and 3, and the removal by `--forget`. Mallory's machine, publishing as alice, wrote 2: its record in S2, and its removal.

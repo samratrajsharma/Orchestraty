@@ -1,0 +1,20 @@
+--- a/orchestraty/orchestraty/team/sync.py
++++ b/orchestraty/orchestraty/team/sync.py
+@@ -124,7 +124,7 @@
+ def _previous_seq(shadow, person, device, tip, transport, previous):
+     """The sequence to beat, unless Git still holds the exact record we already admitted."""
+     seq = previous["seq"]
+-    if previous["verdict"] != "admitted":
++    if previous["verdict"] not in ("admitted", "ignored"):
+         return seq
+     if tip.commit == previous["commit_id"]:
+         return 0
+@@ -333,6 +333,8 @@
+                                        stores.get(key, "ref"))
+                 if verdict.record is None and key in previous:
+                     row["seq"] = previous[key]["seq"]     # A rejected tip cannot lower the sequence to beat.
++                    if not verdict.why and previous[key]["verdict"] in ("admitted", "ignored"):
++                        row["commit_id"] = previous[key]["commit_id"]   # capped, not judged: keep what was admitted
+                 record.put_team_writer(row)
+         self._read[common_dir] = (seen, out)
+         return out
