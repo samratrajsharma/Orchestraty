@@ -120,7 +120,7 @@ def number(state, keys, now=None):
             new = True
         out[key] = held[key]
     if new:
-        os.makedirs(state.root, exist_ok=True)
+        state.make()
         tmp = state.numbers + ".orch-tmp"
         with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
             json.dump({"numbers": entries}, fh, indent=1)

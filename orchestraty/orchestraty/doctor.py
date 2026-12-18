@@ -615,6 +615,9 @@ def checks(state, cwd, index=True, say=None):
     cfg = config.load(state)
     yield python_check()
     yield state_check(state)
+    if state.open_to_others():
+        yield note("state folder: its rights let other users of this computer open it; the background process closes "
+                   "it to them when it starts, where the file system keeps such rights")
     yield record_check(state)
     yield hook_script_check(state)
     yield from agent_checks(state, cfg)

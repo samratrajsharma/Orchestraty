@@ -5,8 +5,10 @@ as a git session has its base commit. Its base is a snapshot of the folder's fil
 the session is first seen, named ``snap:<id>``. Everything lives in the state folder, under
 ``folders/``; nothing is ever written into the project's folder.
 
-- ``objects/<blob id>``: each file's bytes once, under git's blob id for them, so the live map's
-  parse cache and blob logic work as they do for commits.
+- ``objects/<blob id>``: the bytes of the files the engine indexes (code, Markdown, settings), once,
+  under git's blob id for them, so the live map's parse cache and blob logic work as they do for
+  commits. Of any other file, and of one that usually holds secrets, only the blob id is kept, in
+  the manifest: that is enough to see it change.
 - ``projects/<key>/snap-<id>.json``: one manifest per snapshot, ``{path: blob id}``; a snapshot
   equal to an earlier one has the same id and is written once.
 - ``projects/<key>/stat.json``: size and time of each file last read, so unchanged files are not
@@ -26,6 +28,7 @@ import shutil
 import stat
 import time
 
+from orch_engine.ingest import _is_import_config, _kind
 from orchestraty import files as project_files
 from orchestraty.livemap.index import blob_id
 
@@ -33,6 +36,7 @@ PREFIX = "snap:"
 MAX_FILE_BYTES = 2_000_000
 MAX_FILES = 20_000
 KEEP_TREES = 3
+TIDIED = "tidied.json"              # in folders/, once what versions before 0.3.1 copied too is gone
 SKIP_DIRS = {".git", ".hg", ".svn", ".bzr", "node_modules", "__pycache__", ".venv", "venv", ".tox", ".nox",
              ".mypy_cache", ".pytest_cache", ".ruff_cache", ".cache", "dist", "build", ".next", ".nuxt",
              ".svelte-kit", "target", ".gradle", ".idea", ".vscode", ".terraform", ".eggs", "site-packages",
@@ -58,6 +62,12 @@ def _project(state_root, folder):
 
 def _object(state_root, blob):
     return os.path.join(_root(state_root), "objects", blob[:2], blob[2:])
+
+
+def _read_again(rel):
+    """Whether a file's bytes are ever needed after its snapshot is taken."""
+    return ((_kind(rel) is not None or _is_import_config(rel.rpartition("/")[2]))
+            and not project_files.usually_secret(rel))
 
 
 def _skip_dir(name, path):
@@ -105,8 +115,8 @@ def _write(path, data):
 
 def current(state_root, folder, store=False):
     """{posix path: blob id} for the files in `folder` now, each read only when its size or
-    time changed since it was last read. With `store`, each file's bytes go into the object
-    store too."""
+    time changed since it was last read. With `store`, the bytes of those that are read again
+    go into the object store too."""
     project = _project(state_root, folder)
     stat_path = os.path.join(project, "stat.json")
     known = _load(stat_path, {})
@@ -121,7 +131,8 @@ def current(state_root, folder, store=False):
         mark = [st.st_size, st.st_mtime_ns]
         old = known.get(rel)
         blob = old[2] if isinstance(old, list) and len(old) == 3 and old[:2] == mark else None
-        if blob is None or (store and not os.path.exists(_object(state_root, blob))):
+        keep = store and _read_again(rel)
+        if blob is None or (keep and not os.path.exists(_object(state_root, blob))):
             try:
                 data = project_files.read(path, MAX_FILE_BYTES)
             except OSError:
@@ -129,19 +140,57 @@ def current(state_root, folder, store=False):
             if len(data) > MAX_FILE_BYTES:
                 continue
             blob = blob_id(data)
-            if store:
-                target = _object(state_root, blob)
-                if not os.path.exists(target):
-                    os.makedirs(os.path.dirname(target), exist_ok=True)
-                    tmp = target + ".tmp"
-                    with open(tmp, "wb") as fh:
-                        fh.write(data)
-                    os.replace(tmp, target)
+            if keep:
+                _put(state_root, blob, data)
         files[rel] = blob
         seen[rel] = mark + [blob]
     if seen != known:
         _write(stat_path, seen)
     return files
+
+
+def _put(state_root, blob, data):
+    """Keep one file's bytes, readable by this user only whatever the state folder allows."""
+    target = _object(state_root, blob)
+    if os.path.exists(target):
+        return
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    tmp = target + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+    os.replace(tmp, target)
+
+
+def tidy(state_root):
+    """Delete, once, what versions before 0.3.1 copied and nothing reads again: the bytes of every
+    other file of a folder project, secrets among them, and the trees written out from them (made
+    anew when next needed). For the coordinator's start, before anything reads a tree. Raises OSError,
+    with nothing that is needed deleted, when a file cannot be read or deleted: the next start goes on."""
+    root = _root(state_root)
+    projects, objects, mark = (os.path.join(root, name) for name in ("projects", "objects", TIDIED))
+    if not os.path.isdir(projects) or os.path.exists(mark):
+        return
+    needed = set()
+    for project in os.listdir(projects):
+        for name in os.listdir(os.path.join(projects, project)):
+            path = os.path.join(projects, project, name)
+            if name.startswith("tree-"):
+                shutil.rmtree(path)
+            elif name.startswith("snap-") and name.endswith(".json"):
+                try:
+                    with open(path, encoding="utf-8") as fh:
+                        kept = json.load(fh)
+                except ValueError:                     # damaged: no session can use it
+                    kept = None
+                files = kept.get("files") if isinstance(kept, dict) else None
+                needed.update(blob for rel, blob in (files.items() if isinstance(files, dict) else ())
+                              if _read_again(rel))
+    for part in os.listdir(objects) if os.path.isdir(objects) else ():
+        for name in os.listdir(os.path.join(objects, part)):
+            if part + name not in needed:
+                os.remove(os.path.join(objects, part, name))
+    _write(mark, {})
 
 
 def take(state_root, folder):
@@ -212,6 +261,8 @@ def tree(state_root, folder, base):
     tmp = target + ".tmp"
     shutil.rmtree(tmp, ignore_errors=True)
     for rel, blob in files.items():
+        if not _read_again(rel):
+            continue
         dest = os.path.join(tmp, *rel.split("/"))
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         try:

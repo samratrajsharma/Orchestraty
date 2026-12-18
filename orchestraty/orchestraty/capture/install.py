@@ -215,6 +215,7 @@ def check_state_folder(state):
                       "a folder")
     probe = os.path.join(root, f".orch-init-{os.getpid()}-{os.urandom(4).hex()}")
     try:
+        state.make()
         os.makedirs(state.hooks, exist_ok=True)
         os.close(os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     except OSError as exc:

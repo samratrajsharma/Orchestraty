@@ -48,7 +48,7 @@ from collections import deque
 from dataclasses import dataclass, field, replace
 from functools import cached_property, lru_cache
 
-from orchestraty import remote
+from orchestraty import files, remote
 from orchestraty.team import grammar, miniyaml
 
 FILE = ".orchestraty/policy.yml"
@@ -69,11 +69,7 @@ TICKET_KEYS = ("keys", "issues")
 BRANCH_KEYS = ("share", "never")
 DENY_KEYS = ("paths", "words")
 PEOPLE_KEYS = ("unlisted",)
-# Files that usually hold secrets: never named in a shared record, whatever the policy says.
-BUILT_IN_PATHS = (".env", ".env.*", "*.env", ".envrc", "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore",
-                  "*.ppk", "*.kdbx", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".ssh", ".aws", ".gnupg",
-                  ".netrc", "_netrc", ".git-credentials", ".pypirc", ".npmrc", ".htpasswd", "credentials.json",
-                  "*.tfstate", "*.tfstate.*", "*.tfvars")
+BUILT_IN_PATHS = files.SECRETS                   # never named in a shared record, whatever the policy says
 
 UPGRADE = "upgrade Orchestraty"
 CANNOT_READ = "the team policy cannot be read"

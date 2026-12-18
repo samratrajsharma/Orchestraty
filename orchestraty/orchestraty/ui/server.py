@@ -611,7 +611,7 @@ class Handler(BaseHTTPRequestHandler):
         the rescan file), and passed-over sessions get another look at their next step. The id
         written into the file comes back once the pass is done (GET /api/rescan?id=)."""
         state = self.server.state
-        os.makedirs(state.root, exist_ok=True)
+        state.make()
         rid = f"{time.time_ns()}-{secrets.token_hex(4)}"
         with open(state.rescan, "w", encoding="utf-8") as fh:
             fh.write(rid)
@@ -726,7 +726,7 @@ def serve(server, browser=True, out=None):
 def _announce(server):
     """Write ui.json, so a second orch ui opens this one; True when written."""
     try:
-        os.makedirs(server.state.root, exist_ok=True)
+        server.state.make()
         tmp = _info(server.state) + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump({"pid": os.getpid(), "port": server.port, "started": time.time(), "version": __version__}, fh)

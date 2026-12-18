@@ -21,6 +21,7 @@ Fixes from the first end-to-end test of 0.3.0, on Linux and against a real GitHu
 - A record push that arrived but whose answer was lost (a dropped connection) could make the next one end in "another machine writes as this device", with nothing sent after it.
 - A device that turned team sync off with `--forget` and on again, or whose copy of the records was lost, numbered its records from 1 again, and teammates dropped them as old. The numbers go on from the last one.
 - `orch team push` by hand did not show in `orch status` or among the sent records of `orch team log`.
+- On Linux and macOS, other users of the computer could read Orchestraty's state folder, and in it the copies of the files of a project without git, secrets among them. The folder is open to you only now (an existing one once the background process starts again). Of such a project only code, Markdown and settings files are copied, never a file that usually holds secrets (`.env`, `*.pem`, `credentials.json` and so on), and what earlier versions copied of the others is deleted.
 
 ### Changed
 

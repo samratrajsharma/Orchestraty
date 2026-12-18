@@ -83,7 +83,7 @@ def load(state):
 
 
 def save(state, cfg):
-    os.makedirs(state.root, exist_ok=True)
+    state.make()
     tmp = state.config + ".orch-tmp"
     with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
         json.dump(cfg, fh, indent=2)

@@ -1603,6 +1603,7 @@ def _end_hold_off(state):
 
 def run(state, scan_seconds=SCAN_SECONDS):
     """Run the coordinator until it is idle or asked to stop. Returns an exit code."""
+    state.make()
     lock = Lock(state.lock)
     deadline = time.monotonic() + LOCK_WAIT_SECONDS
     while not lock.acquire():                 # a coordinator that is leaving may still hold it
@@ -1617,6 +1618,10 @@ def run(state, scan_seconds=SCAN_SECONDS):
     _write_info(state)
     coordinator = None
     try:
+        try:
+            snapshots.tidy(state.root)
+        except OSError as exc:                # a file another program holds open: the next start goes on
+            log.warning("earlier copies of folder projects' files could not all be deleted: %s", exc)
         try:
             coordinator = Coordinator(state, log=log)
         except Exception as exc:

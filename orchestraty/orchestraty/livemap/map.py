@@ -259,6 +259,8 @@ def _parses(cache, base_blobs, top, base, python, at=None, state_root=None):
             base_pf[path] = None
         elif blob in data:
             base_pf[path] = cache.get(path, data[blob], blob) if len(data[blob]) <= MAX_BLOB_BYTES else None
+        elif snap and not cache.known(path, blob):            # its bytes are not kept (snapshots._read_again)
+            base_pf[path], unread[path] = None, NOT_READ
         else:
             base_pf[path] = cache.get(path, b"", blob)        # a cached parse: the key is all it needs
     return base_pf, head, head_blobs, unread

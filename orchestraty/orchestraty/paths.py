@@ -10,6 +10,7 @@ One folder per user and environment, never inside a repository or a synced folde
 ``ORCH_HOME`` overrides both. Windows and each WSL distribution have their own folder.
 """
 import os
+import stat
 
 ENV_VAR = "ORCH_HOME"
 WINDOWS_FOLDER = ".orchestraty"
@@ -45,6 +46,25 @@ class State:
 
     def __init__(self, root=None):
         self.root = os.path.abspath(root) if root else state_root()
+
+    def make(self):
+        """Create the folder, open to this user only: it holds the record of their agents' work and
+        copies of their files. One made by an earlier version, or with other rights, is closed to
+        others too. On Windows the profile folder's own access list does that."""
+        os.makedirs(self.root, mode=0o700, exist_ok=True)
+        if self.open_to_others():
+            try:
+                os.chmod(self.root, 0o700)
+            except OSError:                                # orch doctor says so
+                pass
+
+    def open_to_others(self):
+        """Whether other users of this computer may open the folder, as its rights say (never
+        on Windows, where they say nothing)."""
+        try:
+            return os.name != "nt" and bool(stat.S_IMODE(os.stat(self.root).st_mode) & 0o077)
+        except OSError:
+            return False
 
     def _in(self, *parts):
         return os.path.join(self.root, *parts)
