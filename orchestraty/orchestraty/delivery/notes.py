@@ -29,6 +29,7 @@ from orchestraty.adapters.claude import post_tool_output, pre_tool_output, stop_
 
 MAX_NOTE = 1200
 MAX_VALUE = 120
+MAX_REASON = 80
 MAX_ITEMS = 6
 COVERAGE = "Static calls inside functions only; calls at module level and dynamic calls are not analysed."
 TS_COVERAGE = ("TypeScript, heuristic: calls not resolved; a use is a file that imports it and names it, which "
@@ -143,8 +144,14 @@ def clean_route(method, path, team=False):
 
 
 def clean_reason(value):
-    """One reason a contract changed (our own words around identifiers) made safe to place in a note."""
-    return _sub(str(value), _SAFE_REASON)[:80]
+    """One reason a contract changed (our own words around identifiers) made safe to place in a note.
+    In one too long, the names are shortened, each with "~" at its end, so our own words stay whole."""
+    text = _sub(str(value), _SAFE_REASON)
+    for width in range(64, 15, -4):
+        if len(text) <= MAX_REASON:
+            return text
+        text = " ".join(w if len(w) <= width else w[:width - 1] + "~" for w in text.split(" "))
+    return text if len(text) <= MAX_REASON else text[:MAX_REASON - 1].rsplit(" ", 1)[0] + "~"
 
 
 def _reasons(reasons):

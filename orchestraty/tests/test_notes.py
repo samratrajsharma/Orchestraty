@@ -332,6 +332,19 @@ def test_output_in_the_windows_code_page_is_read_in_it(monkeypatch):
     assert usercommand.last_lines(b"caf\xe9\n") == ["caf\ufffd"]
 
 
+def test_a_long_name_in_a_reason_is_shortened_and_its_words_are_whole():
+    name, other = "amount_in_the_currency_of_the_customer_before_tax_and_fees", "o" * 64
+    for reason, shown in (
+            ("parameter key can no longer be passed by position", "parameter key can no longer be passed by position"),
+            (f"parameter {name} can no longer be passed by position",
+             f"parameter {name[:31]}~ can no longer be passed by position"),
+            (f"parameter {name} renamed to {other}", f"parameter {name[:27]}~ renamed to {other[:27]}~"),
+            (f"moved from {'src/' * 30}pay.py", f"moved from {('src/' * 30)[:63]}~")):
+        assert notes.clean_reason(reason) == shown and len(shown) <= notes.MAX_REASON
+    text = notes.clean_reason("our own words " * 20)
+    assert text.endswith("words our own~") and len(text) <= notes.MAX_REASON
+
+
 @pytest.mark.skipif(os.name != "nt", reason="the ANSI code page is Windows'")
 def test_a_python_commands_output_on_windows_is_read_in_its_code_page(tmp_path):
     import locale

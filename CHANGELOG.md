@@ -25,6 +25,7 @@ Fixes from the first end-to-end test of 0.3.0, on Linux and against a real GitHu
 - A filter program named by a repository's own git config, or by a submodule's, ran whenever Orchestraty compared the working copy, as it does when you run `git diff` yourself, and so did the repository's `post-index-change` hook. Orchestraty's own git commands no longer start either. Filters of your own git config, such as Git LFS's, still run; when one fails (it was uninstalled, say), changes are compared without it instead of not at all. A submodule counts as changed once it is at another commit: what changes inside it belongs to its own repository.
 - A background process stuck in one step still counted as running, so nothing said why notes stopped. Once one pass takes more than a minute, `orch status`, `orch doctor` and the dashboard say so, with what to do; `orch status --json` gives `coordinator.stuck_for`, and the log says where it is.
 - The together check did not run for two sessions that changed the same function in ways git merges without a conflict, which no note says either. It does now, where you turned it on, and both sessions hear if their work fails together.
+- A contract reason in a note was cut in the middle of a word when a name in it was long. The name is shortened instead.
 
 ### Changed
 
