@@ -619,7 +619,7 @@ class Coordinator:
                 self._bases[known] = git_changes.merge_base(path, tree["head"], main_head) or tree["head"]
             base = self._bases[known]
         try:
-            files = git_changes.changed_files(path, base)
+            files = git_changes.changed_files(path, base, self.livemap.filters)
         except (gitio.GitError, gitio.UntrustedRepositoryError):
             return None
         looks = (base, tuple(sorted((p, s, _size_and_time(os.path.join(path, *p.split("/"))))

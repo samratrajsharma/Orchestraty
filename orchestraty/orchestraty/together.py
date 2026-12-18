@@ -22,6 +22,9 @@ never in a hook, and never holding up the coordinator's loop. The check:
    no ``GIT_`` variable), so that "fails together" is told apart from "already fails alone";
 4. records the exit codes and the last lines of output.
 
+None of these git commands runs a hook, or a filter program that the repository's own config, or
+a submodule's, names.
+
 When each passes alone and they fail together, both sessions get one note. The scratch store
 and the folders are removed when a check ends; what an interrupted one left is removed by the
 coordinator's housekeeping. The results are kept in ``<state>/together/results.json``, which
@@ -39,6 +42,7 @@ from orch_engine.ingest import git_command
 
 from orchestraty import config, gitio, usercommand
 from orchestraty.coordinator.record import repo_key
+from orchestraty.livemap import changes
 
 DEFAULT_TIMEOUT = 120
 RULES = ("O2", "O3", "O4", "O5")
@@ -102,28 +106,41 @@ def _env(scratch, common_dir, index=None):
     return env
 
 
-def _git(args, cwd, env, ok=(0,), timeout=300):
-    """(exit code, stdout) of one git command of the check."""
+def _git(args, cwd, env, ok=(0,), timeout=300, text=True, data=b""):
+    """(exit code, stdout) of one git command of the check, given `data` to read: with no hook
+    (writing even the check's own index would run post-index-change), and no filter that the
+    repository's own config names."""
     argv, _ = git_command(list(args), cwd)
     try:
-        proc = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, stdin=subprocess.DEVNULL,
+        argv[1:1] = [*gitio.NO_HOOKS, *gitio.Filters().off(cwd)]
+        proc = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, input=data,
                               timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise CheckError(f"git {args[0]}: {type(exc).__name__}") from None
+    except (gitio.GitError, gitio.UntrustedRepositoryError) as exc:
+        raise CheckError(str(exc)) from None
     if proc.returncode not in ok:
         err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
         raise CheckError(f"git {args[0]} exited {proc.returncode}" + (f": {err[-1][:200]}" if err else ""))
-    return proc.returncode, proc.stdout.decode("utf-8", "replace")
+    return proc.returncode, proc.stdout.decode("utf-8", "replace") if text else proc.stdout
 
 
 def snapshot(worktree, base, common_dir, scratch):
     """The commit (in the scratch store) of a worktree's working copy: tracked files and the
-    untracked files git does not ignore, with the session's base commit as its parent."""
+    untracked files git does not ignore, with the session's base commit as its parent. Of a
+    submodule, the commit it is at."""
     index = os.path.join(scratch, "index-" + hashlib.sha1(worktree.encode("utf-8")).hexdigest()[:12])
     env = _env(scratch, common_dir, index)
     head = _git(["rev-parse", "--verify", "--quiet", "HEAD"], worktree, env, ok=(0, 1))[1].strip()
     _git(["read-tree", head] if head else ["read-tree", "--empty"], worktree, env)
-    _git(["add", "--all", "--", "."], worktree, env)
+    inside = changes.submodules(_git(["ls-files", "--stage", "-z"], worktree, env, text=False)[1])
+    if inside:                             # git add would compare each one's files, with the filters of its own config
+        names = [path.encode("utf-8", "surrogateescape") for path in inside]
+        _git(["add", "--all", "--pathspec-from-file=-", "--pathspec-file-nul"], worktree, env,
+             data=b"\0".join([b"."] + [b":(exclude,literal)" + name for name in names]))
+        _git(["update-index", "--remove", "-z", "--stdin"], worktree, env, data=b"\0".join(names) + b"\0")
+    else:
+        _git(["add", "--all", "--", "."], worktree, env)
     tree = _git(["write-tree"], worktree, env)[1].strip()
     parents = ["-p", base] if base else []
     commit = _git(["commit-tree", tree, *parents, "-m", "Orchestraty together check: a snapshot"], worktree, env)[1]

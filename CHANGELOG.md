@@ -22,6 +22,7 @@ Fixes from the first end-to-end test of 0.3.0, on Linux and against a real GitHu
 - A device that turned team sync off with `--forget` and on again, or whose copy of the records was lost, numbered its records from 1 again, and teammates dropped them as old. The numbers go on from the last one.
 - `orch team push` by hand did not show in `orch status` or among the sent records of `orch team log`.
 - On Linux and macOS, other users of the computer could read Orchestraty's state folder, and in it the copies of the files of a project without git, secrets among them. The folder is open to you only now (an existing one once the background process starts again). Of such a project only code, Markdown and settings files are copied, never a file that usually holds secrets (`.env`, `*.pem`, `credentials.json` and so on), and what earlier versions copied of the others is deleted.
+- A filter program named by a repository's own git config, or by a submodule's, ran whenever Orchestraty compared the working copy, as it does when you run `git diff` yourself, and so did the repository's `post-index-change` hook. Orchestraty's own git commands no longer start either. Filters of your own git config, such as Git LFS's, still run; when one fails (it was uninstalled, say), changes are compared without it instead of not at all. A submodule counts as changed once it is at another commit: what changes inside it belongs to its own repository.
 
 ### Changed
 

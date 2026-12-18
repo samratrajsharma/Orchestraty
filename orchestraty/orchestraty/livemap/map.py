@@ -324,6 +324,7 @@ class LiveMap:
         self._routes = {}                              # session id -> (view key, RouteView)
         self._ts_uses = {}                             # session id -> (view key, tsimports.Imports)
         self.ts = typescript.TypeScript(state, self.log)
+        self.filters = gitio.Filters()
         self.branches = {}                             # session id -> (shadow git dir, tip): branches read from elsewhere
 
     @property
@@ -416,7 +417,7 @@ class LiveMap:
         """The files of the worktree (or folder project) `top` that differ from its base."""
         if snapshots.is_snapshot(base):
             return snapshots.changed_files(self.state_root, top, base)
-        return git_changes.changed_files(top, base)
+        return git_changes.changed_files(top, base, self.filters)
 
     def mark_all(self, skip_agent=None):
         """Refresh every session at the next refresh_pending(), but those of agent `skip_agent`

@@ -1,24 +1,32 @@
 """What git says about a worktree: the files changed since a commit, the worktrees of a
 repository, and the blobs of files at a commit; and, for a cloud branch, the files changed
-between two commits. Read-only: no index refresh is written."""
+between two commits. Read-only, but for the times of unchanged files that git diff notes in the
+index; and no hook, and no program that the repository's own config names, is started."""
 import os
 
 from orchestraty import gitio
 
-DIFF_OPTIONS = ["--no-ext-diff", "--no-textconv", "--no-renames", "--name-status", "-z"]
+DIFF_OPTIONS = ["--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=dirty", "--name-status", "-z"]
 
 
 def _paths(raw):
     return [p.decode("utf-8", "surrogateescape") for p in raw.split(b"\0") if p]
 
 
-def changed_files(worktree, base):
+def submodules(listing):
+    """The paths of the submodules in what git ls-files --stage -z printed."""
+    return [entry.partition(b"\t")[2].decode("utf-8", "surrogateescape") for entry in listing.split(b"\0")
+            if entry.startswith(b"160000 ")]
+
+
+def changed_files(worktree, base, filters=None):
     """{posix path: "A" | "M" | "D"} for the files the worktree differs in from commit
     `base`: changes committed since, staged or not, and untracked files git does not ignore.
-    With no base (a branch with no commit yet) every file is new."""
+    With no base (a branch with no commit yet) every file is new. A submodule is a repository of
+    its own: here it counts once it is at another commit. `filters`: the caller's gitio.Filters."""
     out = {}
     if base:
-        parts = _paths(gitio.run(["diff"] + DIFF_OPTIONS + [base, "--"], worktree, text=False))
+        parts = _paths((filters or gitio.Filters()).run(["diff"] + DIFF_OPTIONS + [base, "--"], worktree, text=False))
         for status, path in zip(parts[0::2], parts[1::2]):
             out[path] = status[:1] if status[:1] in ("A", "D") else "M"
     else:

@@ -222,7 +222,10 @@ def _working_blob(common_dir, top):
     path = os.path.join(top, *policy.FILE.split("/"))
     if not os.path.isfile(path):
         return ""
-    return _git_out(["hash-object", "--", path], common_dir)
+    try:
+        return gitio.run(["hash-object", "--", path], common_dir, options=gitio.Filters().off(top)).strip()
+    except gitio.GitError:
+        return ""
 
 
 def _local_policy(common_dir, name):

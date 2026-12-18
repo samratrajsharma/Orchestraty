@@ -163,8 +163,10 @@ def _git_env():
 # Options on every git command the engine runs. A repository's own config can name programs
 # that even a read-only command starts: log.showSignature with gpg.program runs one on a plain
 # `git log` over a signed commit, and core.fsmonitor on anything that reads the index. A command
-# that diffs must also pass --no-ext-diff and --no-textconv; the engine runs none today, and
-# never uses --textconv or --filters. core.longpaths: deep paths blow past Windows' 260 chars.
+# that diffs must also pass --no-ext-diff and --no-textconv, and one that compares the working
+# copy's files (a diff against it, status, add) runs the filters that config names, which only a
+# setting for each of them switches off (Orchestraty's gitio.Filters does); the engine runs none of
+# these today. core.longpaths: deep paths blow past Windows' 260 chars.
 GIT_SAFE_OPTIONS = ("-c", "log.showSignature=false", "-c", "core.fsmonitor=false", "-c", "core.longpaths=true")
 
 _OWN_CLONE_ROOTS = set()        # <data_dir>/repos of every data folder this process cloned into

@@ -20,6 +20,7 @@ import time
 from orchestraty import gitio, sessionkinds, usercommand
 from orchestraty.coordinator.record import Record
 from orchestraty.delivery import notes as templates
+from orchestraty.livemap import changes
 
 PACKET_SCHEMA = 1
 NS = 1_000_000_000
@@ -67,10 +68,20 @@ def _git(top):
     except gitio.GitError:
         head = ""
     try:
-        out = gitio.run(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"], top)
+        out = gitio.Filters().run(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames",
+                                   "--ignore-submodules=dirty"], top)
+        inside = changes.submodules(gitio.run(["ls-files", "--stage", "-z"], top, text=False))
     except gitio.GitError:
         return head, []
-    return head, sorted({entry[3:] for entry in out.split("\0") if len(entry) > 3})
+    changed = {entry[3:] for entry in out.split("\0") if len(entry) > 3}
+    for path in inside:                              # each is asked by itself, with its own config's filters off
+        submodule = os.path.join(top, *path.split("/"))
+        try:
+            if os.path.lexists(os.path.join(submodule, ".git")) and _git(submodule)[1]:
+                changed.add(path)
+        except gitio.UntrustedRepositoryError:       # another user's: git looks into it for nobody else
+            pass
+    return head, sorted(changed)
 
 
 def build(state, session, task=None, tests=None, timeout=TEST_TIMEOUT, now=None):
