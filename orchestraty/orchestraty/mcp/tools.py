@@ -943,6 +943,16 @@ def check_arguments(schema, args):
                     or not all(isinstance(v, str) and item["minLength"] <= len(v) <= item["maxLength"] for v in value)):
                 raise ArgumentError(f"{key} must be a list of {spec.get('minItems', 0)} to {spec['maxItems']} strings "
                                     f"of {item['minLength']} to {item['maxLength']} characters")
+        if not all(map(_usable, value if isinstance(value, list) else [value])):
+            raise ArgumentError(f"{key} holds a character that no file name can have")
+
+
+def _usable(value):
+    """False for text that no path can hold: with a NUL, or half of a pair UTF-8 has no bytes for."""
+    try:
+        return not isinstance(value, str) or b"\0" not in value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
 
 
 def call(state, folder, name, args, now=None):

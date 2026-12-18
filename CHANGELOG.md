@@ -26,6 +26,7 @@ Fixes from the first end-to-end test of 0.3.0, on Linux and against a real GitHu
 - A background process stuck in one step still counted as running, so nothing said why notes stopped. Once one pass takes more than a minute, `orch status`, `orch doctor` and the dashboard say so, with what to do; `orch status --json` gives `coordinator.stuck_for`, and the log says where it is.
 - The together check did not run for two sessions that changed the same function in ways git merges without a conflict, which no note says either. It does now, where you turned it on, and both sessions hear if their work fails together.
 - A contract reason in a note was cut in the middle of a word when a name in it was long. The name is shortened instead.
+- An MCP tool call with a NUL character in an argument got an internal error. It is told that the argument is wrong.
 
 ### Changed
 

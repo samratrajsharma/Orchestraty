@@ -342,14 +342,18 @@ def test_unknown_methods_and_bad_arguments_get_json_rpc_errors(state, two):
                      json.dumps([request(11, "ping"), {"jsonrpc": "2.0", "method": "notifications/cancelled"},
                                  request(12, "nope")]).encode(),
                      request(13, "initialize", {"capabilities": {}}),
-                     call(14, "check_before_edit", path="../outside.py"))
+                     call(14, "check_before_edit", path="../outside.py"),
+                     call(15, "who_is_changing", path="a\0.py"),
+                     call(16, "declare", paths=["a.py", "b\0.py"], task="t"),
+                     call(17, "check_before_edit", path="\ud800.py"))
     codes = {rid: a["error"]["code"] for rid, a in answers.items() if rid is not None and "error" in a}
     assert codes == {1: -32601, 2: -32602, 3: -32602, 4: -32602, 5: -32602, 6: -32602, 7: -32602, 8: -32602,
-                     9: -32600, 12: -32601, 13: -32602}
+                     9: -32600, 12: -32601, 13: -32602, 15: -32602, 16: -32602, 17: -32602}
     # the line that is not JSON and the request with a null id are answered with a null id
     assert sorted(a["error"]["code"] for a in answers[None]) == [-32700, -32700, -32600]
     assert "unknown tool: nothing_like_it" in answers[5]["error"]["message"]
     assert "missing argument(s): path" in answers[2]["error"]["message"]
+    assert "paths holds a character that no file name can have" in answers[16]["error"]["message"]
     assert result(answers, 11) == {}                       # a batch gets its answers, the notification none
     assert 10 not in answers                               # a response to nothing is dropped
     assert result(answers, 14)["isError"] is True and "not inside this repository" in text_of(result(answers, 14))
