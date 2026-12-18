@@ -35,6 +35,7 @@ Times are UTC, as `YYYY-MM-DDTHH:MM:SSZ`. Paths of files in a repository are rel
 | `pid` | integer | Its process id. Only while it runs, and when it has said so. |
 | `since` | string (time) | When it started. Same condition as `pid`. |
 | `version` | string | Orchestraty's version it runs. Same condition as `pid`. |
+| `stuck_for` | integer | Only when the pass over the projects it is in has taken more than a minute: how many seconds so far. Nothing new is compared meanwhile, and it may be stuck. |
 
 ### Repository
 

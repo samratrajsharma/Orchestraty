@@ -10,7 +10,8 @@ from pathlib import Path
 import pytest
 
 from orchestraty.coordinator import spool as spool_mod
-from orchestraty.coordinator.lock import Heartbeat, Lock, is_fresh, touch
+from orchestraty.coordinator.lock import Heartbeat, Lock, is_fresh, slow_since, touch
+from orchestraty.coordinator import lock as lock_module
 from orchestraty.coordinator import record as record_module
 from orchestraty.coordinator.record import SCHEMA, Record, SchemaError, repo_key, repo_name
 from orchestraty.coordinator.spool import SpoolReader
@@ -52,6 +53,30 @@ def test_the_heartbeat_keeps_a_file_fresh_and_removes_it(tmp_path):
     assert is_fresh(str(path), 10)
     beat.stop()
     assert not path.exists() and not is_fresh(str(path), 10)
+
+
+def test_the_heartbeat_says_when_a_pass_takes_long(tmp_path, monkeypatch):
+    path, slow = str(tmp_path / "alive"), []
+    with open(path, "w", encoding="ascii") as left:
+        left.write("1")                             # by a coordinator that was killed in a long pass
+    monkeypatch.setattr(lock_module, "SLOW_SECONDS", 0.2)
+    beat = Heartbeat(path, interval=0.02, on_slow=lambda: slow.append(slow_since(path)))
+    beat.start()
+    try:
+        assert slow_since(path) is None
+        began = time.time()
+        while not slow and time.time() - began < 10:
+            time.sleep(0.02)
+        assert abs(slow_since(path) - began) < 2 and is_fresh(path, 10)
+        time.sleep(0.1)
+        assert len(slow) == 1                       # said once for one pass
+        until = time.time() + 10
+        while slow_since(path) is not None and time.time() < until:
+            beat.begin()                            # passes as they should be
+            time.sleep(0.01)
+        assert slow_since(path) is None and is_fresh(path, 10)
+    finally:
+        beat.stop()
 
 
 def test_is_fresh(tmp_path):

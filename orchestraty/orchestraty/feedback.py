@@ -43,7 +43,9 @@ def _local(iso):
 
 
 def coordinator_running(state, now=None):
-    return status._coordinator(state, time.time() if now is None else now)["running"]
+    """Whether the coordinator runs and gets on with its work."""
+    c = status._coordinator(state, time.time() if now is None else now)
+    return c["running"] and not status.stuck(c)
 
 
 # ------------------------------------------------------------------------------- the spool

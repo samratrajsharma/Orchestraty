@@ -76,8 +76,8 @@ def test_the_json_docs_name_every_field(state, repo, git, tmp_path):
         declarations.append(state, "B", ["a.py"], [])                            # O7 with A's claim
         c.step()
 
-        # orch status --json, with the coordinator running
-        Path(state.alive).touch()
+        # orch status --json, with the coordinator running, in a pass that began two minutes ago
+        Path(state.alive).write_bytes(b"%d" % (time.time() - 120))
         Path(state.info).write_text(json.dumps({"pid": os.getpid(), "started": time.time(), "version": "0"}),
                                     encoding="utf-8")
         data = status.collect(state)

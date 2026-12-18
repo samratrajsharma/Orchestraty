@@ -772,6 +772,13 @@ function lane (s) {
       h('div', { class: 'meta doing' }, doing(s))),
     h('div', { class: 'tags' }, top ? chip((STRENGTH_WORDS[top] || [top])[0] + ' overlap', top) : null, stateChip(s)))
 }
+// The background process in words: what it does, more about it, and whether all is well.
+function processState (c) {
+  if (!c || !c.running) return { word: 'Stopped', more: 'starts with the next agent event', well: false }
+  if (c.stuck_for) return { word: 'Not responding', more: 'one pass has taken ' + Math.round(c.stuck_for / 60) + ' min so far: run the health checks', well: false }
+  return { word: 'Running', more: 'since ' + clock(c.since), well: true }
+}
+
 function glance (live) {
   const notes = (ui.notes && ui.notes.notes) || []
   const sent = notes.filter((n) => n.state === 'delivered' && today(n.delivered || n.created)).length
@@ -788,8 +795,8 @@ function glance (live) {
     h('div', { class: 'card stat', 'data-anim': 'g:tta' }, h('span', { class: 'meta' }, 'From change to note'), h('b', {}, msText(m && m.median_ms)),
       h('span', { class: 'faint' }, m && m.measured ? 'median of ' + plural(m.measured, 'note', 'notes') : 'no note delivered yet')),
     h('div', { class: 'card pad stack', 'data-anim': 'g:coord' }, h('span', { class: 'meta' }, 'Coordinator'),
-      h('div', { class: 'row-flex' }, chip(c && c.running ? 'Running' : 'Stopped', c && c.running ? 'ok' : 'medium', true),
-        h('span', { class: 'meta' }, c && c.running ? 'since ' + clock(c.since) : 'starts with the next agent event')),
+      h('div', { class: 'row-flex' }, chip(processState(c).word, processState(c).well ? 'ok' : 'medium', true),
+        h('span', { class: 'meta' }, processState(c).more)),
       h('button', { type: 'button', class: 'btn sm', onclick: () => { go('#/settings'); runDoctor() } }, 'Run health checks')),
     teamCards())
 }
@@ -1476,7 +1483,7 @@ function drawTop () {
   else if (ui.lost) { pill.classList.add('is-lost'); text.textContent = 'Can’t reach orch ui' }
   else if (!ui.status) text.textContent = 'Reading…'
   else if (needs) { pill.classList.add('is-need'); text.textContent = needs === 1 ? '1 needs you' : needs + ' need you' }
-  else if (c && !c.running) { pill.classList.add('is-warn'); text.textContent = 'Coordinator stopped' }
+  else if (c && !processState(c).well) { pill.classList.add('is-warn'); text.textContent = 'Coordinator ' + processState(c).word.toLowerCase() }
   else text.textContent = 'All clear'
   $('demo-badge').hidden = !demoOn()
   const pick = $('repo-pick')
@@ -1509,8 +1516,8 @@ function drawPop () {
   const c = ui.status && ui.status.coordinator
   const needs = ui.status ? strongCount() : 0
   pop.replaceChildren(...[
-    h('div', { class: 'line' }, h('span', { class: 'dot' + (c && c.running ? '' : ' warn') }), h('b', {}, c && c.running ? 'Coordinator running' : 'Coordinator stopped')),
-    h('p', { class: 'meta' }, c && c.running ? 'Since ' + clock(c.since) + '. It watches ' + plural(liveSessions().length, 'live session', 'live sessions') + '. ' + privacyText(false)
+    h('div', { class: 'line' }, h('span', { class: 'dot' + (processState(c).well ? '' : ' warn') }), h('b', {}, 'Coordinator ' + processState(c).word.toLowerCase())),
+    h('p', { class: 'meta' }, c && c.running && c.stuck_for ? 'It may be stuck: ' + processState(c).more + '.' : c && c.running ? 'Since ' + clock(c.since) + '. It watches ' + plural(liveSessions().length, 'live session', 'live sessions') + '. ' + privacyText(false)
       : 'It starts by itself with the next agent event, and stops when idle.'),
     h('div', { class: 'line' }, h('span', { class: 'dot' + (needs ? ' strong' : '') }), h('span', {}, needs ? plural(needs, 'strong overlap needs', 'strong overlaps need') + ' a look' : 'Nothing needs you')),
     ui.lost ? h('div', { class: 'line' }, h('span', { class: 'dot off' }), h('span', {}, 'This page can’t reach orch ui' + (ui.lastOk ? ' since ' + clock(ui.lastOk) : ''))) : null,

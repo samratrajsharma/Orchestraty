@@ -1390,6 +1390,7 @@ def _port(text):
 
 
 def cmd_coordinator(args):
+    from orchestraty import status
     from orchestraty.coordinator import main as coordinator
     state = State()
     if args.action == "run":
@@ -1406,7 +1407,8 @@ def cmd_coordinator(args):
     if stopped:
         print("The coordinator stopped.")
         return 0
-    print("The coordinator did not stop in time.", file=sys.stderr)
+    stuck = status.stuck(status._coordinator(state, time.time()))
+    print("The coordinator did not stop in time" + (f": {'; '.join(stuck)}." if stuck else "."), file=sys.stderr)
     return 1
 
 

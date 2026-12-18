@@ -4,12 +4,15 @@ Only the process holding ``coordinator.lock`` runs as the coordinator; the opera
 releases the lock when that process ends, however it ends. The heartbeat file
 ``coordinator.alive`` is touched every few seconds by a thread of its own, so a long piece of
 work never makes a running coordinator look dead; hooks start a new one only when it is stale.
+A coordinator whose main loop hangs would look alive too, so the file says when the pass it is
+in began once that has taken over a minute (``slow_since``); else it is empty.
 """
 import os
 import threading
 import time
 
 HEARTBEAT_SECONDS = 2.0
+SLOW_SECONDS = 60.0             # a pass of the main loop that takes longer may be stuck
 
 if os.name == "nt":
     import msvcrt
@@ -83,15 +86,26 @@ def touch(path):
 
 
 class Heartbeat:
-    """Touches a file every `interval` seconds from a daemon thread until stopped."""
+    """Touches a file every `interval` seconds from a daemon thread until stopped. The main loop
+    calls ``begin`` at each pass; once one has taken over a minute, the file says when it began,
+    and `on_slow` is called, once for that pass."""
 
-    def __init__(self, path, interval=HEARTBEAT_SECONDS):
+    def __init__(self, path, interval=HEARTBEAT_SECONDS, on_slow=None):
         self.path = path
         self.interval = interval
+        self.on_slow = on_slow
+        self._began = time.time()
+        self._late = self._said = 0
         self._stop = threading.Event()
         self._thread = None
 
+    def begin(self):
+        self._began = time.time()
+
     def start(self):
+        self.begin()
+        with open(self.path, "wb"):                          # empty: one left behind may name a pass
+            pass
         touch(self.path)
         self._thread = threading.Thread(target=self._run, name="heartbeat", daemon=True)
         self._thread.start()
@@ -99,9 +113,22 @@ class Heartbeat:
     def _run(self):
         while not self._stop.wait(self.interval):
             try:
-                touch(self.path)
-            except OSError:
+                self._beat()
+            except Exception:                                # whatever happens, the next beat comes
                 pass
+
+    def _beat(self):
+        began = self._began
+        late = began if time.time() - began > SLOW_SECONDS else 0
+        slow = late if late == self._late else 0             # at two beats: a computer that slept is late at one
+        self._late = late
+        if slow != self._said:
+            with open(self.path, "wb") as fh:
+                fh.write(b"%d" % slow if slow else b"")
+            self._said = slow
+            if slow and self.on_slow is not None:
+                self.on_slow()
+        touch(self.path)
 
     def stop(self, remove=True):
         self._stop.set()
@@ -112,6 +139,17 @@ class Heartbeat:
                 os.remove(self.path)
             except OSError:
                 pass
+
+
+def slow_since(path):
+    """When the pass a running coordinator is in began (seconds), if that is over a minute ago;
+    else None."""
+    try:
+        with open(path, "rb") as fh:
+            text = fh.read(20)
+    except OSError:
+        return None
+    return int(text) if text.isdigit() else None
 
 
 def is_fresh(path, stale_seconds, now=None):

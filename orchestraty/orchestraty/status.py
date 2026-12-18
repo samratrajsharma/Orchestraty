@@ -21,7 +21,7 @@ import os
 import time
 
 from orchestraty import adapters, claims as claiming, config, mergeorder, remote, sessionkinds, together as checking
-from orchestraty.coordinator.lock import is_fresh
+from orchestraty.coordinator.lock import is_fresh, slow_since
 from orchestraty.coordinator.record import Record, repo_key, repo_name
 from orchestraty.delivery.notes import printable
 
@@ -61,7 +61,8 @@ def process_gone(pid):
 
 def _coordinator(state, now):
     """Whether the coordinator runs: its heartbeat is fresh and the process it names still exists
-    (one killed a moment ago leaves a fresh heartbeat behind)."""
+    (one killed a moment ago leaves a fresh heartbeat behind). ``stuck_for`` is how many seconds the
+    pass it is in has taken, when that is over a minute."""
     running = is_fresh(state.alive, STALE_SECONDS, now)
     out = {"running": running}
     if running:
@@ -72,8 +73,25 @@ def _coordinator(state, now):
         except (OSError, ValueError, KeyError, TypeError):
             pass
         if process_gone(out.get("pid")):
-            out = {"running": False}
+            return {"running": False}
+        began = slow_since(state.alive)
+        if began is not None:
+            out["stuck_for"] = max(0, int(now - began))
     return out
+
+
+def stuck(c):
+    """What to say of a coordinator whose pass goes on and on (what _coordinator gives), and what to do
+    about it; None when it is well."""
+    if not c.get("stuck_for"):
+        return None
+    end = f" ({'taskkill /F /PID' if os.name == 'nt' else 'kill -9'} {c['pid']})" if c.get("pid") else ""
+    return (f"one pass has taken {_span(c['stuck_for'])} so far, so nothing new is compared: it may be stuck",
+            f"if it stays so, end its process{end}: the next agent event starts a new one")
+
+
+def _span(seconds):
+    return f"{seconds} s" if seconds < 120 else f"{seconds // 60} min" if seconds < 7200 else f"{seconds // 3600} h"
 
 
 def _hears(agent):
@@ -411,6 +429,7 @@ def render(data, wake=False, tty=False):
     if c["running"]:
         since = _local(c["since"], "%Y-%m-%d %H:%M:%S") if c.get("since") else "?"
         lines = [f"Coordinator: running (pid {c.get('pid', '?')}, since {since})"]
+        lines += ["  " + "; ".join(stuck(c))] if stuck(c) else []
     else:
         lines = ["Coordinator: not running (a hook starts it with the next event)"]
     if not data["repositories"]:

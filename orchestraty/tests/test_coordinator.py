@@ -4,16 +4,18 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 import pytest
 
 from helpers import hook_payload, run_hook, spool_event
-from orchestraty import cli, config
+from orchestraty import cli, config, doctor, feedback, status
 from orchestraty.capture import hook, install
+from orchestraty.coordinator import lock as lock_module
 from orchestraty.coordinator import main as cmain
-from orchestraty.coordinator.lock import Lock, touch
+from orchestraty.coordinator.lock import Heartbeat, Lock, touch
 from orchestraty.delivery import slots
 from orchestraty.paths import State
 
@@ -787,6 +789,47 @@ def test_the_coordinator_leaves_once_another_orchestraty_is_installed(state, wat
     assert cmain.run(state, scan_seconds=0.01) == cmain.OK                # leaves at its first pass
     log = open(os.path.join(state.logs, "coordinator.log"), encoding="utf-8").read()
     assert "Orchestraty 99.0.0 is installed now" in log
+
+
+def test_a_coordinator_stuck_in_one_pass_is_not_called_running(state, watched, monkeypatch, capsys):
+    """A pass that never ended, at a named pipe, left status and doctor saying all was well."""
+    stuck, go = threading.Event(), threading.Event()
+
+    def step(self):
+        stuck.set()
+        go.wait(60)
+        return 0
+    monkeypatch.setattr(cmain.Coordinator, "step", step)
+    monkeypatch.setattr(lock_module, "SLOW_SECONDS", 1.0)
+    monkeypatch.setattr(lock_module, "HEARTBEAT_SECONDS", 0.1)
+    monkeypatch.setattr(cmain, "Heartbeat", lambda path, **kw: Heartbeat(path, interval=0.1, **kw))
+    here = os.getcwd()
+    thread = threading.Thread(target=cmain.run, args=(state,), kwargs={"scan_seconds": 0.01})
+    thread.start()
+    try:
+        assert stuck.wait(30)
+        assert feedback.coordinator_running(state) and doctor.coordinator_check(state).kind == "ok"
+        until = time.time() + 20
+        while not status.collect(state)["coordinator"].get("stuck_for") and time.time() < until:
+            time.sleep(0.05)
+        c = status.collect(state)["coordinator"]
+        assert c["running"] is True and c["stuck_for"] >= 1 and c["pid"] == os.getpid()
+        assert not feedback.coordinator_running(state)
+        said = status.render(status.collect(state)).splitlines()[1]
+        assert "so nothing new is compared: it may be stuck" in said and f" {os.getpid()}): the next agent event" in said
+        check = doctor.coordinator_check(state)
+        assert check.kind == "fix" and "may be stuck" in check.text and "coordinator.log says what it is at" in check.fix
+        with open(os.path.join(state.logs, "coordinator.log"), encoding="utf-8") as fh:
+            log = fh.read()
+        assert log.count("one pass has taken over a minute so far") == 1 and "go.wait(60)" in log
+        assert cli.main(["coordinator", "stop", "--wait", "0"]) == 1
+        assert "did not stop in time: one pass has taken" in capsys.readouterr().err
+    finally:
+        touch(state.stop)
+        go.set()
+        thread.join(30)
+        os.chdir(here)
+    assert not thread.is_alive() and status.collect(state)["coordinator"] == {"running": False}
 
 
 def test_a_hooked_session_replaces_plain_git_before_the_next_worktree_scan(state, watched, git, tmp_path, coordinator):

@@ -46,7 +46,7 @@ import tempfile
 import time
 from collections import namedtuple
 
-from orchestraty import __version__, config, connections, plugin
+from orchestraty import __version__, config, connections, plugin, status
 from orchestraty.adapters import claude
 from orchestraty.capture import hook
 from orchestraty.capture import install as hooks
@@ -443,6 +443,10 @@ def coordinator_check(state, seconds=START_SECONDS):
         if running and running != __version__:
             return problem(f"coordinator: running version {running}, not this one ({__version__}): it started "
                            "before the update", "run orch coordinator stop; the next hook starts this version")
+        stuck = status.stuck(status._coordinator(state, time.time()))
+        if stuck:
+            return problem(f"coordinator: running, but {stuck[0]}",
+                           f"{stuck[1]}; {os.path.join(state.logs, 'coordinator.log')} says what it is at")
         return ok("coordinator: running")
     lines = _launch(state)
     if not lines or not lines[0]:

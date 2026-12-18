@@ -39,7 +39,9 @@ import os
 import re
 import sqlite3
 import sys
+import threading
 import time
+import traceback
 
 from orchestraty import (__version__, claims, config, connections, declarations, feedback, gitio, installed_version, remote,
                          sessionkinds, together)
@@ -1522,6 +1524,12 @@ def _logger(state):
     return log
 
 
+def _close_log(log):
+    for handler in [h for h in log.handlers if isinstance(h, logging.handlers.RotatingFileHandler)]:
+        log.removeHandler(handler)
+        handler.close()
+
+
 def _write_info(state):
     info = {"pid": os.getpid(), "parent": os.getppid(), "started": time.time(), "version": __version__,
             "python": sys.executable}                  # parent: a launcher orch doctor started, say
@@ -1612,7 +1620,13 @@ def run(state, scan_seconds=SCAN_SECONDS):
         time.sleep(0.1)
     os.chdir(state.root)                      # never hold a worktree folder open
     log = _logger(state)
-    heartbeat = Heartbeat(state.alive)
+    loop = threading.get_ident()
+
+    def slow():
+        """What a pass that takes over a minute is doing goes to the log: code lines, no values."""
+        log.warning("one pass has taken over a minute so far; it is at:\n%s",
+                    "".join(traceback.format_stack(sys._current_frames().get(loop))))
+    heartbeat = Heartbeat(state.alive, on_slow=slow)
     heartbeat.start()
     _remove(state.stop)
     _write_info(state)
@@ -1631,6 +1645,7 @@ def run(state, scan_seconds=SCAN_SECONDS):
         last_event = time.monotonic()
         failures = 0
         while True:
+            heartbeat.begin()
             if os.path.exists(state.stop):
                 log.info("stop requested")
                 break
@@ -1658,7 +1673,7 @@ def run(state, scan_seconds=SCAN_SECONDS):
                 heartbeat.stop(remove=True)   # from here on, a hook starts a new coordinator
                 if coordinator.step():         # ... unless something arrived meanwhile
                     last_event = time.monotonic()
-                    heartbeat = Heartbeat(state.alive)
+                    heartbeat = Heartbeat(state.alive, on_slow=slow)
                     heartbeat.start()
                     continue
                 log.info("idle: exiting")
@@ -1672,3 +1687,4 @@ def run(state, scan_seconds=SCAN_SECONDS):
         if coordinator is not None:
             coordinator.close()
         lock.release()
+        _close_log(log)
