@@ -67,7 +67,7 @@ Two sessions, A and B, each in its own worktree of a Python repository. Each row
 
 Both are off by default.
 
-- `orch config steer on`: a strong finding's note before an edit (a breaking or removed Python function that the file uses) stops that edit with the reason, so the agent re-plans first. With steer off, the note only informs, and your agent's usual permission prompts apply.
+- `orch config steer on`: a strong finding's note before an edit (a breaking or removed Python function that the file uses) stops that edit, once, with the reason, so the agent re-plans first. With steer off, the note only informs, and your agent's usual permission prompts apply.
 - `orch config wake on`: when a Claude Code session has finished its turn and is waiting for you, a note that another session changed something its own changes use wakes it up to act on it. Other agents can't be woken.
 
 `orch config` alone shows both.
