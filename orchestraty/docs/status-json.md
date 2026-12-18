@@ -181,7 +181,7 @@ Opt-in, for each repository. When the rules flag a medium or strong overlap betw
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `sessions` | array of strings | The two sessions. |
-| `findings` | array of strings | The keys of the findings that asked for the check. |
+| `findings` | array of strings | The keys of the findings that asked for the check. Empty when the two changed the same function in ways git merges without a conflict: no finding says that. |
 | `at` | string (time) | When it ran. |
 | `command` | string | What ran. |
 | `result` | string | `fails together` (each passes alone; together it fails), `passes together`, `fails alone` (at least one fails alone), `conflict` (their changes conflict as text: nothing ran), `timed out` (together, it did not finish in time) or `error` (git could not make a snapshot or the merge). |

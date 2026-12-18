@@ -263,17 +263,22 @@ def _by_origin(symbols):
     return {c.moved_from or k: c for k, c in symbols.items()}
 
 
-def same_function(a, b, views, composes=None):
-    """O2, about the function as the base commit has it (one session may have moved it). Not when both
-    changed the function's file from the same base on lines git merges without a conflict
-    (`composes(a, b, path)`, None when not known): the changes compose, and O1 says both touched the file."""
+def both_changed(a, b, views):
+    """{a function as the base commit has it (one session may have moved it): (how a changed it, how b did)}."""
     sa, sb = _by_origin(views[a].symbols), _by_origin(views[b].symbols)
-    for sym in sorted(set(sa) & set(sb)):
-        if sa[sym].kind in CHANGED_KINDS and sb[sym].kind in CHANGED_KINDS:
-            if composes is not None and composes(a, b, _file_of(sym)) is True:
-                continue
-            yield Finding(f"O2|{sym}|{a}|{b}", "O2", MEDIUM, (a, b), symbol=sym, file=_file_of(sym),
-                          detail={"symbol": sym, "kinds": {a: sa[sym].kind, b: sb[sym].kind}})
+    return {sym: (sa[sym].kind, sb[sym].kind) for sym in sorted(set(sa) & set(sb))
+            if sa[sym].kind in CHANGED_KINDS and sb[sym].kind in CHANGED_KINDS}
+
+
+def same_function(a, b, views, composes=None):
+    """O2. Not when both changed the function's file from the same base on lines git merges without a
+    conflict (`composes(a, b, path)`, None when not known): the changes compose, O1 says both touched
+    the file, and whether they work together the together check can tell, where it is on."""
+    for sym, (in_a, in_b) in both_changed(a, b, views).items():
+        if composes is not None and composes(a, b, _file_of(sym)) is True:
+            continue
+        yield Finding(f"O2|{sym}|{a}|{b}", "O2", MEDIUM, (a, b), symbol=sym, file=_file_of(sym),
+                      detail={"symbol": sym, "kinds": {a: in_a, b: in_b}})
 
 
 def _route_change(change, route):

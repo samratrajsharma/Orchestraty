@@ -237,6 +237,47 @@ def wait_for(c, seconds=120):
     c.step()
 
 
+ADD = ("def total(amount):\n    fee = 0\n    rows = [amount]\n    count = len(rows)\n    value = sum(rows)\n"
+       "    bonus = 0\n    return value + fee + bonus\n")
+
+
+def test_edits_of_one_function_that_git_merges_are_run_together(state, tmp_path, git):
+    """Each within the limit the check sets, and on lines of their own, so no finding says it; together
+    they break the limit, and that both sessions hear."""
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    (repo / "pay.py").write_text(ADD, encoding="utf-8")
+    (repo / "check.py").write_text("import pay\n\nassert pay.total(1) <= 2\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "base")
+    trees = {sid: tmp_path / f"wt-{sid}" for sid in ("A", "B")}
+    config.watch(state, str(repo / ".git"))
+    together.save_settings(state, str(repo / ".git"), on=True, command=f'"{sys.executable}" check.py', timeout=60)
+    for sid, tree in trees.items():
+        git(repo, "worktree", "add", "-q", "-b", f"feat-{sid}", str(tree))
+        spool_event(state.root, sid, "SessionStart", tree)
+    c = cmain.Coordinator(state)
+    try:
+        c.step()
+        assert c.livemap.indexes.wait(120)
+        for sid, line in (("A", "fee"), ("B", "bonus")):
+            (trees[sid] / "pay.py").write_text(ADD.replace(f"{line} = 0", f"{line} = 1"), encoding="utf-8")
+            spool_event(state.root, sid, "PostToolUse", trees[sid], tool_name="Edit", file_path=str(trees[sid] / "pay.py"))
+        settle(c)
+        assert not any(f["rule"] in together.RULES for f in c.record.findings())
+        wait_for(c)
+        [r] = together.results(state)
+        assert (r["result"], r["findings"], r["sessions"]) == ("fails together", [], ["A", "B"]), r
+        for sid in trees:
+            [note] = [n for n in c.record.notes(session_id=sid) if n["finding_key"].startswith("together|")]
+            assert "each passes alone" in note["text"] and "fails with AssertionError" in note["text"]
+        [shown] = status.collect(state)["repositories"][0]["together"]["results"]
+        assert shown["findings"] == [] and shown["result"] == "fails together"
+    finally:
+        c.close()
+
+
 def test_off_by_default_nothing_runs(state, project):
     c = two_sessions(state, project)
     try:

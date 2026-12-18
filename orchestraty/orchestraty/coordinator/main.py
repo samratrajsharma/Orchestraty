@@ -32,6 +32,7 @@ shadow repository, and ended when the branch is gone or merged. Its last event i
 commit's time; it never times out, and its own agent is never told.
 """
 import hashlib
+import itertools
 import json
 import logging
 import logging.handlers
@@ -410,23 +411,25 @@ class Coordinator:
             except OSError:
                 self._dirty_repos.add(repo_id)
                 raise
-            self._together_jobs(repo_id, found)
+            self._together_jobs(repo_id, found, views)
             self._push_dirty = True
         return self.new_findings
 
     # the together check (opt-in)
-    def _together_jobs(self, repo_id, found):
-        """Mark the pairs of sessions a finding flags (O2 to O5, not latent) as due for a
-        together check, where it is on for this repository and has a command."""
+    def _together_jobs(self, repo_id, found, views):
+        """Mark as due for a together check, where it is on for this repository and has a command,
+        the pairs of sessions that a finding flags (O2 to O5, not latent) and those that changed the
+        same function, which no finding says when git merges their lines without a conflict."""
         key = self._repo_keys.get(repo_id, "")
         entry = together.settings_for_key(self.cfg, key)
         if not (entry["on"] and entry["command"]):
             return
         common_dir = next((r["common_dir"] for r in self.record.repos() if r["id"] == repo_id), "")
-        for f in found:
-            if f.rule not in together.RULES or f.detail.get("latent") or len(f.sessions) != 2:
-                continue
-            a, b = f.sessions
+        due = [(f.sessions, f.key) for f in found
+               if f.rule in together.RULES and not f.detail.get("latent") and len(f.sessions) == 2]
+        local = sorted(sid for sid in views if self.sessions[sid]["agent"] not in sessionkinds.NO_COPY)
+        due += [(pair, None) for pair in itertools.combinations(local, 2) if overlap.both_changed(*pair, views)]
+        for (a, b), finding in due:
             sa, sb = self.sessions.get(a), self.sessions.get(b)
             if (not sa or not sb or sa["agent"] in sessionkinds.NO_COPY or sb["agent"] in sessionkinds.NO_COPY
                     or not sa["worktree"]
@@ -438,8 +441,8 @@ class Coordinator:
                        "bases": {a: sa["base_commit"], b: sb["base_commit"]}, "common_dir": common_dir, "key": key,
                        "command": entry["command"], "timeout": entry["timeout"]}
                 self._together_due[(a, b)] = job
-            if f.key not in job["findings"]:
-                job["findings"].append(f.key)
+            if finding and finding not in job["findings"]:
+                job["findings"].append(finding)
 
     def check_together(self):
         """Queue the due checks whose pair's minute is up, and take in the finished ones: each kept
