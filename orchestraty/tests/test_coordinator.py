@@ -800,7 +800,6 @@ def test_a_coordinator_stuck_in_one_pass_is_not_called_running(state, watched, m
         go.wait(60)
         return 0
     monkeypatch.setattr(cmain.Coordinator, "step", step)
-    monkeypatch.setattr(lock_module, "SLOW_SECONDS", 1.0)
     monkeypatch.setattr(lock_module, "HEARTBEAT_SECONDS", 0.1)
     monkeypatch.setattr(cmain, "Heartbeat", lambda path, **kw: Heartbeat(path, interval=0.1, **kw))
     here = os.getcwd()
@@ -809,9 +808,10 @@ def test_a_coordinator_stuck_in_one_pass_is_not_called_running(state, watched, m
     try:
         assert stuck.wait(30)
         assert feedback.coordinator_running(state) and doctor.coordinator_check(state).kind == "ok"
-        until = time.time() + 20
-        while not status.collect(state)["coordinator"].get("stuck_for") and time.time() < until:
-            time.sleep(0.05)
+        monkeypatch.setattr(lock_module, "SLOW_SECONDS", 1.0)              # from here on a second is long
+        log, until = Path(state.logs) / "coordinator.log", time.time() + 20
+        while "one pass has taken" not in log.read_text(encoding="utf-8") and time.time() < until:
+            time.sleep(0.05)                                               # the heartbeat says it, then it is logged
         c = status.collect(state)["coordinator"]
         assert c["running"] is True and c["stuck_for"] >= 1 and c["pid"] == os.getpid()
         assert not feedback.coordinator_running(state)
@@ -819,9 +819,8 @@ def test_a_coordinator_stuck_in_one_pass_is_not_called_running(state, watched, m
         assert "so nothing new is compared: it may be stuck" in said and f" {os.getpid()}): the next agent event" in said
         check = doctor.coordinator_check(state)
         assert check.kind == "fix" and "may be stuck" in check.text and "coordinator.log says what it is at" in check.fix
-        with open(os.path.join(state.logs, "coordinator.log"), encoding="utf-8") as fh:
-            log = fh.read()
-        assert log.count("one pass has taken over a minute so far") == 1 and "go.wait(60)" in log
+        logged = log.read_text(encoding="utf-8")
+        assert logged.count("one pass has taken over a minute so far") == 1 and "go.wait(60)" in logged
         assert cli.main(["coordinator", "stop", "--wait", "0"]) == 1
         assert "did not stop in time: one pass has taken" in capsys.readouterr().err
     finally:

@@ -59,22 +59,24 @@ def test_the_heartbeat_says_when_a_pass_takes_long(tmp_path, monkeypatch):
     path, slow = str(tmp_path / "alive"), []
     with open(path, "w", encoding="ascii") as left:
         left.write("1")                             # by a coordinator that was killed in a long pass
-    monkeypatch.setattr(lock_module, "SLOW_SECONDS", 0.2)
     beat = Heartbeat(path, interval=0.02, on_slow=lambda: slow.append(slow_since(path)))
+    before = time.time()
     beat.start()
+    began = time.time()
     try:
         assert slow_since(path) is None
-        began = time.time()
+        monkeypatch.setattr(lock_module, "SLOW_SECONDS", 0.2)
         while not slow and time.time() - began < 10:
             time.sleep(0.02)
-        assert abs(slow_since(path) - began) < 2 and is_fresh(path, 10)
+        assert int(before) <= slow_since(path) <= began and is_fresh(path, 10)
         time.sleep(0.1)
         assert len(slow) == 1                       # said once for one pass
-        until = time.time() + 10
-        while slow_since(path) is not None and time.time() < until:
+        until, over = time.time() + 10, False
+        while not over and time.time() < until:
             beat.begin()                            # passes as they should be
             time.sleep(0.01)
-        assert slow_since(path) is None and is_fresh(path, 10)
+            over = slow_since(path) is None
+        assert over and is_fresh(path, 10)
     finally:
         beat.stop()
 
