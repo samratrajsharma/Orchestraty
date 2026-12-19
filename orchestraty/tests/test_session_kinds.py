@@ -5,6 +5,7 @@ and keeps no coordinator awake; one with no working copy here is never claimed, 
 checked together or handed off; one whose work lives elsewhere never times out and is not
 listed among the sessions here."""
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -97,7 +98,8 @@ def test_no_together_job_and_no_push_line(state, repo, agent):
     try:
         f = Finding("O2|a.py::charge|L|R", "O2", "medium", ("L", "R"), symbol="a.py::charge", file="a.py",
                     detail={"symbol": "a.py::charge"})
-        c._together_jobs(rid, [f])
+        charge = types.SimpleNamespace(kind="modified", moved_from="")               # both changed it, finding or not
+        c._together_jobs(rid, [f], {sid: types.SimpleNamespace(symbols={"a.py::charge": charge}) for sid in ("L", "R")})
         assert c._together_due == {}
         c.deliverer.push_lines(c.sessions, [{"rule": "O6", "changer": "R", "symbol": "a.py::charge",
                                              "detail": {"left": [{"symbol": "b.py::pay", "file": "b.py"}]}}])

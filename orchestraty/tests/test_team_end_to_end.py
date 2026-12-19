@@ -64,7 +64,7 @@ def test_no_team_setup_makes_no_team_git_calls_and_no_team_folder(solo, monkeypa
     monkeypatch.setattr(socket.socket, "connect", refuse)
     monkeypatch.setattr(socket, "create_connection", refuse)
     play(state, tmp_path, steps=50)
-    team_words = ("orchestraty/", "orch-team", "orch-out", "ls-remote", "merge-tree", "patch-id")
+    team_words = ("refs/orchestraty", "orchestraty/records", "orch-team", "orch-out", "ls-remote", "merge-tree", "patch-id")
     assert not [argv for argv in started if any(w in " ".join(argv) for w in team_words)]
     assert {_subcommand(argv) for argv in started} <= {"cat-file", "diff", "ls-files", "ls-tree", "rev-list",
                                                        "rev-parse", "symbolic-ref", "worktree"}

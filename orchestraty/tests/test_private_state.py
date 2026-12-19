@@ -1,8 +1,6 @@
 """The state folder is for its user alone, and folder projects' secrets are not copied into it."""
 import os
 import stat
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -124,7 +122,7 @@ def mode(path):
 
 
 @posix
-def test_the_state_folder_opens_for_its_user_only(state, folder):
+def test_the_state_folder_opens_for_its_user_only(state, folder, monkeypatch):
     install.check_state_folder(state)
     assert mode(state.root) == 0o700
     os.chmod(state.root, 0o755)                                                    # as 0.3.0 made it
@@ -134,8 +132,8 @@ def test_the_state_folder_opens_for_its_user_only(state, folder):
     config.save(state, config.load(state))
     assert mode(state.root) == 0o700 and not state.open_to_others()
     os.chmod(state.root, 0o755)
-    child = subprocess.run([sys.executable, "-c", "from orchestraty.coordinator.main import run; from orchestraty.paths "
-                            "import State; s = State(); open(s.stop, 'w').close(); run(s)"], timeout=60)
-    assert child.returncode == 0 and mode(state.root) == 0o700
+    open(state.stop, "w").close()
+    monkeypatch.setattr(cmain, "_remove", lambda path: None)                       # the request to stop stays
+    assert cmain.run(state, scan_seconds=0.01) == cmain.OK and mode(state.root) == 0o700
     blob = snapshots.blob_ids(state.root, str(folder), snapshots.take(state.root, str(folder)), ["a.py"])["a.py"]
     assert mode(snapshots._object(state.root, blob)) == 0o600
