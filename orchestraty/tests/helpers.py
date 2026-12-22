@@ -3,6 +3,8 @@ import json
 import os
 import subprocess
 import sys
+import time
+import warnings
 from pathlib import Path
 
 
@@ -124,3 +126,25 @@ def run_piped(monkeypatch, argv):
     out.flush()
     err.flush()
     return code, out.buffer.getvalue(), err.buffer.getvalue()
+
+
+def within_budget(measure, attempts=3, pause=10.0):
+    """For the timing tests: measure() measures once and returns (ms added, the budget in ms, the
+    times as text). A shared CI machine gets busy in bursts that slow everything measured then; in
+    one, Git Bash took 54.5 ms to start against its usual 24 to 38, and the plugin's hook went over
+    its budget with it. So a measurement over the budget is taken again `pause` seconds later, up
+    to `attempts` in all, and the test fails only when every one is over, with all their times: a
+    hook that has really become slower is over it every time. Returns the times of the measurement
+    within the budget, and leaves a warning in the log when it took more than one."""
+    over = []
+    for attempt in range(1, attempts + 1):
+        if over:
+            time.sleep(pause)
+        added, budget, times = measure()
+        if added < budget:
+            if over:
+                warnings.warn(UserWarning(f"within the budget at measurement {attempt}: {times}; "
+                                          "over it before: " + " | ".join(over)))
+            return times
+        over.append(f"{added:.1f} ms added, budget {budget:.1f} ms: {times}")
+    raise AssertionError(f"over the budget in all {attempts} measurements, {pause:g} s apart: " + " | ".join(over))

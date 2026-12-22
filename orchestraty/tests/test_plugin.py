@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from helpers import run_hook, spool_lines
+from helpers import run_hook, spool_lines, within_budget
 from orchestraty import __version__, cli, doctor, paths, plugin
 from orchestraty.adapters import claude
 from orchestraty.capture.install import hook_python
@@ -300,7 +300,8 @@ def _medians_ms(commands, data, runs=20, warmup=3):
 def test_the_plugin_hooks_overhead(state_root):
     """As the hook timing test measures the settings hooks: the plugin's command, run through
     the shell Claude Code runs it with, over a Python that does nothing, both started the same
-    way. The budget is a median under 30 ms; the bound allows for a shared CI machine.
+    way. The budget is a median under 30 ms; the bound allows for a shared CI machine, and a
+    measurement over it is taken again a little later (within_budget in helpers.py).
 
     On Windows that shell is Git Bash. Its start, which any plugin hook there pays and the
     settings hooks (which start Python directly) do not, put the hook over the budget on a CI
@@ -312,21 +313,26 @@ def test_the_plugin_hooks_overhead(state_root):
     nothing_py = [sys.executable, "-S", "-I", "-c", "pass"]
     hook_cmd = [shell(), "-c", plugin.command("PostToolUse")]
     if os.name != "nt":
-        baseline, took = _medians_ms([nothing_py, hook_cmd], data)
-        added = took - baseline
-        assert added < max(30.0, baseline), f"the plugin's hook took {took:.1f} ms, a no-op {baseline:.1f} ms"
+        def measure():
+            baseline, took = _medians_ms([nothing_py, hook_cmd], data)
+            times = f"the plugin's hook took {took:.1f} ms, a no-op {baseline:.1f} ms"
+            return took - baseline, max(30.0, baseline), times
+        within_budget(measure)
         return
-    baseline, took, bash, direct = _medians_ms(
-        [nothing_py, hook_cmd, [shell(), "-c", "exit 0"],
-         [sys.executable, "-S", "-I", str(State(str(state_root)).hook_script), "claude", "PostToolUse"]], data)
-    times = (f"through {shell()}: the plugin's hook {took:.1f} ms, a hook that does nothing {bash:.1f} ms; "
-             f"a Python that does nothing {baseline:.1f} ms, the settings hook {direct:.1f} ms")
+    settings_hook = [sys.executable, "-S", "-I", str(State(str(state_root)).hook_script), "claude", "PostToolUse"]
+
+    def measure():
+        baseline, took, bash, direct = _medians_ms(
+            [nothing_py, hook_cmd, [shell(), "-c", "exit 0"], settings_hook], data)
+        times = (f"through {shell()}: the plugin's hook {took:.1f} ms, a hook that does nothing {bash:.1f} ms; "
+                 f"a Python that does nothing {baseline:.1f} ms, the settings hook {direct:.1f} ms")
+        return took - bash - baseline, max(30.0, baseline), times
+    times = within_budget(measure)
     inner = os.path.join(os.path.dirname(os.path.dirname(shell())), "usr", "bin", "bash.exe")
     if os.path.isfile(inner):                    # Git Bash's own bash, without the launcher in front of it
         hook, nothing = _medians_ms([[inner, "-c", plugin.command("PostToolUse")], [inner, "-c", "exit 0"]], data)
         times += f"; through {inner}: the plugin's hook {hook:.1f} ms, a hook that does nothing {nothing:.1f} ms"
     warnings.warn(UserWarning("Windows timings, " + times))
-    assert took - bash - baseline < max(30.0, baseline), times
 
 
 def test_the_settings_hook_and_the_plugin_command_write_the_same_line(state_root, hook_script):
