@@ -9,6 +9,7 @@ Fixes found by the weekly test run and in use.
 ### Fixed
 
 - On Windows, after a push your team record (which of your branches have agent sessions on them) could stay unsent until your next push. Team sync's threads wrote the file it keeps its state in at the same time, and Windows refuses to replace a file another handle has open. Writes now take turns and wait such a moment out, a read that fails is no longer taken for an empty file, and a record push that an error stopped goes again 30 seconds later instead of at your next push.
+- Two sessions holding the very same copy of a file (after a worktree's commit was fast-forwarded into the main checkout, say) were told to agree on one version of a function both had changed. They have one already, so no note asks it now.
 
 ## 0.3.1 (20 December 2026)
 

@@ -272,8 +272,9 @@ def both_changed(a, b, views):
 
 def same_function(a, b, views, composes=None):
     """O2. Not when both changed the function's file from the same base on lines git merges without a
-    conflict (`composes(a, b, path)`, None when not known): the changes compose, O1 says both touched
-    the file, and whether they work together the together check can tell, where it is on."""
+    conflict, nor when both now have the very same file (`composes(a, b, path)`, None when not
+    known): the changes compose, O1 says both touched the file, and whether they work together the
+    together check can tell, where it is on."""
     for sym, (in_a, in_b) in both_changed(a, b, views).items():
         if composes is not None and composes(a, b, _file_of(sym)) is True:
             continue

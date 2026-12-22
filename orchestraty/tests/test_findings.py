@@ -307,6 +307,36 @@ def test_the_same_edit_in_both_composes(state, priced):
     assert keys(c) == {"O1|pricing.py|A|B"}
 
 
+def test_the_very_same_file_is_no_o2_whatever_each_session_started_from(state, repo, git, tmp_path):
+    # a worktree's commit fast-forwarded into the main checkout: the main checkout's session started
+    # a commit before the worktree's did, and both now hold the very same file
+    (repo / "pricing.py").write_text(PRICE, encoding="utf-8")
+    git(repo, "add", "pricing.py")
+    git(repo, "commit", "-qm", "pricing")
+    config.watch(state, str(repo / ".git"))
+    spool_event(state.root, "M", "SessionStart", repo)
+    wa = tmp_path / "wt-a"
+    git(repo, "worktree", "add", "-q", "-b", "feat-a", str(wa))
+    limited = "LIMIT = 3\n\n\n" + PRICE
+    (wa / "pricing.py").write_text(limited, encoding="utf-8")
+    git(wa, "commit", "-qam", "a limit")
+    spool_event(state.root, "A", "SessionStart", wa)
+    c = cmain.Coordinator(state)
+    try:
+        c.step()
+        assert c.livemap.indexes.wait(120)
+        better = limited.replace("fee = 1", "fee = 2")
+        edit(state, c, "A", wa, "pricing.py", better)
+        git(wa, "commit", "-qam", "better")
+        git(repo, "merge", "-q", "--ff-only", "feat-a")
+        edit(state, c, "M", repo, "pricing.py", better)
+        assert keys(c) == {"O1|pricing.py|A|M"}
+        edit(state, c, "M", repo, "pricing.py", better.replace("tax = 0", "tax = 1"))
+        assert keys(c) == {"O1|pricing.py|A|M", "O2|pricing.py::price|A|M"}      # two versions again
+    finally:
+        c.close()
+
+
 def test_an_import_of_a_removed_function_breaks_even_with_no_call(state, two):
     c, wa, wb = two
     edit(state, c, "A", wa, "a.py", "def other():\n    return 1\n")                      # charge is removed

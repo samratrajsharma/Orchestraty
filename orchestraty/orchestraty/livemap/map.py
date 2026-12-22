@@ -517,13 +517,17 @@ class LiveMap:
     # two sessions' changes to one file
     def composes(self, a, b, path):
         """Whether sessions a's and b's changes to `path` merge without a conflict, by git's rule
-        (rules.compose), when both changed it from the same base file; None when that cannot be
-        told (other base files, a side not read). Kept by the three blob ids."""
+        (rules.compose), when both changed it from the same base file; True when both now have the
+        very same file, whatever each started from (a worktree's commit fast-forwarded into the
+        main checkout); None when that cannot be told (other base files, a side not read). Kept by
+        the three blob ids."""
         va, vb = self.views.get(a), self.views.get(b)
         if va is None or vb is None:
             return None
         base = self._base_blobs.get((va.base, path))
         ha, hb = va.head_blobs.get(path), vb.head_blobs.get(path)
+        if ha and ha == hb:
+            return True                                 # one version already: nothing to agree on
         if not (base and ha and hb) or self._base_blobs.get((vb.base, path)) != base:
             return None
         key = (base, ha, hb)
