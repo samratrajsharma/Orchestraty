@@ -137,6 +137,33 @@ def test_a_failed_record_push_retries_without_switching_store(team, failure, mon
     assert run_git(team.remote, "for-each-ref", store.BRANCH) == ""
 
 
+def test_a_record_push_an_error_stopped_goes_again(team, monkeypatch):  # noqa: F811
+    # on Windows a moment's refusal of the team file stopped the push with an error, and nothing
+    # sent the record until the user's next push
+    alice = team.alice
+    working(alice)
+    real, calls = sync.send, []
+
+    def stopped_once(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise PermissionError(13, "The process cannot access the file because it is being used")
+        return real(*args, **kwargs)
+    monkeypatch.setattr(sync, "send", stopped_once)
+    alice.push("A1", "-u")
+    alice.settle()
+    team.clock.advance(sync.PUSH_SETTLE_SECONDS)
+    alice.settle()
+    assert len(calls) == 1 and sent_rows(alice) == []
+    team.clock.advance(sync.PUSH_RETRY_SECONDS - 1)
+    alice.settle()
+    assert len(calls) == 1
+    team.clock.advance(1)
+    alice.settle()
+    (row,) = sent_rows(alice)
+    assert len(calls) == 2 and row["result"] == "pushed" and on_remote(team, alice) == row["commit_id"]
+
+
 def test_a_rejected_user_push_sends_nothing(team):  # noqa: F811
     alice = team.alice
     hook_file = Path(team.remote) / "hooks" / "pre-receive"

@@ -2,6 +2,14 @@
 
 Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestraty`.
 
+## 0.3.2 (unreleased)
+
+Fixes found by the weekly test run and in use.
+
+### Fixed
+
+- On Windows, after a push your team record (which of your branches have agent sessions on them) could stay unsent until your next push. Team sync's threads wrote the file it keeps its state in at the same time, and Windows refuses to replace a file another handle has open. Writes now take turns and wait such a moment out, a read that fails is no longer taken for an empty file, and a record push that an error stopped goes again 30 seconds later instead of at your next push.
+
 ## 0.3.1 (20 December 2026)
 
 Fixes from the first end-to-end test of 0.3.0, on Linux and against a real GitHub repository.

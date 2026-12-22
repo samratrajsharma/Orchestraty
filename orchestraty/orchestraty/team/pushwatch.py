@@ -8,7 +8,8 @@ spool reader reads the spool, keeping its offsets in ``shadows/<key>.team.json``
 * a file that shrank or was replaced is read again from its start;
 * only lines newer than the last push handled count, and none older than a day, so pushes made
   while no coordinator ran are caught up at its next start;
-* its first look starts at the files' ends: a push made before team sync was on sends nothing.
+* its first look starts at the files' ends: a push made before team sync was on sends nothing;
+  a team file that is there but cannot be read for a moment is no first look (OSError).
 
 Where git keeps no such reflog (``core.logAllRefUpdates=false``, or a reftable repository), a
 change of the remote-tracking refs while every FETCH_HEAD stayed as it was means a push.
@@ -43,7 +44,7 @@ class PushWatch:
         return self._read_reflogs(now) if self._reflogs else self._compare_refs()
 
     def _read_reflogs(self, now):
-        kept = teamfile.read(self.shadow).get("reflog") or {}
+        kept = teamfile.read(self.shadow, strict=True).get("reflog") or {}    # {} would start over
         offsets, last = kept.get("offsets") or {}, kept.get("last_handled")
         first = not isinstance(last, int)
         found, newest, seen = False, (0 if first else last), {}
@@ -82,7 +83,7 @@ class PushWatch:
             return False
         seen = {"refs": hashlib.sha1(listing.encode("utf-8", "surrogateescape")).hexdigest(),
                 "fetch_head": _fetch_heads(self.common_dir)}
-        kept = teamfile.read(self.shadow).get("refs_seen")
+        kept = teamfile.read(self.shadow, strict=True).get("refs_seen")
         if seen != kept:
             teamfile.update(self.shadow, refs_seen=seen)
         return (isinstance(kept, dict) and kept.get("refs") != seen["refs"]

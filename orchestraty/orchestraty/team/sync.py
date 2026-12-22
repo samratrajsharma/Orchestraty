@@ -31,7 +31,8 @@ from orchestraty.team import admit, commands, identity, people, probe, pushwatch
 NS = 1_000_000_000
 PUSH_SETTLE_SECONDS = 3             # after a push, before the record goes: git push --all may go on
 ARM_SECONDS = 120                   # after the pre-push hook's line, the reflog is read every step this long
-PUSH_RETRY_SECONDS = 30            # a failed send goes again after this long, doubled each failure in a row
+PUSH_RETRY_SECONDS = 30            # a failed send (or one an error stopped) goes again after this long,
+                                   # doubled each failure in a row
 JITTER = 0.2                        # each fetch interval is a fifth longer or shorter, at random
 MAX_BACKOFF_SECONDS = 3600
 SENT = "team-sent"                  # orch team push's line in orch's own spool
@@ -230,6 +231,7 @@ class TeamSync:
         self._outcomes = queue.Queue()
         self._started = set()           # repositories whose first team fetch this coordinator made
         self._fetch_now = set()         # repositories whose team fetch is due at once
+        self._errors = {}               # common_dir -> record pushes an error stopped, in a row
         self._names = {}                # common_dir -> {branch the last admitted records name: the tip they say}
         self._gates = {}                # common_dir -> (key, people, effective, me, device)
         self._read = {}                 # common_dir -> (what was read, [(person, device, Tip, Admitted)])
@@ -249,7 +251,7 @@ class TeamSync:
         try:
             pushed = watch.check()
         except OSError as exc:
-            self.log.warning("the reflog of %s could not be read: %s", common_dir, exc)
+            self.log.warning("the reflog of %s, or its team file, could not be read: %s", common_dir, exc)
             return False
         if pushed:
             self._due[common_dir] = now + PUSH_SETTLE_SECONDS * NS
@@ -290,7 +292,10 @@ class TeamSync:
             return
         except Exception:                                    # never let a push take the coordinator down
             self.log.exception("sending the team record of %s failed", common_dir)
+            errors = self._errors[common_dir] = self._errors.get(common_dir, 0) + 1
+            self._due.setdefault(common_dir, self.now_ns() + retry_seconds(errors) * NS)   # not only at the next push
             return
+        self._errors.pop(common_dir, None)
         if outcome is not None:
             self.log.info("team record of %s: %s (seq %d)", common_dir, outcome.result, outcome.seq)
             self._outcomes.put(outcome)
