@@ -2,9 +2,11 @@
 
 Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestraty`.
 
-## 0.3.2 (unreleased)
+## 0.3.2 (22 December 2026)
 
 Fixes found by the weekly test run and in use.
+
+After upgrading from 0.3.0 or 0.3.1 there is nothing to run: the background process restarts by itself with the new version, and the hook script and the record are as they were. From an earlier version, run `orch init --agent all` once.
 
 ### Fixed
 
