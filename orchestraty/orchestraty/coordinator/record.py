@@ -22,6 +22,12 @@ value), ``team_confirmed`` (the tickets and task lines their author confirmed) a
 ``team_planned`` (teammates' claims, which only inform). The change log gains ``team_sent``,
 ``team_withheld`` and ``team_dropped``.
 
+Schema 7 adds the commits sessions made: ``session_commits`` (each commit a session made, with
+its patch id, its commit time, when it was recorded and how it was tied to the session) and
+``session_ranges`` (each session's whole range, from its base to its latest commit, with the
+patch id of all of it, so a squash merge of its branch can be matched back). They hold commit
+ids, patch ids and times: never a message, a diff or who wrote the commit.
+
 A record of an older schema is brought up to date when the coordinator opens it, one step at a
 time (``_MIGRATIONS``); readers never change it, so they cope with tables that are not there yet.
 """
@@ -31,7 +37,7 @@ import sqlite3
 import time
 from contextlib import contextmanager
 
-SCHEMA = 6
+SCHEMA = 7
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -224,6 +230,25 @@ _MIGRATIONS = {
                since INTEGER NOT NULL, until INTEGER NOT NULL,
                note_key TEXT NOT NULL)""",
         "CREATE INDEX IF NOT EXISTS team_planned_by_session ON team_planned (session_id, until)"),
+    7: ("""CREATE TABLE IF NOT EXISTS session_commits (
+               session_id TEXT NOT NULL,
+               repo_id INTEGER NOT NULL,
+               commit_id TEXT NOT NULL,
+               patch_id TEXT NOT NULL DEFAULT '',
+               commit_time INTEGER NOT NULL,
+               recorded INTEGER NOT NULL,
+               how TEXT NOT NULL,
+               PRIMARY KEY (session_id, commit_id))""",
+        "CREATE INDEX IF NOT EXISTS session_commits_by_commit ON session_commits (commit_id)",
+        "CREATE INDEX IF NOT EXISTS session_commits_by_patch ON session_commits (patch_id)",
+        """CREATE TABLE IF NOT EXISTS session_ranges (
+               session_id TEXT PRIMARY KEY,
+               repo_id INTEGER NOT NULL,
+               base TEXT NOT NULL,
+               tip TEXT NOT NULL,
+               patch_id TEXT NOT NULL DEFAULT '',
+               recorded INTEGER NOT NULL)""",
+        "CREATE INDEX IF NOT EXISTS session_ranges_by_patch ON session_ranges (patch_id)"),
 }
 
 EVENT_COLUMNS = ("ts", "agent", "event", "session_id", "tool_name", "tool_use_id", "cwd", "file_path")
