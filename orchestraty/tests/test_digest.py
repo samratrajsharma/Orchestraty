@@ -1,7 +1,9 @@
-"""orch digest: a plain summary of a day from the record alone."""
+"""orch digest: a plain summary of a day from the record alone, and the daily file the coordinator
+writes while orch config digest is on."""
 import hashlib
 import json
 import os
+import re
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -9,8 +11,9 @@ from pathlib import Path
 import pytest
 
 from helpers import within_budget
-from orchestraty import cli, config, gitio
+from orchestraty import cli, config, doctor, gitio
 from orchestraty.claims import note_key as claim_note_key
+from orchestraty.coordinator import main as cmain
 from orchestraty.coordinator.record import Record
 from orchestraty.know import digest
 from orchestraty.paths import State
@@ -120,6 +123,19 @@ def busy_day(state, tmp_path, name="shop", prefix=""):
         rec.add_missed(at(14), "", "MISSED-ELSEWHERE")              # orch missed outside a session
     rec.close()
     return common
+
+
+def small_day(state, tmp_path):
+    """A record with one session that worked on DAY in the watched repository shop."""
+    common = str(tmp_path / "shop" / ".git")
+    config.watch(state, common)
+    rec = Record(state.record)
+    with rec.transaction():
+        rid = rec.repo_id(common)
+        session(rec, rid, "A1", "claude", "feat/refunds", tmp_path / "wa", at(9), at(12, 38), "ended")
+        event(rec, "A1", at(9), "SessionStart", tmp_path / "wa")
+        event(rec, "A1", at(12, 38), "Stop", tmp_path / "wa")
+    rec.close()
 
 
 def fingerprint(state):
@@ -482,6 +498,144 @@ def test_orch_digest_for_one_repository(state, repo, git, tmp_path, capsys):
     rec.close()
     assert cli.main(["digest", "--day", "2026-12-23", "--repo", str(folder / "deep")]) == 0
     assert capsys.readouterr().out == "Nothing happened on Wednesday 23 December 2026 in plain.\n"
+
+
+# --------------------------------------------------------------------------------------- #
+# The daily file
+# --------------------------------------------------------------------------------------- #
+def switch(state, on):
+    cfg = config.load(state)
+    cfg["digest"] = on
+    config.save(state, cfg)
+
+
+def test_the_switch_is_off_by_default_and_beside_the_others(state, capsys):
+    assert config.DEFAULTS["digest"] is False and config.load(state)["digest"] is False
+    assert cli.main(["config"]) == 0
+    assert "digest: off" in capsys.readouterr().out
+    assert cli.main(["config", "digest", "on"]) == 0
+    out = capsys.readouterr().out
+    assert "digest: on" in out and os.path.join(state.root, "digests") in out and "last 30" in out
+    assert config.load(state)["digest"] is True
+    assert cli.main(["config", "digest"]) == 0
+    assert capsys.readouterr().out.strip().startswith("digest: on")
+    assert cli.main(["config", "digest", "off"]) == 0
+    assert "digest: off" in capsys.readouterr().out and config.load(state)["digest"] is False
+
+
+def test_the_coordinator_writes_the_day_before_once_after_midnight(state, tmp_path):
+    small_day(state, tmp_path)
+    switch(state, True)
+    now = [MIDNIGHT - 60 * NS]                                   # 23:59 on DAY
+    c = cmain.Coordinator(state, now_ns=lambda: now[0])
+    try:
+        c.step()
+        folder = Path(state.root) / "digests"
+        assert sorted(p.name for p in folder.iterdir()) == ["2026-12-22.md"]   # the day before DAY: quiet
+        now[0] = MIDNIGHT + 30 * NS                              # 00:00:30, the next day
+        c.step()
+        path = folder / "2026-12-23.md"
+        text = path.read_text(encoding="utf-8")
+        assert text.startswith("# Digest of Wednesday 23 December 2026\n") and "**1 session worked**" in text
+        assert "- `feat/refunds` (Claude Code), 09:00 to 12:38 (3 hours 38 minutes), ended" in text
+        assert "Made on Thursday 24 December 2026 at 00:00." in text
+        path.write_text("kept\n", encoding="utf-8")
+        now[0] += 3600 * NS
+        c.step()
+        assert path.read_text(encoding="utf-8") == "kept\n"     # written once
+    finally:
+        c.close()
+    c = cmain.Coordinator(state, now_ns=lambda: now[0])           # a coordinator started later that day
+    try:
+        c.step()
+        assert path.read_text(encoding="utf-8") == "kept\n"
+        assert sorted(p.name for p in folder.iterdir()) == ["2026-12-22.md", "2026-12-23.md"]
+        now[0] = MIDNIGHT + (24 * 3600 - 60) * NS                  # 23:59 the next day: nothing for today
+        c.step()
+        assert sorted(p.name for p in folder.iterdir()) == ["2026-12-22.md", "2026-12-23.md"]
+        now[0] = MIDNIGHT + 24 * 3600 * NS + NS                    # just after the next midnight
+        c.step()
+        assert (folder / "2026-12-24.md").read_text(encoding="utf-8").startswith(
+            "# Digest of Thursday 24 December 2026\n")
+    finally:
+        c.close()
+    assert not [p for p in folder.iterdir() if p.name.endswith(".orch-tmp")]
+
+
+def test_the_daily_files_are_kept_to_30(state):
+    folder = Path(state.root) / "digests"
+    folder.mkdir(parents=True)
+    first = date(2026, 11, 1)
+    for i in range(31):
+        (folder / f"{(first + timedelta(days=i)).isoformat()}.md").write_text("old\n", encoding="utf-8")
+    (folder / "notes.txt").write_text("mine\n", encoding="utf-8")
+    (folder / "2026-10-01.md.bak").write_text("mine\n", encoding="utf-8")
+    assert digest.write_daily(state, DAY, now=MORNING) == str(folder / "2026-12-23.md")
+    names = sorted(p.name for p in folder.iterdir())
+    kept = [n for n in names if re.fullmatch(r"\d{4}-\d\d-\d\d\.md", n)]
+    assert len(kept) == 30 and kept[0] == "2026-11-03.md" and kept[-1] == "2026-12-23.md"
+    assert "notes.txt" in names and "2026-10-01.md.bak" in names
+    assert digest.write_daily(state, DAY, now=MORNING) is None          # there already
+
+
+def test_off_writes_nothing(state, tmp_path):
+    small_day(state, tmp_path)
+    now = [MIDNIGHT + 30 * NS]
+    c = cmain.Coordinator(state, now_ns=lambda: now[0])
+    try:
+        c.step()
+        assert not os.path.exists(os.path.join(state.root, "digests"))
+        switch(state, True)                                       # turned on during the day ...
+        c.reload_config()
+        now[0] += 60 * NS
+        c.step()
+        assert os.listdir(os.path.join(state.root, "digests")) == ["2026-12-23.md"]   # ... the day before's at once
+        switch(state, False)
+        c.reload_config()
+        now[0] += 24 * 3600 * NS
+        c.step()
+        assert os.listdir(os.path.join(state.root, "digests")) == ["2026-12-23.md"]
+    finally:
+        c.close()
+
+
+def test_a_digest_that_cannot_be_written_stays_out_of_the_coordinators_way(state, tmp_path):
+    switch(state, True)
+    Path(state.root).mkdir(parents=True, exist_ok=True)
+    (Path(state.root) / "digests").write_text("a file where the folder goes\n", encoding="utf-8")
+    now = [MIDNIGHT + 30 * NS]
+    c = cmain.Coordinator(state, now_ns=lambda: now[0])
+    try:
+        c.step()                                                  # logged, not raised
+        c.step()
+    finally:
+        c.close()
+
+
+def test_doctor_says_where_the_daily_files_are(state, tmp_path):
+    def notes():
+        return [line for line in doctor_lines(state, tmp_path) if "daily digest" in line]
+    assert notes() == []
+    switch(state, True)
+    [line] = notes()
+    assert line.startswith("note  daily digest: on") and os.path.join(state.root, "digests") in line
+    assert "none written yet" in line
+    digest.write_daily(state, DAY, now=MORNING)
+    [line] = notes()
+    assert "the latest is 2026-12-23.md" in line
+
+
+def doctor_lines(state, cwd):
+    lines = []
+
+    class Out:
+        def write(self, text):
+            lines.append(text)
+
+        def flush(self):
+            pass
+    doctor.run(state, str(cwd), out=Out(), index=False)
+    return "".join(lines).splitlines()
 
 
 # --------------------------------------------------------------------------------------- #

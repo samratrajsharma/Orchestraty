@@ -686,7 +686,7 @@ TRACK_OFF = "Only the projects you watch (orch watch) are followed."
 
 
 def set_switch(state, name, on):
-    """Turn steer, wake or track (watch_all) on or off in config.json; for wake, also update the plugin's switch
+    """Turn steer, wake, track (watch_all) or digest on or off in config.json; for wake, also update the plugin's switch
     when the plugin runs the hooks, or else reinstall the hooks where orch init installed them. orch config and orch ui both
     use it. Returns (the lines to show, hooks.Refused or None when the settings file would not
     take the change; config.json is saved either way)."""
@@ -698,6 +698,9 @@ def set_switch(state, name, on):
     cfg[name] = on
     config.save(state, cfg)
     lines = [f"{name}: {'on' if on else 'off'}"]
+    if name == "digest":
+        from orchestraty.know import digest
+        return lines + digest.switch_lines(state, on), None
     if name == "wake":
         switch = plugin.read_switch(state)
         if switch is not None:                   # the plugin runs the hooks: its switch carries wake
@@ -722,7 +725,7 @@ def cmd_config(args):
     state = State()
     cfg = config.load(state)
     if args.name is None:
-        for name in ("steer", "wake", "track"):
+        for name in ("steer", "wake", "track", "digest"):
             print(f"{name}: {'on' if cfg[SWITCH_KEYS.get(name, name)] else 'off'}")
         return 0
     if args.value is None:
@@ -1988,8 +1991,9 @@ def build_parser():
                                           "(off: the note only informs). wake: a strong note wakes a session that "
                                           "waits for its user (installs a background hook). track: every project an "
                                           "agent works in is followed, with or without git (orch unwatch leaves one "
-                                          "out).")
-    cfg.add_argument("name", nargs="?", choices=["steer", "wake", "track"])
+                                          "out). digest: the coordinator writes each day's digest (orch digest) to "
+                                          "a file in the state folder, and keeps the last 30.")
+    cfg.add_argument("name", nargs="?", choices=["steer", "wake", "track", "digest"])
     cfg.add_argument("value", nargs="?", choices=["on", "off"])
     cfg.set_defaults(handler=cmd_config)
 

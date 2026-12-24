@@ -20,6 +20,8 @@ line) or ``note`` (worth knowing, not a problem). The checks, in order:
   path in ``hooks/launch.txt`` (one that is running already counts, unless it runs another
   version: one that started before an update); one that doctor starts is stopped again, and one
   that does not start leaves the hooks free to start the next at once;
+* the daily digest, only while ``orch config digest`` is on (a note): the folder the coordinator
+  writes it to, and the latest file there;
 * git: on the PATH, and 2.38 or later, which the together check needs (``merge-tree
   --write-tree``);
 * inside a repository with the push line, only when there is a problem: its folder is gone
@@ -631,6 +633,9 @@ def checks(state, cwd, index=True, say=None):
         elif row["status"] == "event_received":
             yield ok(f"{row['name']}: received an event for a watched project at {row['last_event']}")
     yield coordinator_check(state)
+    if cfg["digest"]:
+        from orchestraty.know import digest
+        yield note(digest.doctor_line(state))
     yield git_check()
     hooks_line = git_hooks_check(cwd)
     if hooks_line:

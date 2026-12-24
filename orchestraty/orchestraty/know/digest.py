@@ -25,7 +25,9 @@ and a line for each thing it counts. The repositories with nothing to say share 
 digest with nothing in it at all is one line.
 
 It reads the record without writing to it; the numbers it gives are kept where orch findings keeps
-them (finding-numbers.json).
+them (finding-numbers.json). With orch config digest on, the coordinator writes the digest of the
+day before, in Markdown, to <state>/digests/YYYY-MM-DD.md at its first pass of each day, unless it
+is there already, and keeps the last 30 (daily).
 
 Days are the computer's local days; ZONE, a fixed time zone, takes its place when it is set (the
 tests set it). Facts about the work, never about people: a session is named by its branch (a
@@ -43,6 +45,8 @@ from orchestraty.delivery.notes import printable
 from orchestraty.feedback import Refused
 
 DIGEST_SCHEMA = 1
+KEEP = 30                       # daily files kept
+FOLDER = "digests"
 NS = 1_000_000_000
 DAY = 86400
 MAX_ITEMS = 10                  # lines under a summary; --json has them all
@@ -53,6 +57,7 @@ ZONE = None                     # a fixed time zone to count days in instead of 
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
           "November", "December")
+_DAILY = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}\.md$")
 _MARKDOWN = re.compile(r"([\\`*_\[\]<>&|#])")
 
 Window = namedtuple("Window", "start end day since")     # seconds; day: a local day or None; since: --since gave it
@@ -622,3 +627,79 @@ def _repository(state, here):
                       "name one with --repo")
     return best["common_dir"], best["name"]
 
+
+# ------------------------------------------------------------------------------- the daily file
+def folder(state):
+    """Where the coordinator writes the daily digests."""
+    return os.path.join(state.root, FOLDER)
+
+
+def daily_path(state, day):
+    return os.path.join(folder(state), day.isoformat() + ".md")
+
+
+def daily_files(state):
+    """The daily digests there are, oldest first: their file names."""
+    try:
+        return sorted(name for name in os.listdir(folder(state)) if _DAILY.match(name))
+    except OSError:
+        return []
+
+
+def write_daily(state, day, now=None):
+    """Write the digest of the local `day` to its daily file, unless it is there already, then keep
+    the last KEEP. Returns the path written, or None."""
+    path = daily_path(state, day)
+    if os.path.exists(path):
+        return None
+    text = make(state, day=day, now=now).markdown()
+    state.make()
+    os.makedirs(folder(state), exist_ok=True)
+    tmp = path + ".orch-tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        os.replace(tmp, path)                        # closed first: Windows replaces no open file
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    names = daily_files(state)
+    for name in names[:max(0, len(names) - KEEP)]:
+        try:
+            os.remove(os.path.join(folder(state), name))
+        except OSError:                              # another program has it open: the next day tries again
+            pass
+    return path
+
+
+def daily(state, on, now, done, log):
+    """The coordinator's part, at each of its passes: while the daily digest is `on`, write the day
+    before's file at the first pass of each local day (or the first after it is turned on), unless
+    it is there already. `done` is the day it saw to (None at first); returns the day seen to now."""
+    if not on:
+        return done
+    day = day_before(now)
+    if day == done:
+        return done
+    try:
+        if write_daily(state, day, now):
+            log.info("the digest of %s is written", day.isoformat())
+    except Exception:                                # never in the coordinator's way: the next day tries again
+        log.exception("the digest of %s was not written", day.isoformat())
+    return day
+
+
+def switch_lines(state, on):
+    """What orch config digest on|off says after the change."""
+    if on:
+        return [f"The coordinator writes the day before's digest to {folder(state)}, as YYYY-MM-DD.md, at its first "
+                f"pass after midnight, and keeps the last {KEEP}. orch digest shows one at any time."]
+    return ["No daily digest is written from now on; the files written stay. orch digest shows one at any time."]
+
+
+def doctor_line(state):
+    """What orch doctor says while the daily digest is on."""
+    names = daily_files(state)
+    latest = f"the latest is {names[-1]}" if names else "none written yet"
+    return (f"daily digest: on; the coordinator writes the day before's to {folder(state)} at its first pass after "
+            f"midnight and keeps the last {KEEP} ({latest})")

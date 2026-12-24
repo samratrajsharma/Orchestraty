@@ -52,7 +52,7 @@ from orchestraty.coordinator.record import Record, SchemaError, repo_key, repo_n
 from orchestraty.coordinator.spool import SpoolReader
 from orchestraty.delivery import slots
 from orchestraty.delivery.deliver import TEAM_CLAIM, Deliverer
-from orchestraty.know import commitlog, merges
+from orchestraty.know import commitlog, digest, merges
 from orchestraty.livemap import changes as git_changes
 from orchestraty.livemap import snapshots, typescript
 from orchestraty.livemap.map import LiveMap
@@ -115,6 +115,7 @@ class Coordinator:
         self.new_findings = []             # findings first seen in the last step
         self._dirty_repos = set()          # repositories whose findings must be worked out again
         self._last_expiry = None           # when expire() last looked for declarations that stopped holding
+        self._digest_day = None            # the day whose daily digest this coordinator saw to
         self.reload_config()
         self.livemap = LiveMap(state, self.log)
         self.livemap.ts.cfg = self.cfg
@@ -230,6 +231,7 @@ class Coordinator:
         self.update_findings()
         self.check_together()
         self.deliver()
+        self._digest_day = digest.daily(self.state, self.cfg["digest"], now / NS, self._digest_day, self.log)
         if lines or self.changed:
             self._status_dirty = True
         self.write_unwatched()
