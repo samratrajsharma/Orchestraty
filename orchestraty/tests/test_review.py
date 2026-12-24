@@ -245,6 +245,52 @@ def test_it_refuses_a_folder_it_cannot_review(state, tmp_path, git, capsys):
         assert (code, out) == (2, "") and err.startswith("orch review: ") and said in err
 
 
+# ------------------------------------------------------------------------------- the user page
+
+DOCS = TOP / "orchestraty" / "docs"
+
+
+def documented(page):
+    """{heading: [field]} from a docs page: the first cell of each table row that is a `name`."""
+    out, heading = {}, None
+    for line in (DOCS / page).read_text(encoding="utf-8").splitlines():
+        if line.startswith("#"):
+            heading = line.lstrip("#").strip()
+        m = re.match(r"^\| `([a-z0-9_]+)` \|", line)
+        if m:
+            out.setdefault(heading, []).append(m.group(1))
+    return out
+
+
+def test_the_user_page_gives_the_formula_and_every_field_the_json_gives(world, capsys):
+    world.branch("feat-a", {"a.py": BROKEN}, symbols=[change("a.py::charge")])
+    world.branch("feat-b", {"b.txt": "b\n"}, start="feat-a")
+    world.finding("O1", "weak", ("S-feat-a", "S-feat-b"), file="a.py")
+    data = json.loads(output(capsys, "--repo", str(world.repo), "--json")[1])
+    data["unread"] = [{"name": "feat-z", "why": "its tip cannot be read"}]          # as when a tip is gone
+    seen = {"Top level": set(data), "A default branch": set(data["defaults"][0]),
+            "A formula entry": set(data["formula"][0]), "A branch": set(), "A part": set(), "Its size": set(),
+            "A file": set(), "A symbol": set(), "A shared finding": set(), "Another branch": set(),
+            "A branch not read": set(data["unread"][0])}
+    for b in data["branches"]:
+        seen["A branch"] |= set(b)
+        seen["Its size"] |= set(b["size"])
+        for name, items in (("A part", b["parts"]), ("A file", b["files"]), ("A symbol", b["symbols"]),
+                            ("A shared finding", b["shared"]), ("Another branch", b["children"])):
+            for item in items:
+                seen[name] |= set(item)
+        for f in b["shared"]:
+            for other in f["with"]:
+                seen["Another branch"] |= set(other)
+    page = documented("review.md")
+    for heading, fields in seen.items():
+        assert fields and set(page.get(heading, [])) == fields, heading
+    assert page["The formula"] == [fact for fact, _, _ in review.FORMULA]
+    text = (DOCS / "review.md").read_text(encoding="utf-8")
+    for fact, points, words in review.FORMULA:
+        assert f"| `{fact}` | {points} | {words} |" in text, fact
+
+
 # ------------------------------------------------------------------------------- the budget
 
 def sample_world(state, tmp_path, git, monkeypatch):
