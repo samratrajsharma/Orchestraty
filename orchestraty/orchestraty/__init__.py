@@ -5,7 +5,7 @@ chain), the coordinator, the live map, the overlap rules, delivery, the adapters
 agent and the dashboard (ui).
 """
 
-__version__ = "0.3.2"        # the one place the version is kept (pyproject.toml reads it)
+__version__ = "0.4.0.dev0"        # the one place the version is kept (pyproject.toml reads it)
 
 
 def installed_version():
