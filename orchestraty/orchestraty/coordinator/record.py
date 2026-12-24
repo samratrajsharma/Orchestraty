@@ -294,15 +294,31 @@ def _team_session_row(row):
     return d
 
 
+def _connect(path):
+    db = sqlite3.connect(path, isolation_level=None, timeout=5, check_same_thread=False)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA busy_timeout = 5000")
+    return db
+
+
+def _remove_db(path):
+    """Remove a database file and its journals, where they are."""
+    for name in (path, path + "-journal", path + "-wal", path + "-shm"):
+        try:
+            os.remove(name)
+        except OSError:
+            pass
+
+
 class Record:
     def __init__(self, path, readonly=False):
         self.path = path
         self.readonly = readonly
         if not readonly:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-        self.db = sqlite3.connect(path, isolation_level=None, timeout=5, check_same_thread=False)
-        self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA busy_timeout = 5000")
+            if not os.path.exists(path):
+                self._create(path)
+        self.db = _connect(path)
         if readonly:
             self.db.execute("PRAGMA query_only = ON")
             return
@@ -312,10 +328,31 @@ class Record:
             self.db.close()                     # not held open: on Windows the file could not be moved aside
             raise
 
-    def _open(self, path):
+    def _create(self, path):
+        """Make a new record whole beside its place, then move it there. Connecting makes the file
+        at once and the tables come after, so a reader in between (orch status, orch ui) would find
+        a record with no tables. If the move fails (a file appeared there, or Windows refused it),
+        the record is made where it is, as before."""
+        made = f"{path}.new-{os.getpid()}"
+        _remove_db(made)
+        try:
+            self.db = _connect(made)
+            try:
+                self._open(made, wal=False)     # the journal is set once it is in place: no WAL file to move
+            finally:
+                self.db.close()
+            if not os.path.exists(path):
+                os.replace(made, path)
+        except (OSError, sqlite3.Error):
+            pass
+        finally:
+            _remove_db(made)
+
+    def _open(self, path, wal=True):
         """The writer's journal, and the tables brought to this schema."""
-        self.db.execute("PRAGMA journal_mode = WAL")
-        self.db.execute("PRAGMA synchronous = NORMAL")
+        if wal:
+            self.db.execute("PRAGMA journal_mode = WAL")
+            self.db.execute("PRAGMA synchronous = NORMAL")
         self.db.executescript(_TABLES)
         found = self.meta_get("schema")
         if found is None:

@@ -223,6 +223,58 @@ def test_the_record_is_created_with_its_schema_and_reopens(tmp_path):
     Record(path).close()
 
 
+def _tables_and_schema(path):
+    db = sqlite3.connect(path)
+    try:
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        schema = db.execute("SELECT value FROM meta WHERE key = 'schema'").fetchone()[0] if "meta" in tables else None
+    finally:
+        db.close()
+    return tables, schema
+
+
+def test_a_new_record_appears_only_whole(tmp_path, monkeypatch):
+    # Connecting makes the file at once and the tables come after, so a reader in between (orch
+    # status, orch ui) would find a record with no tables: a new record is made beside its place
+    # and moved there whole.
+    path = str(tmp_path / "r" / "record.sqlite")
+    moves, real_replace = [], os.replace
+
+    def replace(src, dst):
+        if dst == path:
+            assert not os.path.exists(path)                      # nothing there until it is whole
+            tables, schema = _tables_and_schema(src)
+            assert {"meta", "repos", "sessions", "findings", "changes"} <= tables and schema == str(SCHEMA)
+            assert not os.path.exists(src + "-wal")              # nothing of it left in a journal beside it
+            moves.append(src)
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace)
+    rec = Record(path)
+    assert len(moves) == 1 and rec.meta_get("schema") == str(SCHEMA)
+    assert rec.db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    rec.close()
+    assert sorted(os.listdir(tmp_path / "r")) == ["record.sqlite"]       # no copy left beside it
+    Record(path).close()                                                  # an existing record is not made again
+    assert len(moves) == 1
+
+
+def test_a_new_record_is_made_where_it_is_when_the_move_is_refused(tmp_path, monkeypatch):
+    path = str(tmp_path / "record.sqlite")
+    real_replace = os.replace
+
+    def refuse(src, dst):
+        if dst == path:
+            raise PermissionError(13, "in use")                  # as Windows refuses a file another program holds
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", refuse)
+    rec = Record(path)
+    assert rec.meta_get("schema") == str(SCHEMA) and rec.has_table("claims")
+    rec.close()
+    assert [n for n in os.listdir(tmp_path) if ".new" in n] == []         # the copy it made is gone
+
+
 def test_a_record_from_before_labels_is_brought_up_to_date(tmp_path):
     # A schema-1 record, as Orchestraty wrote it before labels: its tables, a finding, a note.
     path = tmp_path / "record.sqlite"
