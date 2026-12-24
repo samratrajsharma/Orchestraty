@@ -20,6 +20,7 @@ NS = 1_000_000_000
 A, B, T = "A1b2c3d4-aaaa", "B5e6f7a8-bbbb", "team-7f3a9c2e41b0"
 REPO = "/w/repo/.git"
 RULES_PY = Path(why.__file__).resolve().parents[1] / "rules" / "overlap.py"
+DOCS = Path(__file__).resolve().parents[1] / "docs"
 CHARGE = ["parameter amount renamed to total"]
 TASK = "refunds in cents, for the March release"
 MINE = "rename the amount everywhere"
@@ -474,6 +475,51 @@ def test_json_gives_the_same_facts_with_a_schema_and_utc_times(state, capsys):
     assert e["where"] == [{"what": "use", "file": "c.py", "line": 5, "in": "use", "session": B},
                           {"what": "use", "file": "c.py", "line": 9, "in": "use", "session": B}]
     assert data["repository"] == {"name": "repo", "common_dir": REPO}
+
+
+def documented(page):
+    """{heading: [field]} from a docs page: the first cell of each table row that is a `name`."""
+    out, heading = {}, None
+    for line in (DOCS / page).read_text(encoding="utf-8").splitlines():
+        if line.startswith("#"):
+            heading = line.lstrip("#").strip()
+        m = re.match(r"^\| `([a-z0-9_]+)` \|", line)
+        if m:
+            out.setdefault(heading, []).append(m.group(1))
+    return out
+
+
+def test_docs_name_every_field_json_gives(state, capsys):
+    fill(state)
+    together.save_result(state, {"repo": REPO, "findings": [KEYS["O1"]], "sessions": [A, B], "at":
+                                 time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "result": "conflict",
+                                 "conflicts": ["c.py"]})
+    page = documented("why.md")
+    seen = {"Top level": set(), "A finding": set(), "The change": set(), "What each session did": set(),
+            "A session": set(), "What a session declared": set(), "What a session claimed": set(),
+            "Where they meet": set(), "What happened since": set()}
+    for key in list(KEYS.values()) + [TS, LATENT, TEAM_KEY]:
+        code, out, _ = text_of(capsys, key, "--json", "--with-lines")
+        data = json.loads(out)
+        seen["Top level"] |= set(data)
+        for e in data["findings"]:
+            seen["A finding"] |= set(e)
+            seen["The change"] |= set(e["change"])
+            for b in e["change"]["by"]:
+                seen["What each session did"] |= set(b)
+            for s in e["sessions"]:
+                seen["A session"] |= set(s)
+                for d in s["declared"]:
+                    seen["What a session declared"] |= set(d)
+                for c in s["claimed"]:
+                    seen["What a session claimed"] |= set(c)
+            for w in e["where"]:
+                seen["Where they meet"] |= set(w)
+            for h in e["history"]:
+                seen["What happened since"] |= set(h)
+    for heading, fields in seen.items():
+        assert fields <= set(page.get(heading, [])), (heading, sorted(fields - set(page.get(heading, []))))
+        assert set(page.get(heading, [])) <= fields, (heading, sorted(set(page.get(heading, [])) - fields))
 
 
 # ------------------------------------------------------------------------------- the budget
