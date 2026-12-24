@@ -639,6 +639,56 @@ def doctor_lines(state, cwd):
 
 
 # --------------------------------------------------------------------------------------- #
+# The user page
+# --------------------------------------------------------------------------------------- #
+DOCS = Path(__file__).resolve().parents[1] / "docs"
+
+
+def documented(page):
+    """{heading: [field]} from a docs page: the first cell of each table row that is a `name`."""
+    out, heading = {}, None
+    for line in (DOCS / page).read_text(encoding="utf-8").splitlines():
+        if line.startswith("#"):
+            heading = line.lstrip("#").strip()
+        m = re.match(r"^\| `([a-z0-9_]+)` \|", line)
+        if m:
+            out.setdefault(heading, []).append(m.group(1))
+    return out
+
+
+def test_the_user_page_names_every_field_the_json_gives(state, tmp_path):
+    busy_day(state, tmp_path)
+    data = digest.make(state, day=DAY, now=MORNING).data
+    [repo] = data["repositories"]
+    s = repo["sections"]
+
+    def keys(items, less=()):
+        return set().union(*(set(x) for x in items)) - set(less)
+    finding = set(next(x["finding"] for x in s["notes"]["items"] if x["finding"]))
+    seen = {"Top level": set(data), "The window": set(data["window"]), "A repository": set(repo),
+            "The sessions section": set(s["sessions"]), "A session": keys(s["sessions"]["items"]),
+            "The overlaps section": set(s["overlaps"]), "An overlap": keys(s["overlaps"]["items"], finding),
+            "The notes section": set(s["notes"]), "A note": keys(s["notes"]["items"]),
+            "A claim": keys(x["claim"] for x in s["notes"]["items"] if x["claim"]),
+            "The risks section": set(s["risks"]), "A risk": keys(s["risks"]["items"], finding),
+            "The labels section": set(s["labels"]), "A label": keys(s["labels"]["items"], finding),
+            "The missed section": set(s["missed"]), "A report": keys(s["missed"]["items"]),
+            "A finding": finding, "A session it is between": keys(x for f in s["overlaps"]["items"]
+                                                                  for x in f["sessions"])}
+    for items in (s["overlaps"]["items"], s["risks"]["items"], s["labels"]["items"],
+                  [x["finding"] for x in s["notes"]["items"] if x["finding"]]):
+        assert all(finding <= set(x) for x in items)
+    page = documented("digest.md")
+    for heading, fields in seen.items():
+        assert fields and set(page.get(heading, [])) == fields, heading
+    assert set(page) == set(seen)
+    text = (DOCS / "digest.md").read_text(encoding="utf-8")
+    assert "`" + "`, `".join(s) + "`" in text                     # the sections, named in their order
+    assert [f.__name__ for f in digest.SECTIONS] == ["sessions_worked", "overlaps_found", "notes_delivered",
+                                                     "risks_open", "labels_given", "missed_reports"]
+
+
+# --------------------------------------------------------------------------------------- #
 # The budget
 # --------------------------------------------------------------------------------------- #
 @pytest.mark.heavy
