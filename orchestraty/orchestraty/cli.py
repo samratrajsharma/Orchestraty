@@ -1086,6 +1086,16 @@ def cmd_merge_order(args):
     return 0
 
 
+def cmd_review(args):
+    from orchestraty.know import review
+    try:
+        data = review.collect(State(), args.repo or os.getcwd())
+    except review.Refused as exc:
+        return _refuse("review", exc)
+    sys.stdout.write(json.dumps(data, indent=2) + "\n" if args.json else review.render(data))
+    return 0
+
+
 def _seconds(text):
     try:
         value = int(text)
@@ -1759,6 +1769,17 @@ def build_parser():
                                             "another's breaking change merges after it; two that use each other's "
                                             "merge together. Reads the record without changing it.")
     merge.set_defaults(handler=cmd_merge_order)
+    review = commands.add_parser("review", help="the open branches, highest review risk first",
+                                 description="Rank a repository's open branches (the sessions' branches whose work "
+                                             "is not on the default branch yet) by review risk, from facts about "
+                                             "their code: breaking changes and the places that call them, changed "
+                                             "functions no test calls, open findings shared with other branches, "
+                                             "branches based on them, and size. The score is a fixed formula of "
+                                             "those facts, printed at the end. Reads the record and git without "
+                                             "changing them; runs no tests.")
+    review.add_argument("--repo", metavar="DIR", help="a folder inside the repository (default: here)")
+    review.add_argument("--json", action="store_true", help="print JSON (schema in the 'schema' field)")
+    review.set_defaults(handler=cmd_review)
 
     stats = commands.add_parser("stats", help="how Orchestraty was used, week by week",
                                 description="Usage, week by week, from the record: sessions, findings, notes and "
