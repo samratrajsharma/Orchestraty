@@ -1126,6 +1126,25 @@ def cmd_stats(args):
     return _save_shown("stats", text, args.out, args.yes, "this summary")
 
 
+def cmd_digest(args):
+    from orchestraty import events
+    from orchestraty.know import digest
+    try:
+        day = digest.parse_day(args.day) if args.day else None
+        try:
+            since = events.parse_since(args.since) if args.since else None
+        except ValueError as exc:
+            raise digest.Refused(f"--since takes a time (2026-05-03T14:00, 30m, 2h, 1d): {exc}") from None
+        made = digest.make(State(), day=day, since=since, repo=args.repo)
+    except digest.Refused as exc:
+        return _refuse("digest", exc)
+    if args.json:
+        print(json.dumps(made.data, indent=2))
+    else:
+        sys.stdout.write(made.markdown() if args.markdown else made.text())
+    return 0
+
+
 def _taken(out):
     return f"{os.path.abspath(out)} exists already: name a file that does not"
 
@@ -1791,6 +1810,21 @@ def build_parser():
     stats.add_argument("--out", metavar="FILE", help="with --summary: save it to FILE once you have seen it")
     stats.add_argument("--yes", action="store_true", help="save without asking")
     stats.set_defaults(handler=cmd_stats)
+
+    dg = commands.add_parser("digest", help="one short summary of the day: what happened, what is still open",
+                             description="What happened between the sessions in the last 24 hours, in every "
+                                         "watched repository: the sessions that worked, the overlaps found and "
+                                         "resolved, the notes delivered and acted on, the labels given and the "
+                                         "missed-note reports; then the risks still open, numbered as orch findings "
+                                         "numbers them. Reads the record without changing it.")
+    when = dg.add_mutually_exclusive_group()
+    when.add_argument("--day", metavar="YYYY-MM-DD", help="one day, midnight to midnight in local time")
+    when.add_argument("--since", metavar="TIME", help="from TIME to now: 2026-05-03T14:00, 30m, 2h, 7d")
+    dg.add_argument("--repo", metavar="DIR", help="only the repository (or folder project) holding DIR")
+    form = dg.add_mutually_exclusive_group()
+    form.add_argument("--json", action="store_true", help="print JSON (schema in the 'schema' field)")
+    form.add_argument("--markdown", action="store_true", help="print it as the daily file has it")
+    dg.set_defaults(handler=cmd_digest)
 
     feedback = commands.add_parser(
         "feedback", help="your feedback: the stats summary and your comment, shown first; sends nothing",
