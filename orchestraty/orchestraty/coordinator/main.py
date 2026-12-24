@@ -52,8 +52,8 @@ from orchestraty.coordinator.record import Record, SchemaError, repo_key, repo_n
 from orchestraty.coordinator.spool import SpoolReader
 from orchestraty.delivery import slots
 from orchestraty.delivery.deliver import TEAM_CLAIM, Deliverer
+from orchestraty.know import commitlog, merges
 from orchestraty.livemap import changes as git_changes
-from orchestraty.know import commitlog
 from orchestraty.livemap import snapshots, typescript
 from orchestraty.livemap.map import LiveMap
 from orchestraty.rules import overlap
@@ -132,6 +132,7 @@ class Coordinator:
         self._team_seen = {}               # team session id -> branch, comparison and writer facts last kept
         self._team_followed = {}           # (repository key, remote) -> branches followed as team sessions
         self._saw_hooked = any(s["agent"] not in NO_NOTES for s in self.sessions.values())
+        self.merges = merges.Watch(state, self.record, self.log, now_ns())
         self.together = together.Worker(state)
         self._together_due = {}            # (session, session) -> the check to queue once its minute is up
         self._together_queued = {}         # (session, session) -> when its last check was queued (monotonic)
@@ -219,8 +220,10 @@ class Coordinator:
                 together.clean_scratch(self.state)
             if not self.livemap.ts.busy():          # nor is a compiler run's folder taken from under it
                 typescript.clean(self.state, {s["worktree"] for s in self.sessions.values() if s.get("worktree")})
+        scanned = self._last_scan
         self.update_map()
         self.commits.record_pass(self.record, self.sessions, self.livemap.branches, self.now_ns())
+        self.merges.step(self.sessions, self.cfg, self.now_ns(), due=self._last_scan != scanned)
         if self.team is not None:
             self.team.tick(self._team_repos(), self.now_ns())
             self._keep_team_outcomes()
