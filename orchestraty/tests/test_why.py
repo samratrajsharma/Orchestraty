@@ -2,6 +2,7 @@
 writing to it."""
 import ast
 import json
+import os
 import re
 import sqlite3
 import time
@@ -474,7 +475,7 @@ def test_json_gives_the_same_facts_with_a_schema_and_utc_times(state, capsys):
     assert e["first_seen"].endswith("Z") and e["last_seen"].endswith("Z") and e["resolved"] is None
     assert e["where"] == [{"what": "use", "file": "c.py", "line": 5, "in": "use", "session": B},
                           {"what": "use", "file": "c.py", "line": 9, "in": "use", "session": B}]
-    assert data["repository"] == {"name": "repo", "common_dir": REPO}
+    assert data["repository"] == {"name": "repo", "common_dir": os.path.normpath(REPO)}   # as the record keeps it
 
 
 def documented(page):
