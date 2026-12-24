@@ -766,6 +766,17 @@ def cmd_findings(args):
     return 0
 
 
+def cmd_why(args):
+    from orchestraty.know import why
+    lines = args.with_lines or (not args.json and sys.stdout.isatty())   # people's words: for a person, on a terminal
+    try:
+        data = why.collect(State(), args.finding, here=os.getcwd(), with_lines=lines)
+    except why.Refused as exc:
+        return _refuse("why", exc)
+    sys.stdout.write(json.dumps(data, indent=2) + "\n" if args.json else why.render(data))
+    return 0
+
+
 def _cut(text, limit, what):
     """The sentence that says the user's own words, `what`, were cut to `limit` characters, or ""."""
     length = len((text or "").strip())
@@ -1664,6 +1675,18 @@ def build_parser():
                                                                              "(default 7)")
     findings.add_argument("--json", action="store_true", help="print JSON (schema in the 'schema' field)")
     findings.set_defaults(handler=cmd_findings)
+
+    why = commands.add_parser("why", help="the evidence behind a finding",
+                              description="Explain a finding from what the record holds: its rule and strength, the "
+                                          "change, the sessions, where they meet, what happened since, what would "
+                                          "settle it and how to label it. With no finding, the newest open findings "
+                                          "of the repository you are in, at most five. Reads the record without "
+                                          "changing it.")
+    why.add_argument("finding", nargs="?", help="its number from orch findings (24 hours), or its key")
+    why.add_argument("--json", action="store_true", help="print JSON (schema in the 'schema' field)")
+    why.add_argument("--with-lines", action="store_true", help="task lines and label reasons too, which only a "
+                                                               "terminal shows otherwise (for people, not for agents)")
+    why.set_defaults(handler=cmd_why)
 
     label = commands.add_parser("label", help="your verdict on a finding",
                                 description="Label a finding real, harmless or false. Kept in the record on "
