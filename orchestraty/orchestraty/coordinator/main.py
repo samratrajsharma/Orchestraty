@@ -53,6 +53,7 @@ from orchestraty.coordinator.spool import SpoolReader
 from orchestraty.delivery import slots
 from orchestraty.delivery.deliver import TEAM_CLAIM, Deliverer
 from orchestraty.livemap import changes as git_changes
+from orchestraty.know import commitlog
 from orchestraty.livemap import snapshots, typescript
 from orchestraty.livemap.map import LiveMap
 from orchestraty.rules import overlap
@@ -125,6 +126,7 @@ class Coordinator:
         self._rescan = None                # (id, sessions before) while a pass orch ui's Refresh asked for runs
         self._repo_keys = {r["id"]: r["key"] for r in self.record.repos()}
         self.cloud = CloudBranches(state, self.log)
+        self.commits = commitlog.CommitLog(log=self.log)   # which commits each session makes
         self.team = None                   # team sync's work: made once a repository has it on
         self.teamwork = None               # teammates' branches as sessions, made with it
         self._team_seen = {}               # team session id -> branch, comparison and writer facts last kept
@@ -218,6 +220,7 @@ class Coordinator:
             if not self.livemap.ts.busy():          # nor is a compiler run's folder taken from under it
                 typescript.clean(self.state, {s["worktree"] for s in self.sessions.values() if s.get("worktree")})
         self.update_map()
+        self.commits.record_pass(self.record, self.sessions, self.livemap.branches, self.now_ns())
         if self.team is not None:
             self.team.tick(self._team_repos(), self.now_ns())
             self._keep_team_outcomes()
