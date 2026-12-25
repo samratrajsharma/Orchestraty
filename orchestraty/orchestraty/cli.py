@@ -1099,6 +1099,28 @@ def cmd_review(args):
     return 0
 
 
+def cmd_trail(args):
+    from orchestraty import events
+    from orchestraty.know import trail
+    lines = args.with_lines or (not args.json and sys.stdout.isatty())   # people's words: for a person, on a terminal
+    try:
+        try:
+            since = events.parse_since(args.since) if args.since else None
+        except ValueError as exc:
+            raise trail.Refused(f"--since takes a time (2026-05-03T14:00, 30m, 2h, 1d): {exc}") from None
+        if args.session is not None:
+            data = trail.story(State(), args.session, since=since, with_lines=lines)
+        else:
+            data = trail.collect(State(), here=args.repo, since=since, everywhere=args.all, with_lines=lines)
+    except trail.Refused as exc:
+        return _refuse("trail", exc)
+    if args.json:
+        sys.stdout.write(json.dumps(data, indent=2) + "\n")
+    else:
+        sys.stdout.write(trail.render_story(data) if args.session is not None else trail.render(data))
+    return 0
+
+
 def _seconds(text):
     try:
         value = int(text)
@@ -1802,6 +1824,25 @@ def build_parser():
     review.add_argument("--repo", metavar="DIR", help="a folder inside the repository (default: here)")
     review.add_argument("--json", action="store_true", help="print JSON (schema in the 'schema' field)")
     review.set_defaults(handler=cmd_review)
+    tr = commands.add_parser("trail", help="what each agent did, session by session",
+                             description="What each session of the repository you are in did in the last 24 hours, "
+                                         "from the record alone: its agent, branch and worktree, when it started and "
+                                         "ended, the files and contracts it changed, its commits, the notes it got "
+                                         "and whether it acted on them, the findings it was in, its claims, "
+                                         "declarations and handoffs, and when its branch was ready and merged. With "
+                                         "--session, that session's story in time order. Reads the record without "
+                                         "changing it.")
+    tr.add_argument("--since", metavar="TIME", help="from TIME to now: 2026-05-03T14:00, 30m, 2h, 7d (default: the "
+                                                    "last 24 hours)")
+    scope = tr.add_mutually_exclusive_group()
+    scope.add_argument("--repo", metavar="DIR", help="the repository (or folder project) holding DIR (default: here)")
+    scope.add_argument("--all", action="store_true", help="every repository the record has")
+    scope.add_argument("--session", metavar="ID", help="one session's story in time order (its id, or its first "
+                                                        "characters)")
+    tr.add_argument("--json", action="store_true", help="print JSON (schema in the 'schema' field)")
+    tr.add_argument("--with-lines", action="store_true", help="task lines too, which only a terminal shows otherwise "
+                                                              "(for people, not for agents)")
+    tr.set_defaults(handler=cmd_trail)
 
     stats = commands.add_parser("stats", help="how Orchestraty was used, week by week",
                                 description="Usage, week by week, from the record: sessions, findings, notes and "
