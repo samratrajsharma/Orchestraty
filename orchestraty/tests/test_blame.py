@@ -1,5 +1,5 @@
-"""orch blame: from lines of a file back to the session, agent and task that made it, with real
-commits."""
+"""orch blame: from lines of a file, or from a change to a function's contract, back to the session,
+agent and task that made it, with real commits."""
 import json
 import os
 import subprocess
@@ -15,6 +15,7 @@ from orchestraty import cli
 from orchestraty.coordinator.record import Record
 from orchestraty.know import blame, commits, merges
 from orchestraty.paths import State
+from orchestraty.rules.overlap import Finding
 
 NS = 1_000_000_000
 ZONE = timezone(timedelta(hours=5, minutes=30))
@@ -205,17 +206,116 @@ def test_lines_not_committed_yet_and_a_file_with_no_history(state, repo, git):
 
 
 # --------------------------------------------------------------------------------------- #
+# A function's contract
+# --------------------------------------------------------------------------------------- #
+CHARGE = "def charge(amount{}):\n    return amount * 2\n\n\ndef other():\n    return 1\n"
+
+
+def history_repo(state, repo, git):
+    """A function added, changed twice, renamed, moved to another file and removed, by sessions
+    and outside them. Returns the commits, oldest first."""
+    added = commit(git, repo, {"calc.py": CHARGE.format("")})
+    body = commit(git, repo, {"calc.py": CHARGE.format("").replace("* 2", "* 3")})        # body only: no change
+    once = commit(git, repo, {"calc.py": CHARGE.format(", currency").replace("* 2", "* 3")})
+    twice = commit(git, repo, {"calc.py": CHARGE.format(", currency, rate=1").replace("* 2", "* 3")})
+    renamed = commit(git, repo, {"calc.py": CHARGE.format(", currency, rate=1").replace("* 2", "* 3").replace(
+        "def charge", "def bill")})
+    moved = commit(git, repo, {"calc.py": "def other():\n    return 1\n",
+                               "billing.py": "def bill(amount, currency, rate=1):\n    return amount * 3\n\n\n"
+                                             "def keep():\n    return 0\n"})
+    removed = commit(git, repo, {"billing.py": "def keep():\n    return 0\n"})
+    rec = Record(state.record)
+    with rec.transaction():
+        rid = rec.repo_id(str(repo / ".git"))
+        session(rec, rid, "A1", "claude", "main", repo)
+        session(rec, rid, "B2", "codex", "main", repo)
+        made(rec, rid, "A1", repo, added, body, once, removed)
+        made(rec, rid, "B2", repo, twice, moved)
+        rec.put_finding(rid, Finding("O3|calc.py::charge|A1|B2|b.py", "O3", "strong", ("A1", "B2"), changer="A1",
+                                     receiver="B2", symbol="calc.py::charge", file="b.py"), 4 * NS)
+        rec.put_finding(rid, Finding("O4|billing.py::bill|A1|B2|c.py", "O4", "strong", ("A1", "B2"), changer="A1",
+                                     receiver="B2", symbol="billing.py::bill", file="c.py"), 5 * NS)
+        rec.put_finding(rid, Finding("O3|calc.py::charge|B2|A1|d.py", "O3", "medium", ("A1", "B2"), changer="B2",
+                                     receiver="A1", symbol="calc.py::charge", file="d.py"), 6 * NS)
+        rec.resolve_finding("O3|calc.py::charge|A1|B2|b.py", 7 * NS)
+    rec.close()
+    return added, body, once, twice, renamed, moved, removed
+
+
+def test_a_function_renamed_removed_moved_and_changed_twice(state, repo, git):
+    added, body, once, twice, renamed, moved, removed = history_repo(state, repo, git)
+    data = blame.collect(state, "billing.py::bill", here=str(repo))
+    assert (data["of"], data["symbol"], data["exists"], data["complete"], data["limited"]) == (
+        "function", "billing.py::bill", False, True, False)
+    assert [(c["commit"], c["change"], c["symbol"], c["was"], c["contract"]) for c in data["changes"]] == [
+        (removed, "removed", None, "billing.py::bill", "breaking"),
+        (moved, "moved", "billing.py::bill", "calc.py::bill", "review"),
+        (renamed, "renamed", "calc.py::bill", "calc.py::charge", "breaking"),
+        (twice, "signature", "calc.py::charge", "calc.py::charge", "compatible"),
+        (once, "signature", "calc.py::charge", "calc.py::charge", "breaking"),
+        (added, "added", "calc.py::charge", None, "compatible")]                 # the body change is not one
+    by = {c["commit"]: c for c in data["changes"]}
+    assert [s["session"] for s in by[removed]["sessions"]] == ["A1"] and by[renamed]["sessions"] == []
+    assert [f["key"] for f in by[removed]["findings"]] == ["O4|billing.py::bill|A1|B2|c.py"]
+    assert [(f["key"], f["open"]) for f in by[once]["findings"]] == [("O3|calc.py::charge|A1|B2|b.py", False)]
+    assert [f["key"] for f in by[twice]["findings"]] == ["O3|calc.py::charge|B2|A1|d.py"]   # B2's: its change
+    assert by[once]["reasons"] and by[twice]["reasons"]
+    text = blame.render(data)
+    lines = text.splitlines()
+    assert lines[0] == "billing.py::bill, on main: its contract, newest first (it is not there now):"
+    assert lines[1].startswith(f"  {removed[:12]}  ") and lines[1].endswith("  removed (breaking)")
+    assert "  moved from calc.py::bill to billing.py::bill (review)" in text
+    assert "  renamed from calc.py::charge to calc.py::bill (breaking)" in text
+    assert "      caused: strong O4 billing.py::bill -> c.py (removed), still open" in lines
+    assert by[added]["findings"] == []                                     # adding it causes none
+    assert "      not made in a session Orchestraty saw" in lines
+    assert lines[-2].endswith("  added") and lines[-1] == "      main (Claude Code, session A1), made in its worktree"
+    old = blame.collect(state, "calc.py::charge", here=str(repo))
+    assert [(c["commit"], c["change"], c["symbol"]) for c in old["changes"]] == [
+        (renamed, "renamed", "calc.py::bill"), (twice, "signature", "calc.py::charge"),
+        (once, "signature", "calc.py::charge"), (added, "added", "calc.py::charge")]
+    cut = blame.collect(state, "billing.py::bill", here=str(repo), limit=2)
+    assert [c["change"] for c in cut["changes"]] == ["removed", "moved"]
+    assert (cut["complete"], cut["limited"]) == (False, True)
+    assert blame.render(cut).splitlines()[-1] == f"  (cut after {cut['walked']} commits: --limit)"
+    no_people(text, json.dumps(data))
+
+
+def test_a_rename_that_keeps_the_old_name_bound(state, repo, git):
+    added = commit(git, repo, {"keep.py": "def charge(amount):\n    return amount\n"})
+    renamed = commit(git, repo, {"keep.py": "def bill(amount):\n    return amount\n\n\ncharge = bill\n"})
+    new = blame.collect(state, "keep.py::bill", here=str(repo))
+    assert [(c["commit"], c["change"], c["was"], c["contract"]) for c in new["changes"]] == [
+        (renamed, "renamed", "keep.py::charge", "none"), (added, "added", None, "compatible")]  # calls still work
+    old = blame.collect(state, "keep.py::charge", here=str(repo))
+    [change, first] = old["changes"]
+    assert (change["change"], change["symbol"], change["was"], first["change"]) == (
+        "renamed", "keep.py::bill", "keep.py::charge", "added")
+    assert change["reasons"] == ["renamed to bill, kept under its old name"]
+
+
+def test_a_function_on_the_branch_now_and_one_never_there(state, repo, git):
+    history_repo(state, repo, git)
+    here = blame.collect(state, "calc.py::other", here=str(repo))
+    assert here["exists"] and [c["change"] for c in here["changes"]] == ["added"]
+    none = blame.collect(state, "calc.py::nothing", here=str(repo))
+    assert (none["exists"], none["changes"], none["complete"]) == (False, [], True)
+    assert blame.render(none) == "calc.py::nothing: no commit on main that was read has it.\n"
+    first = blame.collect(state, "a.py::charge", here=str(repo))           # in the repository's first commit
+    assert [c["change"] for c in first["changes"]] == ["added"] and first["changes"][0]["parent"] is None
+
+
+# --------------------------------------------------------------------------------------- #
 # The command
 # --------------------------------------------------------------------------------------- #
 def test_orch_blame_prints_text_or_json(state, repo, git, capsys, monkeypatch):
-    commit(git, repo, {"calc.py": "def charge(amount):\n    return amount * 2\n"})
-    commit(git, repo, {"calc.py": "def charge(amount):\n    return amount * 2\n\n\ndef other():\n    return 1\n"})
+    history_repo(state, repo, git)
     monkeypatch.chdir(repo)
     assert cli.main(["blame", "calc.py:1-2"]) == 0
     assert capsys.readouterr().out.startswith("calc.py, lines 1-2, on main:\n")
-    assert cli.main(["blame", "calc.py", "--json", "--limit", "1"]) == 0
+    assert cli.main(["blame", "billing.py::bill", "--json", "--limit", "1"]) == 0
     data = json.loads(capsys.readouterr().out)
-    assert data["schema"] == 1 and len(data["ranges"]) == 1 and data["limited"]
+    assert data["schema"] == 1 and [c["change"] for c in data["changes"]] == ["removed"] and data["limited"]
     assert cli.main(["blame", "calc.py", "--json"]) == 0
     out = capsys.readouterr().out
     assert json.loads(out)["of"] == "lines" and "task" not in out
@@ -235,6 +335,10 @@ def test_orch_blame_refuses_what_it_cannot_read(state, repo, tmp_path, capsys, m
     (outside / "x.py").write_text("x = 1\n", encoding="utf-8")
     assert cli.main(["blame", str(outside / "x.py")]) != 0
     assert "is in no git repository" in capsys.readouterr().err
+    assert cli.main(["blame", "::nothing"]) != 0
+    assert "name a function as path::name" in capsys.readouterr().err
+    assert cli.main(["blame", "web/app.ts::start"]) != 0
+    assert "is not a Python file" in capsys.readouterr().err
     assert cli.main(["blame", "a.py", "--limit", "-1"]) != 0
     capsys.readouterr()
 
@@ -293,3 +397,28 @@ def test_a_2000_line_file_in_under_2_seconds(state, git, tmp_path):
         assert sum(1 for c in data["commits"] if c["sessions"]) == 30
         return took, 2000.0, f"blaming a 2,000-line file of 40 commits took {took:.0f} ms"
     within_budget(measure)
+
+
+@pytest.mark.heavy
+def test_a_functions_history_over_200_commits_in_under_5_seconds(state, git, tmp_path):
+    top = tmp_path / "long"
+    top.mkdir()
+    git(top, "init", "-q")
+    rest = "".join(f"\n\ndef helper_{n}(x, y=2):\n    total = x + y\n    return total * {n}\n" for n in range(60))
+    versions = []
+    for c in range(200):
+        params = "a, b" + (", c=1" if (c // 10) % 2 else "")             # its signature changes every 10 commits
+        versions.append(("long.py", f"def target({params}):\n    return a + {c}\n" + rest))
+    fast_import(top, versions)
+    git(top, "reset", "-q", "--hard", "main")
+
+    def measure():
+        started = time.perf_counter()
+        data = blame.collect(state, "long.py::target", here=str(top))
+        blame.render(data), json.dumps(data)
+        took = (time.perf_counter() - started) * 1000
+        assert data["walked"] == 200 and data["complete"]
+        assert [c["change"] for c in data["changes"]] == ["signature"] * 19 + ["added"]
+        return took, 5000.0, f"the contract history of a function over 200 commits took {took:.0f} ms"
+    within_budget(measure)
+

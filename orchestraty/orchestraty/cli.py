@@ -1813,14 +1813,19 @@ def build_parser():
     review.add_argument("--repo", metavar="DIR", help="a folder inside the repository (default: here)")
     review.add_argument("--json", action="store_true", help="print JSON (schema in the 'schema' field)")
     review.set_defaults(handler=cmd_review)
-    bl = commands.add_parser("blame", help="which session, agent and task made these lines",
+    bl = commands.add_parser("blame", help="which session, agent and task made these lines, or this contract",
                              description="For lines of a file (path, path:line or path:start-end), git blame "
                                          "and, for each commit, the session that made it, its agent, branch and "
                                          "task line, and how: made there, rebased, cherry-picked, or part of a "
-                                         "squash merge of its branch. Never shows an author, an email or a line's "
-                                         "content. Reads the record and git without changing them.")
-    bl.add_argument("target", help="path[:line[-end]]")
-    bl.add_argument("--limit", type=int, default=0, metavar="N", help="at most N line ranges (default: all)")
+                                         "squash merge of its branch. For a function or class named as orch "
+                                         "findings names it (path::name), the history of its contract on this "
+                                         "branch, newest first: each commit that changed its signature, renamed, "
+                                         "moved or removed it, with its sessions and the findings it caused. Never "
+                                         "shows an author, an email or a line's content. Reads the record and git "
+                                         "without changing them.")
+    bl.add_argument("target", help="path[:line[-end]], or path::name for a function's contract")
+    bl.add_argument("--limit", type=int, default=0, metavar="N", help="at most N line ranges or contract changes "
+                                                                      "(default: all)")
     bl.add_argument("--json", action="store_true", help="print JSON (schema in the 'schema' field)")
     bl.add_argument("--with-lines", action="store_true", help="task lines too, which only a terminal shows "
                                                               "otherwise (for people, not for agents)")
