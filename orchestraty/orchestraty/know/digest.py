@@ -592,12 +592,12 @@ def make(state, day=None, since=None, repo=None, now=None):
     hours: for every watched repository, or with `repo` for the one holding that folder."""
     now = time.time() if now is None else now
     w = window(day, since, now)
-    only = _repository(state, repo) if repo else None
+    only = repository(state, repo) if repo else None
     facts, unplaced = _read(state, config.load(state), w, now, only)
     return Digest(w, [(f, [section(f) for section in SECTIONS]) for f in facts], unplaced, now)
 
 
-def _repository(state, here):
+def repository(state, here):
     """(common folder, name) of the git repository holding the folder `here`, else of the folder
     project the record has that holds it. Refuses outside both."""
     path = os.path.abspath(here)
