@@ -1099,6 +1099,17 @@ def cmd_review(args):
     return 0
 
 
+def cmd_blame(args):
+    from orchestraty.know import blame
+    lines = args.with_lines or (not args.json and sys.stdout.isatty())   # people's words: for a person, on a terminal
+    try:
+        data = blame.collect(State(), args.target, here=os.getcwd(), limit=args.limit, with_lines=lines)
+    except blame.Refused as exc:
+        return _refuse("blame", exc)
+    sys.stdout.write(json.dumps(data, indent=2) + "\n" if args.json else blame.render(data))
+    return 0
+
+
 def _seconds(text):
     try:
         value = int(text)
@@ -1802,6 +1813,18 @@ def build_parser():
     review.add_argument("--repo", metavar="DIR", help="a folder inside the repository (default: here)")
     review.add_argument("--json", action="store_true", help="print JSON (schema in the 'schema' field)")
     review.set_defaults(handler=cmd_review)
+    bl = commands.add_parser("blame", help="which session, agent and task made these lines",
+                             description="For lines of a file (path, path:line or path:start-end), git blame "
+                                         "and, for each commit, the session that made it, its agent, branch and "
+                                         "task line, and how: made there, rebased, cherry-picked, or part of a "
+                                         "squash merge of its branch. Never shows an author, an email or a line's "
+                                         "content. Reads the record and git without changing them.")
+    bl.add_argument("target", help="path[:line[-end]]")
+    bl.add_argument("--limit", type=int, default=0, metavar="N", help="at most N line ranges (default: all)")
+    bl.add_argument("--json", action="store_true", help="print JSON (schema in the 'schema' field)")
+    bl.add_argument("--with-lines", action="store_true", help="task lines too, which only a terminal shows "
+                                                              "otherwise (for people, not for agents)")
+    bl.set_defaults(handler=cmd_blame)
 
     stats = commands.add_parser("stats", help="how Orchestraty was used, week by week",
                                 description="Usage, week by week, from the record: sessions, findings, notes and "
