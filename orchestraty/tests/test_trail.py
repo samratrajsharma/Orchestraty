@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -10,6 +11,7 @@ import pytest
 
 from helpers import within_budget
 from orchestraty import cli, config
+from orchestraty.claims import note_key as claim_note_key
 from orchestraty.coordinator.record import Record
 from orchestraty.know import digest, merges, trail
 from orchestraty.paths import State
@@ -130,7 +132,8 @@ def busy(state, repo, tmp_path):
         rec.resolve_finding(f1.key, at(11, 30))
         delivered(rec, f1.key, "B2", "edit", at(10, 6))
         delivered(rec, f2.key, "A1", "next", at(10, 12))
-        rec.add_claim(rid, "A1", "file", "a.py", "a.py", True, at(10, 28), at(14))
+        claim = rec.add_claim(rid, "A1", "file", "a.py", "a.py", True, at(10, 28), at(14))
+        delivered(rec, claim_note_key(claim), "B2", "edit", at(10, 30))
         rec.add_claim(rid, "B2", "area", "src", "", False, at(10, 40), at(10, 50))   # a folder, expired
         committed(rec, rid, "A1", A_FIRST, at(10, 15))
         committed(rec, rid, "A1", A_TIP, at(12, 30))
@@ -178,8 +181,9 @@ asha's feat/search (team sync: Codex, session T5)
 
 fix/tax (Codex, session B2), in wt-b
   08:00 to 11:00 (3 hours), still live
-  1 note, none acted on:
+  2 notes, none acted on:
     at 10:06, about strong O3 a.py::charge -> b.py with feat/refunds
+    at 10:30, about a claim on a.py by feat/refunds
   2 findings:
     strong O3 a.py::charge -> b.py with feat/refunds: found 10:05, resolved 11:30
     medium O1 c.py with feat/refunds: found 10:10, still open
@@ -552,3 +556,55 @@ def test_one_sessions_story_in_under_300_ms(state, tmp_path):
         assert sum(x["edits"] for x in data["story"] if x["kind"] == "edits") == 2500
         return took, 300.0, f"the story of a session of 2,500 events took {took:.0f} ms"
     within_budget(measure)
+
+
+# --------------------------------------------------------------------------------------- #
+# The user page
+# --------------------------------------------------------------------------------------- #
+DOCS = Path(__file__).resolve().parents[1] / "docs"
+
+
+def documented(page):
+    """{heading: [field]} from a docs page: the first cell of each table row that is a `name`."""
+    out, heading = {}, None
+    for line in (DOCS / page).read_text(encoding="utf-8").splitlines():
+        if line.startswith("#"):
+            heading = line.lstrip("#").strip()
+        m = re.match(r"^\| `([a-z0-9_]+)` \|", line)
+        if m:
+            out.setdefault(heading, []).append(m.group(1))
+    return out
+
+
+def test_the_user_page_names_every_field_the_json_gives(state, repo, tmp_path):
+    busy(state, repo, tmp_path)
+    data = trail.collect(state, here=str(repo), now=NOW, with_lines=True)
+    told = trail.story(state, "A1", now=NOW, with_lines=True)
+    sessions = data["repositories"][0]["sessions"]
+
+    def keys(items):
+        return set().union(*(set(x) for x in items))
+
+    def every(field):
+        return [x for s in sessions for x in s[field]]
+    branches = every("branches")
+    seen = {"Top level": set(data), "The window": set(data["window"]), "A repository": set(data["repositories"][0]),
+            "A session": keys(sessions), "A file": keys(every("files")), "A contract change": keys(every("contracts")),
+            "A commit": keys(every("commits")), "A note": keys(every("notes")),
+            "A claim a note is about": keys(n["claim"] for n in every("notes") if n["claim"]),
+            "A finding": keys(every("findings")),
+            "Another session in it": keys(o for f in every("findings") for o in f["with"]),
+            "A claim": keys(every("claims")), "A declaration": keys(every("declarations")),
+            "A handoff": keys(every("handoffs")), "A branch": keys(branches),
+            "Ready": keys(b["ready"] for b in branches if b["ready"]),
+            "Merged": keys(b["merged"] for b in branches if b["merged"]),
+            "A story": set(told), "Its repository": set(told["repository"]), "A step": keys(told["story"]),
+            "A file edited": keys(f for x in told["story"] if x["kind"] == "edits" for f in x["files"])}
+    assert {x["kind"] for x in told["story"]} == set(trail.STEPS)              # every kind of step is there
+    assert keys(n["finding"] for n in every("notes") if n["finding"]) < seen["A finding"]
+    page = documented("trail.md")
+    for heading, fields in seen.items():
+        assert fields and set(page.get(heading, [])) == fields, heading
+    assert set(page) == set(seen)
+    text = (DOCS / "trail.md").read_text(encoding="utf-8")
+    assert "`" + "`, `".join(trail.STEPS) + "`" in text                       # the steps, named in their order
