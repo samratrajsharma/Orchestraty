@@ -131,6 +131,7 @@ def busy(state, repo, tmp_path):
         delivered(rec, f1.key, "B2", "edit", at(10, 6))
         delivered(rec, f2.key, "A1", "next", at(10, 12))
         rec.add_claim(rid, "A1", "file", "a.py", "a.py", True, at(10, 28), at(14))
+        rec.add_claim(rid, "B2", "area", "src", "", False, at(10, 40), at(10, 50))   # a folder, expired
         committed(rec, rid, "A1", A_FIRST, at(10, 15))
         committed(rec, rid, "A1", A_TIP, at(12, 30))
         branch_event(rec, "A1", at(12, 31), merges.READY, "feat/refunds", commit=A_TIP, how="pushed")
@@ -182,6 +183,8 @@ fix/tax (Codex, session B2), in wt-b
   2 findings:
     strong O3 a.py::charge -> b.py with feat/refunds: found 10:05, resolved 11:30
     medium O1 c.py with feat/refunds: found 10:10, still open
+  1 claim:
+    the folder src/, from 10:40 until 10:50
 
 origin/claude/fix-login (a cloud agent, session C4)
   first seen 08:00, latest commit 16:20, ended 16:40: merged into the default branch
@@ -311,6 +314,10 @@ def test_a_sessions_story_in_time_order(state, repo, tmp_path):
     assert [x["kind"] for x in later["story"]] == ["commit", "ready", "handoff", "ended", "claim_ended", "merged"]
     assert later["since"] == "2026-12-23T06:30:00Z" and "task" not in later["session"]
     assert "Nothing in its story since" in trail.render_story(trail.story(state, "A1", since=at(15) / NS, now=NOW))
+    b2 = trail.story(state, "B2", now=NOW)
+    [claimed] = [x for x in b2["story"] if x["kind"] == "claimed"]
+    assert (claimed["claim_kind"], claimed["target"], claimed["informs"]) == ("area", "src", False)
+    assert "  10:40  claimed the folder src/ until 10:50" in trail.render_story(b2).splitlines()
 
 
 def test_a_teammates_branch(state, repo, tmp_path):
