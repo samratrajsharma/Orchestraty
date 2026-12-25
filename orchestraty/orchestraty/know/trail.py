@@ -438,7 +438,8 @@ class _Facts:
             raw = [(c["ts"], c["ended"]) for c in rows]
         if steps is not None:
             for i, (c, (since, ended)) in enumerate(zip(out, raw)):
-                about = {k: c[k] for k in ("claim", "kind", "target", "file", "hard", "until", "informs")}
+                about = dict({k: c[k] for k in ("claim", "target", "file", "hard", "until", "informs")},
+                             claim_kind=c["kind"])
                 steps.append((since, "claimed", i, dict(about)))
                 if ended is not None:
                     steps.append((ended, "claim_ended", i, dict(about, why=c["why"])))
@@ -623,8 +624,9 @@ def _about(n):
     return "a claim" if claims.from_note_key(c["key"]) is not None else "a finding the record no longer has"
 
 
-def _claimed(c):
-    return _p(claims.describe({"kind": c["kind"], "target": c["target"], "file": c["file"]}))
+def _claimed(c, kind="kind"):
+    """What a claim reserves, in a few words; `kind`: the field its kind is in."""
+    return _p(claims.describe({"kind": c[kind], "target": c["target"], "file": c["file"]}))
 
 
 def _claim_words(c, clock):
@@ -705,8 +707,9 @@ def session_lines(s, clock, indent="  "):
     if s["notes"]:
         acted = sum(1 for n in s["notes"] if n["acted_on"])
         title = digest.count(len(s["notes"]), "note") + (f", {acted} acted on" if acted else ", none acted on")
-        lines += _listing(title, len(s["notes"]), [f"at {clock.at(n['delivered'])}, about {_about(n)}"
-                                                   + (", acted on" if n["acted_on"] else "") for n in s["notes"]], indent)
+        said = [f"at {clock.at(n['delivered'])}, about {_about(n)}" + (", acted on" if n["acted_on"] else "")
+                for n in s["notes"]]
+        lines += _listing(title, len(s["notes"]), said, indent)
     if s["findings"]:
         lines += _listing(digest.count(len(s["findings"]), "finding"), len(s["findings"]),
                           [_finding_words(f) + f": found {clock.at(f['first_seen'])}"
@@ -778,10 +781,11 @@ def _step_words(x, s, clock):
     if kind == "declared":
         return f"declared {_declared(x)} until {clock.at(x['until'])}{_task_words(x)}"
     if kind == "claimed":
-        return f"claimed {_claimed(x)}" + (" (hard)" if x["hard"] else "") + f" until {clock.at(x['until'])}" + (
-            " (shared by their record: it only informs here)" if x["informs"] else "")
+        return (f"claimed {_claimed(x, 'claim_kind')}" + (" (hard)" if x["hard"] else "")
+                + f" until {clock.at(x['until'])}"
+                + (" (shared by their record: it only informs here)" if x["informs"] else ""))
     if kind == "claim_ended":
-        return f"claim on {_claimed(x)} ended" + (f" ({_p(x['why'])})" if x["why"] else "")
+        return f"claim on {_claimed(x, 'claim_kind')} ended" + (f" ({_p(x['why'])})" if x["why"] else "")
     if kind == "handoff":
         return f"handoff {_p(x['handoff'])}"
     if kind == "ready":
