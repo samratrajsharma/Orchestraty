@@ -1,6 +1,7 @@
 """orch merge-plan: every open branch, what each changed, where they overlap, the order to merge them
 in, and the check to run after each step. It advises; it never merges, rebases or runs anything."""
 import json
+import re
 import shutil
 import time
 from contextlib import closing
@@ -15,7 +16,7 @@ from orchestraty.coordinator.record import Record
 from orchestraty.know import digest, mergeplan, merges
 from orchestraty.rules.overlap import Finding
 from test_branches import TEAM_OPEN, TEST_CHARGE, World, change, teammates  # noqa: F401
-from test_cloud import BROKEN, agent, origin  # noqa: F401  (fixtures)
+from test_cloud import BROKEN, agent, fetch, origin, turn_on  # noqa: F401  (fixtures)
 from test_review import sample_world
 
 NS = 1_000_000_000
@@ -302,3 +303,55 @@ def test_ten_open_branches_are_planned_within_two_seconds(state, tmp_path, git, 
             assert code == 0 and data["branches"] == 10
         return max(times), 2000.0, ", ".join(f"{t:.0f} ms" for t in times)
     within_budget(measure)
+
+
+# --------------------------------------------------------------------------------------- #
+# The user page
+# --------------------------------------------------------------------------------------- #
+DOCS = Path(__file__).resolve().parents[1] / "docs"
+
+
+def documented(page):
+    """{heading: [field]} from a docs page: the first cell of each table row that is a `name`."""
+    out, heading = {}, None
+    for line in (DOCS / page).read_text(encoding="utf-8").splitlines():
+        if line.startswith("#"):
+            heading = line.lstrip("#").strip()
+        m = re.match(r"^\| `([a-z0-9_]+)` \|", line)
+        if m:
+            out.setdefault(heading, []).append(m.group(1))
+    return out
+
+
+def test_the_user_page_names_every_field_the_json_gives(state, repo, origin, world):  # noqa: F811
+    turn_on(state, repo)
+    fetch(state, repo)                                                      # the shadow, with the default branch
+    chain(world)
+    world.branch("zz-docs", {"docs.md": "x\n"}, start="z-pay")              # stacked on z-pay
+    world.branch("x-one", {"x.py": "def x(n):\n    return n\n"}, symbols=[change("x.py::x")])
+    world.branch("y-two", {"y.py": "def y(n):\n    return n\n"}, symbols=[change("y.py::y")])
+    uses(world, "S-x-one", "S-y-two", "x.py::x", "y.py")
+    uses(world, "S-y-two", "S-x-one", "y.py::y", "x.py")
+    world.team(TEAM_OPEN, "feat/gone", "d" * 40, world.git(repo, "rev-parse", "main"))   # its tip cannot be read
+    together.save_settings(state, world.common_dir, on=True, command="pytest -q")
+    data = made(world)
+
+    def keys(items):
+        return set().union(*(set(x) for x in items))
+    steps = data["steps"]
+    bs = [b for s in steps for b in s["branches"]]
+    named = [b["parent"] for b in bs if b["parent"]] + [w["of"] for s in steps for w in s["why_together"]] + [
+        w["of"] for s in steps for u in s["update"] for w in u["why"]]
+    seen = {"Top level": set(data), "The repository": set(data["repository"]), "A default branch": keys(data["defaults"]),
+            "The together check": set(data["together"]), "A step": keys(steps),
+            "Why they go together": keys(w for s in steps for w in s["why_together"]), "A branch": keys(bs),
+            "A branch it names": keys(named), "A file": keys(f for b in bs for f in b["files"]),
+            "A contract change": keys(c for b in bs for c in b["contracts"]),
+            "The check after it": keys(s["check"] for s in steps),
+            "A branch to update": keys(u for s in steps for u in s["update"]),
+            "Why it updates": keys(w for s in steps for u in s["update"] for w in u["why"]),
+            "A branch not read": keys(data["unread"])}
+    page = documented("merge-plan.md")
+    for heading, fields in seen.items():
+        assert fields and set(page.get(heading, [])) == fields, heading
+    assert set(page) == set(seen)
