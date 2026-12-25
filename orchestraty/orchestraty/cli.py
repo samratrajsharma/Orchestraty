@@ -1089,6 +1089,19 @@ def cmd_merge_order(args):
     return 0
 
 
+def cmd_merge_plan(args):
+    from orchestraty.know import mergeplan
+    try:
+        data = mergeplan.collect(State(), args.repo or os.getcwd())
+    except mergeplan.Refused as exc:
+        return _refuse("merge-plan", exc)
+    if args.json:
+        sys.stdout.write(json.dumps(data, indent=2) + "\n")
+    else:
+        sys.stdout.write(mergeplan.render_short(data) if args.short else mergeplan.render(data))
+    return 0
+
+
 def cmd_review(args):
     from orchestraty.know import review
     try:
@@ -1791,6 +1804,19 @@ def build_parser():
                                             "another's breaking change merges after it; two that use each other's "
                                             "merge together. Reads the record without changing it.")
     merge.set_defaults(handler=cmd_merge_order)
+    plan = commands.add_parser("merge-plan", help="the order to merge the open branches in, and what to check",
+                               description="Every open branch of the repository you are in (the sessions' branches "
+                                           "whose work is not on the default branch yet): what each changes, where "
+                                           "they overlap, the order to merge them in (a parent before its children, "
+                                           "a branch that changes something before those that use it, a cycle as one "
+                                           "step), and what to do after each step: the together check's command, or "
+                                           "your tests, and which later branches to update. It advises: it never "
+                                           "merges, rebases or runs anything. Reads the record and git without "
+                                           "changing them.")
+    plan.add_argument("--repo", metavar="DIR", help="a folder inside the repository (default: here)")
+    plan.add_argument("--short", action="store_true", help="one line per branch, in order")
+    plan.add_argument("--json", action="store_true", help="print JSON (schema in the 'schema' field)")
+    plan.set_defaults(handler=cmd_merge_plan)
     review = commands.add_parser("review", help="the open branches, highest review risk first",
                                  description="Rank a repository's open branches (the sessions' branches whose work "
                                              "is not on the default branch yet) by review risk, from facts about "

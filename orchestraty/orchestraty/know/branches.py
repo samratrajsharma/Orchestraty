@@ -60,9 +60,11 @@ def is_test_file(path):
     return is_test_path(path)
 
 
-def open_branches(state, common_dir):
+def open_branches(state, common_dir, places=False, callers=True):
     """Which branches of the repository whose git folder is `common_dir` hold work that is not on
-    its default branch yet, and what are the facts about each?
+    its default branch yet, and what are the facts about each? With `places`, each changed symbol
+    also names its callers and the test files among them; without `callers`, the code at the bases
+    is not indexed: no symbol has a type, callers or tests, and nothing is untested.
 
     Returns {"repository": {"name", "common_dir"}, "defaults": [{"name", "commit"}], "branches":
     [branch], "unread": [{"name", "why"}]}; "unread" names the branches whose tip could not be
@@ -79,6 +81,8 @@ def open_branches(state, common_dir):
       moved_from, type ("function", "method", "class" or ""), callers (the places in the
       repository at its base that call it, or inherit it) and tests (those of them in test files;
       for a branch that changes test files, counted in its own copy of the code);
+      With `places`: used_by (those places' functions and classes, as path::name) and test_files
+      (the test files among them, or among the branch's own copy's when it changes test files);
     * untested: the changed functions and methods that no test calls (a removed one is never in it);
     * shared: the open findings it shares with other open branches, as {"key", "rule", "strength",
       "symbol", "file", "with": [their keys]};
@@ -100,7 +104,7 @@ def open_branches(state, common_dir):
             shadow = remote.Shadow(state, common_dir)
             far = shadow.path if shadow.exists() else None
             with _scratch(state, [common_dir] + ([far] if far else [])) as reader:
-                _Work(state, record, repo_id, common_dir, far, reader).run(out)
+                _Work(state, record, repo_id, common_dir, far, reader, places, callers).run(out)
         return out
     finally:
         record.close()
@@ -187,8 +191,9 @@ class _Branch:
 class _Work:
     """The facts of one repository's open branches, read once."""
 
-    def __init__(self, state, record, repo_id, common_dir, far, reader):
+    def __init__(self, state, record, repo_id, common_dir, far, reader, places=False, callers=True):
         self.state, self.record, self.repo_id, self.common_dir = state, record, repo_id, common_dir
+        self.places, self.callers = places, callers
         self.here = _Reader(common_dir)                       # its refs, and which commits it has
         self.far = _Reader(far) if far else None              # the shadow's refs
         self.reader = reader                                  # every other command: the scratch repository
@@ -214,12 +219,13 @@ class _Work:
         self._sizes(branches)
         times = self.reader.times(b.tip for b in branches)
         facts = {b.key: self._changes(b) for b in branches}
-        self._callers(branches, facts)
+        if self.callers:
+            self._callers(branches, facts)
         shared = self._shared(branches)
         for b in sorted(branches, key=lambda b: (self._name(b), b.key)):
             files, symbols = facts[b.key]
-            untested = sorted(s["symbol"] for s in symbols
-                              if s["type"] in FUNCTIONS and s["kind"] != "removed" and not s["tests"])
+            untested = sorted(s["symbol"] for s in symbols if self.callers
+                              and s["type"] in FUNCTIONS and s["kind"] != "removed" and not s["tests"])
             out["branches"].append({
                 "key": b.key, "kind": b.kind, "name": self._name(b), "branch": b.branch,
                 "sessions": [s["id"] for s in b.sessions], "agents": self._agents(b),
@@ -531,11 +537,13 @@ class _Work:
                     copy = live_index.view(index, view.head)
             for s, (was, now) in zip(symbols, ends):
                 s["type"] = (_kind(base_graph, was) or heads.get(now or "") or _kind(copy, now) or "")
-                s["callers"] = len(_places(base_graph, was))
-                if copy is not None and now:
-                    s["tests"] = sum(1 for user, _ in _places(copy, now) if is_test_file(_file_of(user)))
-                else:
-                    s["tests"] = sum(1 for user, _ in _places(base_graph, was) if is_test_file(_file_of(user)))
+                at_base = _places(base_graph, was)
+                s["callers"] = len(at_base)
+                tested = _places(copy, now) if copy is not None and now else at_base
+                s["tests"] = sum(1 for user, _ in tested if is_test_file(_file_of(user)))
+                if self.places:
+                    s["used_by"] = sorted({user for user, _ in at_base})
+                    s["test_files"] = sorted({_file_of(user) for user, _ in tested if is_test_file(_file_of(user))})
 
     # ------------------------------------------------------------------ findings and names
     def _shared(self, branches):
