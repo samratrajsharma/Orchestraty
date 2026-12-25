@@ -16,6 +16,9 @@ open. Its sections, in order (SECTIONS):
   the note cites, or the finding stopped holding while that session was live;
 * the risks still open: the open medium and strong findings when the digest is made, each with
   the short number orch findings gives (orch label takes it, for 24 hours);
+* the merge plan when the digest is made, one line per open branch in the order orch merge-plan
+  gives, when two or more branches are open (know.mergeplan, reading the branches through git as
+  orch merge-plan does, but without looking for the callers of what they change);
 * the labels given in that time (each finding's latest), and the missed-note reports: when, and
   about which session. Never a label's reason or a report's words, which it does not even read.
 
@@ -24,8 +27,8 @@ about one repository (a Facts) and returns a Section, with its facts for --json,
 and a line for each thing it counts. The repositories with nothing to say share one line, and a
 digest with nothing in it at all is one line.
 
-It reads the record without writing to it; the numbers it gives are kept where orch findings keeps
-them (finding-numbers.json). With orch config digest on, the coordinator writes the digest of the
+It reads the record without writing to it, and git only for the merge plan; the numbers it gives are
+kept where orch findings keeps them (finding-numbers.json). With orch config digest on, the coordinator writes the digest of the
 day before, in Markdown, to <state>/digests/YYYY-MM-DD.md at its first pass of each day, unless it
 is there already, and keeps the last 30 (daily).
 
@@ -206,6 +209,7 @@ class Facts:
         self.numbers = {}       # finding key -> short number
         self.labels = []        # (finding, verdict, seconds)
         self.missed = []        # (seconds, session id)
+        self.plan = None        # the merge plan (know.mergeplan) when the digest is made; None: not read
 
     def name_of(self, sid):
         """A session as orch merge-order names it: its branch, a teammate's by person and branch."""
@@ -465,6 +469,26 @@ def risks_open(facts):
     return Section("risks", summary, _cut(items), {"count": len(facts.risks), "by_strength": by, "items": data}, True)
 
 
+def merge_plan(facts):
+    """The merge plan when the digest is made: one line per open branch, in order, when two or more
+    branches are open."""
+    plan = facts.plan or {"branches": 0, "steps": []}
+    items, data = [], []
+    if plan["branches"] >= 2:
+        for step in plan["steps"]:
+            for b in step["branches"]:
+                others = [o["name"] for o in step["branches"] if o["key"] != b["key"]]
+                parts = [f"{step['step']}. ", Name(b["name"])]
+                for i, name in enumerate(others):
+                    parts += [", together with " if i == 0 else " and " if i == len(others) - 1 else ", ", Name(name)]
+                items.append(tuple(parts) + ((" (or agree first)",) if others else ()))
+                data.append({"step": step["step"], "key": b["key"], "name": b["name"], "kind": b["kind"],
+                             "together_with": others})
+    summary = (f"merge plan for {count(plan['branches'], 'open branch', 'open branches')}",) if data else ()
+    return Section("merge_plan", summary, _cut(items), {"branches": plan["branches"] if data else 0,
+                                                         "items": data}, True)
+
+
 def labels_given(facts):
     """The labels given in the digest's time, each finding's latest, by verdict; never their reasons."""
     w = facts.window
@@ -484,7 +508,7 @@ def missed_reports(facts):
     return Section("missed", summary, _cut(items), {"count": len(facts.missed), "items": data}, False)
 
 
-SECTIONS = (sessions_worked, overlaps_found, notes_delivered, risks_open, labels_given, missed_reports)
+SECTIONS = (sessions_worked, overlaps_found, notes_delivered, risks_open, merge_plan, labels_given, missed_reports)
 
 
 # ------------------------------------------------------------------------------- a digest
@@ -594,7 +618,19 @@ def make(state, day=None, since=None, repo=None, now=None):
     w = window(day, since, now)
     only = _repository(state, repo) if repo else None
     facts, unplaced = _read(state, config.load(state), w, now, only)
+    for f in facts:
+        f.plan = _plan(state, f.common_dir, now)
     return Digest(w, [(f, [section(f) for section in SECTIONS]) for f in facts], unplaced, now)
+
+
+def _plan(state, common_dir, now):
+    """The merge plan of one repository as it is now (know.mergeplan), its callers not looked for;
+    None when its branches cannot be read: a digest is made all the same."""
+    from orchestraty.know import branches, mergeplan
+    try:
+        return mergeplan.plan(state, branches.open_branches(state, common_dir, callers=False), now)
+    except Exception:                               # a folder project, a repository gone, git refusing it
+        return None
 
 
 def _repository(state, here):

@@ -12,7 +12,7 @@ import pytest
 from helpers import within_budget
 from orchestraty import cli, config, together
 from orchestraty.coordinator.record import Record
-from orchestraty.know import mergeplan, merges
+from orchestraty.know import digest, mergeplan, merges
 from orchestraty.rules.overlap import Finding
 from test_branches import TEAM_OPEN, TEST_CHARGE, World, change, teammates  # noqa: F401
 from test_cloud import BROKEN, agent, origin  # noqa: F401  (fixtures)
@@ -246,6 +246,42 @@ def test_it_merges_nothing_and_runs_nothing_but_git(world, monkeypatch):
 def test_orch_merge_plan_refuses_what_it_cannot_read(state, tmp_path, capsys):
     assert cli.main(["merge-plan", "--repo", str(tmp_path / "nowhere")]) != 0
     assert "is not a folder" in capsys.readouterr().err
+
+
+# --------------------------------------------------------------------------------------- #
+# The digest
+# --------------------------------------------------------------------------------------- #
+def test_the_digest_gives_the_plan_when_two_or_more_branches_are_open(world):
+    chain(world)
+    config.watch(world.state, world.common_dir)
+    made = digest.make(world.state, repo=str(world.repo))
+    section = made.data["repositories"][0]["sections"]["merge_plan"]
+    assert section == {"branches": 3, "items": [
+        {"step": 1, "key": "local:z-pay", "name": "z-pay", "kind": "local", "together_with": []},
+        {"step": 2, "key": "local:m-bill", "name": "m-bill", "kind": "local", "together_with": []},
+        {"step": 3, "key": "local:a-ship", "name": "a-ship", "kind": "local", "together_with": []}]}
+    assert "  merge plan for 3 open branches:\n    1. z-pay\n    2. m-bill\n    3. a-ship\n" in made.text()
+    assert "**merge plan for 3 open branches**\n\n- 1. `z-pay`\n- 2. `m-bill`\n- 3. `a-ship`" in made.markdown()
+
+
+def test_the_digest_says_nothing_of_one_open_branch(state, repo, git, monkeypatch):
+    w = World(state, repo, git, monkeypatch)
+    w.branch("only", {"a.py": BROKEN}, symbols=[change("a.py::charge")])
+    config.watch(state, w.common_dir)
+    made = digest.make(state, repo=str(repo))
+    assert made.data["repositories"][0]["sections"]["merge_plan"] == {"branches": 0, "items": []}
+    assert "merge plan" not in made.text()
+
+
+def test_a_cycle_in_the_digest(world):
+    world.branch("x-one", {"a.py": BROKEN}, symbols=[change("a.py::charge")])
+    world.branch("y-two", {"b.py": "def pay(n):\n    return n\n"}, symbols=[change("b.py::pay")])
+    uses(world, "S-x-one", "S-y-two", "a.py::charge", "b.py")
+    uses(world, "S-y-two", "S-x-one", "b.py::pay", "a.py")
+    config.watch(world.state, world.common_dir)
+    text = digest.make(world.state, repo=str(world.repo)).text()
+    assert ("    1. x-one, together with y-two (or agree first)\n    1. y-two, together with x-one (or agree first)\n"
+            in text)
 
 
 # --------------------------------------------------------------------------------------- #

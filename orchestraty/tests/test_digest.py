@@ -211,7 +211,8 @@ def test_the_json_of_a_busy_day(state, tmp_path):
     [repo] = data["repositories"]
     assert (repo["name"], repo["common_dir"], repo["quiet"]) == ("shop", os.path.normpath(common), False)
     s = repo["sections"]
-    assert list(s) == ["sessions", "overlaps", "notes", "risks", "labels", "missed"]
+    assert list(s) == ["sessions", "overlaps", "notes", "risks", "merge_plan", "labels", "missed"]
+    assert s["merge_plan"] == {"branches": 0, "items": []}             # its repository is not a git one
     assert s["sessions"]["count"] == 5
     first = s["sessions"]["items"][0]
     assert first == {"session": "B2", "kind": "agent", "agent": "codex", "name": "fix/tax", "branch": "fix/tax",
@@ -656,8 +657,13 @@ def documented(page):
     return out
 
 
-def test_the_user_page_names_every_field_the_json_gives(state, tmp_path):
+PLAN = {"branches": 2, "steps": [{"step": 1, "branches": [{"key": "local:feat/a", "name": "feat/a", "kind": "local"},
+                                                         {"key": "local:feat/b", "name": "feat/b", "kind": "local"}]}]}
+
+
+def test_the_user_page_names_every_field_the_json_gives(state, tmp_path, monkeypatch):
     busy_day(state, tmp_path)
+    monkeypatch.setattr(digest, "_plan", lambda state, common_dir, now: PLAN)     # as know.mergeplan gives it
     data = digest.make(state, day=DAY, now=MORNING).data
     [repo] = data["repositories"]
     s = repo["sections"]
@@ -673,6 +679,7 @@ def test_the_user_page_names_every_field_the_json_gives(state, tmp_path):
             "The risks section": set(s["risks"]), "A risk": keys(s["risks"]["items"], finding),
             "The labels section": set(s["labels"]), "A label": keys(s["labels"]["items"], finding),
             "The missed section": set(s["missed"]), "A report": keys(s["missed"]["items"]),
+            "The merge plan section": set(s["merge_plan"]), "A branch in the plan": keys(s["merge_plan"]["items"]),
             "A finding": finding, "A session it is between": keys(x for f in s["overlaps"]["items"]
                                                                   for x in f["sessions"])}
     for items in (s["overlaps"]["items"], s["risks"]["items"], s["labels"]["items"],
@@ -685,7 +692,7 @@ def test_the_user_page_names_every_field_the_json_gives(state, tmp_path):
     text = (DOCS / "digest.md").read_text(encoding="utf-8")
     assert "`" + "`, `".join(s) + "`" in text                     # the sections, named in their order
     assert [f.__name__ for f in digest.SECTIONS] == ["sessions_worked", "overlaps_found", "notes_delivered",
-                                                     "risks_open", "labels_given", "missed_reports"]
+                                                     "risks_open", "merge_plan", "labels_given", "missed_reports"]
 
 
 # --------------------------------------------------------------------------------------- #

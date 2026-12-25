@@ -11,7 +11,7 @@ orch digest --json               # the same facts as JSON
 orch digest --markdown           # as the daily file has it
 ```
 
-It reads the record and changes nothing in it. It runs no git command (but to find the repository `--repo` names), makes no network call, runs no model, and uses no randomness: the same record gives the same digest.
+It reads the record and changes nothing in it. It runs git only to read the open branches for the merge plan, as [`orch merge-plan`](merge-plan.md) does, and to find the repository `--repo` names. It makes no network call, runs no model, and uses no randomness: the same record and git give the same digest.
 
 ## What it says
 
@@ -32,6 +32,9 @@ shop
     to feat/refunds (Claude Code) at 10:12, about medium O1 c.py between feat/refunds and fix/tax
   1 risk still open now (1 medium):
     #2 medium O1 c.py between feat/refunds and fix/tax, since 10:10
+  merge plan for 2 open branches:
+    1. feat/refunds
+    2. fix/tax
   1 label given (1 harmless):
     harmless: strong O3 a.py::charge -> b.py between feat/refunds and fix/tax, at 12:05
   1 missed-note report:
@@ -52,6 +55,7 @@ Nothing happened on Sunday 3 May 2026 in the 2 watched repositories.
 - **Overlaps found and resolved:** the findings of the overlap rules (`orch findings`) found in that time, by strength, and those resolved in it, even if found before; one resolved and then found again says when. A finding that nothing uses yet (latent) is left out, as `orch findings` leaves it out.
 - **Notes delivered and acted on:** the notes handed to their agent in that time, each with what it is about: a finding, a claim (`orch claim`) or a teammate's claim. A note counts as acted on by the proxy `orch stats` uses: within `acted_minutes` (30 by default) of its delivery, the receiving session edited a file the note cites, or the finding stopped holding while that session was live. A note its agent had already heard through another copy is not counted.
 - **Risks still open:** the open strong and medium findings when the digest is made (`as_of`), strong first and then the latest seen. Each has the short number `orch findings` gives, which `orch label` takes for 24 hours. A number given earlier stays; a new one comes after the highest still held. For a day long past, the line says "still open now".
+- **Merge plan:** when two or more branches are open, one line for each, in the order [`orch merge-plan`](merge-plan.md) gives: a parent before its children, a branch that changes something before those that use it, and branches that each use what the other changes together in one step. It is the plan when the digest is made, like the risks; for a day long past too. `orch merge-plan` gives each step in full.
 - **Labels given:** the labels given in that time (`orch label`), each finding's latest, by verdict.
 - **Missed-note reports:** the reports made in that time (`orch missed`), with the session each names. A report that names no session is counted at the end, when every repository is shown.
 
@@ -112,7 +116,7 @@ It writes nothing to the record. To give its short numbers, it keeps them where 
 | `name` | string | Its name. |
 | `common_dir` | string | Its git folder (shared by all its worktrees), or a folder project's folder. |
 | `quiet` | boolean | Nothing happened in it in that time (risks may still be open). |
-| `sections` | object | Each section by its name, in order: `sessions`, `overlaps`, `notes`, `risks`, `labels`, `missed`, as below. Each is there even when it is empty. |
+| `sections` | object | Each section by its name, in order: `sessions`, `overlaps`, `notes`, `risks`, `merge_plan`, `labels`, `missed`, as below. Each is there even when it is empty. |
 
 ### The sessions section
 
@@ -203,6 +207,23 @@ A finding's fields (below), and:
 | `number` | integer or null | Its short number, which `orch label` takes for 24 hours; null when the state folder cannot keep it. |
 | `first_seen` | string | When it was first found. |
 | `last_seen` | string | When it last held. |
+
+### The merge plan section
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `branches` | integer | The open branches when the digest is made; 0 when fewer than two are open, or they cannot be read. |
+| `items` | array | Each open branch, as below, in the order to merge them. |
+
+### A branch in the plan
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `step` | integer | Its step in the plan, from 1; branches merged together share one. |
+| `key` | string | Its key, as `orch merge-plan --json` gives it: `local:<branch>`, or a cloud agent's or a teammate's session id. |
+| `name` | string | Its name, as `orch merge-order` names it. |
+| `kind` | string | `local`, `cloud` or `team`. |
+| `together_with` | array | The names of the branches in the same step: merge them together, or agree first. |
 
 ### The labels section
 
