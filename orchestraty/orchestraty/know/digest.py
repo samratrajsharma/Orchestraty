@@ -8,6 +8,10 @@ open. Its sections, in order (SECTIONS):
   from its first to its last event in that time; a plain-git one (changes in a worktree with no
   agent) while it was followed in that time; a cloud agent's or a teammate's branch by its latest
   commit, when that commit is in that time;
+* the commits made in that time, by session (know.commits: those the record tied to a session),
+  each session with how many and when;
+* the sessions' branches merged in that time (know.merges): into which ref of the default branch,
+  how, and how long after the branch was ready;
 * the overlaps found and resolved: the findings opened in that time (for the first time, or again
   after they were resolved) and those resolved, by strength (latent ones, which nothing uses yet,
   are left out, as orch findings leaves them out);
@@ -43,6 +47,7 @@ from orchestraty import adapters, claims, config, feedback, gitio, mergeorder, s
 from orchestraty.coordinator.record import Record, repo_key, repo_name
 from orchestraty.delivery.notes import printable
 from orchestraty.feedback import Refused
+from orchestraty.know import merges
 
 DIGEST_SCHEMA = 1
 KEEP = 30                       # daily files kept
@@ -200,6 +205,8 @@ class Facts:
         self.acted_minutes = max(1, cfg["acted_minutes"])
         self.sessions = {}      # id -> every session the record has (a teammate's with its people)
         self.worked = []        # {"session", "kind", "start", "end"} in seconds; a branch's: no start
+        self.committed = []     # {"session", "commits": [(commit, seconds, how)]}: each session's, in the window
+        self.merged = []        # {"session", "branch", "at", "how", "into", "commit", "ready"} in the window
         self.overlaps = {}      # finding key -> {"finding", "opened": [seconds], "resolved": [seconds]} in the window
         self.delivered = []     # (note, its finding or None, acted on)
         self.risks = []         # open medium and strong findings, strong first, the latest first
@@ -237,6 +244,8 @@ def _read(state, cfg, w, now, only):
         for f in facts:
             f.sessions = sessions
         _worked(record, sessions, teams, by_id, lo, hi)
+        _committed(record, sessions, by_id, lo, hi)
+        _merged(record, sessions, by_id, lo, hi)
         findings = {x["key"]: x for x in record.findings(states=None)}
         for c in record.change_log(since=lo):
             x = findings.get(c["finding_key"]) if c["kind"] in ("finding_opened", "finding_resolved") else None
@@ -303,6 +312,40 @@ def _worked(record, sessions, teams, by_id, lo, hi):
                                             "AND ts < ?", (s["id"], lo, hi)).fetchone()
             if first is not None:
                 f.worked.append({"session": s, "kind": "agent", "start": first / NS, "end": last / NS})
+
+
+def _committed(record, sessions, by_id, lo, hi):
+    """The commits each session made between `lo` and `hi` (ns), by their commit time, in the
+    Facts of its repository (none on a record before schema 7)."""
+    if not record.has_table("session_commits"):
+        return
+    made = {}
+    for r in record.db.execute("SELECT session_id, commit_id, commit_time, how FROM session_commits WHERE "
+                               "commit_time >= ? AND commit_time < ? ORDER BY commit_time, rowid", (lo, hi)):
+        s = sessions.get(r["session_id"])
+        f = by_id.get(s["repo_id"]) if s is not None else None
+        if f is not None:
+            made.setdefault(r["session_id"], (f, []))[1].append((r["commit_id"], r["commit_time"] / NS, r["how"]))
+    for sid, (f, commits) in made.items():
+        f.committed.append({"session": sessions[sid], "commits": commits})
+
+
+def _merged(record, sessions, by_id, lo, hi):
+    """The sessions' branches merged between `lo` and `hi` (ns), as know.merges recorded them, with
+    when each was ready, in the Facts of its repository."""
+    for (sid, branch), got in merges.recorded(record).items():
+        m, ready = got.get(merges.MERGED), got.get(merges.READY)
+        s = sessions.get(sid)
+        f = by_id.get(s["repo_id"]) if s is not None and m is not None and lo <= m[0] < hi else None
+        if f is not None:
+            f.merged.append({"session": s, "branch": branch, "at": m[0] / NS, "how": _text(m[1], "how"),
+                             "into": _text(m[1], "into"), "commit": _text(m[1], "commit"),
+                             "ready": ready[0] / NS if ready else None})
+
+
+def _text(d, key):
+    v = d.get(key)
+    return v if isinstance(v, str) else ""
 
 
 def _delivered(record, sessions, findings, by_id, lo, hi, window_ns):
@@ -384,6 +427,52 @@ def sessions_worked(facts):
                      "live": s["state"] == "live"})
     summary = (f"{count(len(rows), 'session')} worked",) if rows else ()
     return Section("sessions", summary, _cut(items), {"count": len(rows), "items": data}, False)
+
+
+def commits_made(facts):
+    """The commits made in the digest's time, by session: how many each made, and when."""
+    w = facts.window
+    rows = sorted(facts.committed, key=lambda x: (x["commits"][0][1], facts.name_of(x["session"]["id"]),
+                                                  x["session"]["id"]))
+    items, data = [], []
+    for x in rows:
+        s, made = x["session"], x["commits"]
+        first, last = made[0][1], made[-1][1]
+        when = f"at {_when(first, w)}" if len(made) == 1 else f"{_when(first, w)} to {_when(last, w)}"
+        items.append((Name(facts.name_of(s["id"])), f" ({_who(s)}): {count(len(made), 'commit')}, {when}"))
+        data.append({"session": s["id"], "name": facts.name_of(s["id"]), "agent": s["agent"], "branch": s["branch"],
+                     "count": len(made), "commits": [{"commit": c, "time": _iso(t), "how": how} for c, t, how in made]})
+    total = sum(len(x["commits"]) for x in rows)
+    summary = (f"{count(total, 'commit')} by {count(len(rows), 'session')}",) if rows else ()
+    return Section("commits", summary, _cut(items), {"count": total, "sessions": len(rows), "items": data}, False)
+
+
+MERGE_WORDS = {"merge": ("merge", "merges"), "fast-forward": ("fast-forward", "fast-forwards"),
+               "squash": ("squash", "squashes"), "rebase": ("rebase", "rebases"), "unknown": ("other", "others")}
+
+
+def branches_merged(facts):
+    """The sessions' branches merged in the digest's time: into which ref of the default branch, how,
+    and how long after each was ready."""
+    w = facts.window
+    rows = sorted(facts.merged, key=lambda x: (x["at"], x["branch"], x["session"]["id"]))
+    items, data = [], []
+    for x in rows:
+        s = x["session"]
+        name = facts.name_of(s["id"]) if x["branch"] == s["branch"] else x["branch"]
+        waited = x["at"] - x["ready"] if x["ready"] is not None else None
+        items.append((Name(name), f" ({_who(s)}) at {_when(x['at'], w)}", *((" into ", Name(x["into"])) if x["into"]
+                                                                             else ()),
+                      f" ({x['how']})" if x["how"] else "",
+                      f", {duration(waited)} after it was ready" if waited else ""))
+        data.append({"session": s["id"], "name": name, "agent": s["agent"], "branch": x["branch"], "how": x["how"],
+                     "into": x["into"], "commit": x["commit"], "at": _iso(x["at"]),
+                     "ready": _iso(x["ready"]) if x["ready"] is not None else None,
+                     "seconds": int(waited) if waited is not None else None})
+    by = {how: sum(1 for x in rows if x["how"] == how) for how in merges.MERGED_HOW}
+    said = ", ".join(count(n, *MERGE_WORDS[how]) for how, n in by.items() if n)
+    summary = (f"{count(len(rows), 'branch', 'branches')} merged" + (f" ({said})" if said else ""),) if rows else ()
+    return Section("merged", summary, _cut(items), {"count": len(rows), "by_how": by, "items": data}, False)
 
 
 def overlaps_found(facts):
@@ -484,7 +573,8 @@ def missed_reports(facts):
     return Section("missed", summary, _cut(items), {"count": len(facts.missed), "items": data}, False)
 
 
-SECTIONS = (sessions_worked, overlaps_found, notes_delivered, risks_open, labels_given, missed_reports)
+SECTIONS = (sessions_worked, commits_made, branches_merged, overlaps_found, notes_delivered, risks_open, labels_given,
+            missed_reports)
 
 
 # ------------------------------------------------------------------------------- a digest

@@ -1857,10 +1857,11 @@ def build_parser():
 
     dg = commands.add_parser("digest", help="one short summary of the day: what happened, what is still open",
                              description="What happened between the sessions in the last 24 hours, in every "
-                                         "watched repository: the sessions that worked, the overlaps found and "
-                                         "resolved, the notes delivered and acted on, the labels given and the "
-                                         "missed-note reports; then the risks still open, numbered as orch findings "
-                                         "numbers them. Reads the record without changing it.")
+                                         "watched repository: the sessions that worked, the commits they made, the "
+                                         "branches merged, the overlaps found and resolved, the notes delivered and "
+                                         "acted on, the labels given and the missed-note reports; then the risks "
+                                         "still open, numbered as orch findings numbers them. Reads the record "
+                                         "without changing it.")
     when = dg.add_mutually_exclusive_group()
     when.add_argument("--day", metavar="YYYY-MM-DD", help="one day, midnight to midnight in local time")
     when.add_argument("--since", metavar="TIME", help="from TIME to now: 2026-05-03T14:00, 30m, 2h, 7d")

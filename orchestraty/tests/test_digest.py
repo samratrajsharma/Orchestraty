@@ -15,7 +15,7 @@ from orchestraty import cli, config, doctor, gitio
 from orchestraty.claims import note_key as claim_note_key
 from orchestraty.coordinator import main as cmain
 from orchestraty.coordinator.record import Record
-from orchestraty.know import digest
+from orchestraty.know import digest, merges
 from orchestraty.paths import State
 from orchestraty.rules.overlap import Finding
 
@@ -60,6 +60,16 @@ def delivered(rec, key, sid, kind, ts, text="Orchestraty: NOTE-TEXT"):
     rec.add_note(key, sid, kind, f"notes/{sid}/{kind}.json", text, ts - MINUTE, ts - 2 * MINUTE)
     rec.db.execute("UPDATE notes SET state = 'delivered', written = ?, delivered = ? WHERE finding_key = ? AND "
                    "session_id = ? AND kind = ?", (ts - MINUTE, ts, key, sid, kind))
+
+
+def committed(rec, rid, sid, commit, ts, how="reflog"):
+    rec.db.execute("INSERT INTO session_commits (session_id, repo_id, commit_id, patch_id, commit_time, recorded, how) "
+                   "VALUES (?, ?, ?, ?, ?, ?, ?)", (sid, rid, commit, "", ts, ts + MINUTE, how))
+
+
+def branch_event(rec, sid, ts, kind, branch, **data):
+    rec.db.execute("INSERT INTO changes (ts, kind, session_id, finding_key, ref) VALUES (?, ?, ?, ?, NULL)",
+                   (ts, kind, sid, json.dumps(dict(data, branch=branch), sort_keys=True, separators=(",", ":"))))
 
 
 def busy_day(state, tmp_path, name="shop", prefix=""):
@@ -121,6 +131,18 @@ def busy_day(state, tmp_path, name="shop", prefix=""):
         rec.add_label(f5.key, "real", "REASON-ONE", at(12, day=before))
         rec.add_missed(at(13, 30), B2, "MISSED-WORDS")
         rec.add_missed(at(14), "", "MISSED-ELSEWHERE")              # orch missed outside a session
+        committed(rec, rid, A1, "a1" * 20, at(10, 15))
+        committed(rec, rid, A1, "a2" * 20, at(12, 30))
+        committed(rec, rid, C4, "c4" * 20, at(16, 20), "branch")
+        committed(rec, rid, OLD, "e0" * 20, at(17, day=before))                     # the day before
+        branch_event(rec, A1, at(12, 31), merges.READY, "feat/refunds", commit="a2" * 20, how="pushed")
+        branch_event(rec, A1, at(14, 2), merges.MERGED, "feat/refunds", commit="a2" * 20, how="merge",
+                     into="origin/main")
+        branch_event(rec, C4, at(16, 40), merges.MERGED, "claude/fix-login", commit="c4" * 20, how="squash",
+                     into="origin/HEAD")                                            # merged before it was ready
+        branch_event(rec, OLD, at(18, day=before), merges.READY, "feat/old", commit="e0" * 20, how="ended")
+        branch_event(rec, OLD, at(19, day=before), merges.MERGED, "feat/old", commit="e0" * 20, how="fast-forward",
+                     into="main")                                                   # the day before
     rec.close()
     return common
 
@@ -164,6 +186,12 @@ shop
     chore/docs (plain git), 14:00 to 15:30 (1 hour 30 minutes), still live
     claude/fix-login (a cloud agent), latest commit at 16:20
     asha's search (team sync), latest commit at 17:05
+  3 commits by 2 sessions:
+    feat/refunds (Claude Code): 2 commits, 10:15 to 12:30
+    claude/fix-login (a cloud agent): 1 commit, at 16:20
+  2 branches merged (1 merge, 1 squash):
+    feat/refunds (Claude Code) at 14:02 into origin/main (merge), 1 hour 31 minutes after it was ready
+    claude/fix-login (a cloud agent) at 16:40 into origin/HEAD (squash)
   3 overlaps found (1 strong, 1 medium, 1 weak), 2 resolved:
     medium O1 e.py between fix/tax and feat/old: found Tue 22 Dec 10:00, resolved 09:30
     strong O3 a.py::charge -> b.py between feat/refunds and fix/tax: found 10:05, resolved 11:30
@@ -211,7 +239,21 @@ def test_the_json_of_a_busy_day(state, tmp_path):
     [repo] = data["repositories"]
     assert (repo["name"], repo["common_dir"], repo["quiet"]) == ("shop", os.path.normpath(common), False)
     s = repo["sections"]
-    assert list(s) == ["sessions", "overlaps", "notes", "risks", "labels", "missed"]
+    assert list(s) == ["sessions", "commits", "merged", "overlaps", "notes", "risks", "labels", "missed"]
+    assert (s["commits"]["count"], s["commits"]["sessions"]) == (3, 2)
+    assert s["commits"]["items"][0] == {"session": "A1", "name": "feat/refunds", "agent": "claude",
+                                        "branch": "feat/refunds", "count": 2,
+                                        "commits": [{"commit": "a1" * 20, "time": "2026-12-23T04:45:00Z",
+                                                     "how": "reflog"},
+                                                    {"commit": "a2" * 20, "time": "2026-12-23T07:00:00Z",
+                                                     "how": "reflog"}]}
+    assert s["merged"]["count"] == 2
+    assert s["merged"]["by_how"] == {"merge": 1, "fast-forward": 0, "squash": 1, "rebase": 0, "unknown": 0}
+    assert s["merged"]["items"][0] == {"session": "A1", "name": "feat/refunds", "agent": "claude",
+                                       "branch": "feat/refunds", "how": "merge", "into": "origin/main",
+                                       "commit": "a2" * 20, "at": "2026-12-23T08:32:00Z",
+                                       "ready": "2026-12-23T07:01:00Z", "seconds": 5460}
+    assert (s["merged"]["items"][1]["ready"], s["merged"]["items"][1]["seconds"]) == (None, None)
     assert s["sessions"]["count"] == 5
     first = s["sessions"]["items"][0]
     assert first == {"session": "B2", "kind": "agent", "agent": "codex", "name": "fix/tax", "branch": "fix/tax",
@@ -253,6 +295,9 @@ def test_the_markdown_of_a_busy_day(state, tmp_path):
     assert "## shop" in lines and "**5 sessions worked**" in lines
     assert "- `fix/tax` (Codex), 00:15 to 11:00 (10 hours 45 minutes), still live" in lines
     assert "- `asha's search` (team sync), latest commit at 17:05" in lines
+    assert "**3 commits by 2 sessions**" in lines and "**2 branches merged (1 merge, 1 squash)**" in lines
+    assert ("- `feat/refunds` (Claude Code) at 14:02 into `origin/main` (merge), 1 hour 31 minutes after it was "
+            "ready") in lines
     assert ("- #1 strong O4 `e.py::old -> f.py (removed)` between `fix/tax` and `feat/old`, since Tue 22 Dec 09:00"
             in lines)
     assert "- to `fix/tax` (Codex) at 10:30, about a claim on `a.py` by `feat/refunds`" in lines
@@ -667,6 +712,9 @@ def test_the_user_page_names_every_field_the_json_gives(state, tmp_path):
     finding = set(next(x["finding"] for x in s["notes"]["items"] if x["finding"]))
     seen = {"Top level": set(data), "The window": set(data["window"]), "A repository": set(repo),
             "The sessions section": set(s["sessions"]), "A session": keys(s["sessions"]["items"]),
+            "The commits section": set(s["commits"]), "A session's commits": keys(s["commits"]["items"]),
+            "A commit": keys(c for x in s["commits"]["items"] for c in x["commits"]),
+            "The merged section": set(s["merged"]), "A branch merged": keys(s["merged"]["items"]),
             "The overlaps section": set(s["overlaps"]), "An overlap": keys(s["overlaps"]["items"], finding),
             "The notes section": set(s["notes"]), "A note": keys(s["notes"]["items"]),
             "A claim": keys(x["claim"] for x in s["notes"]["items"] if x["claim"]),
@@ -684,8 +732,9 @@ def test_the_user_page_names_every_field_the_json_gives(state, tmp_path):
     assert set(page) == set(seen)
     text = (DOCS / "digest.md").read_text(encoding="utf-8")
     assert "`" + "`, `".join(s) + "`" in text                     # the sections, named in their order
-    assert [f.__name__ for f in digest.SECTIONS] == ["sessions_worked", "overlaps_found", "notes_delivered",
-                                                     "risks_open", "labels_given", "missed_reports"]
+    assert [f.__name__ for f in digest.SECTIONS] == ["sessions_worked", "commits_made", "branches_merged",
+                                                     "overlaps_found", "notes_delivered", "risks_open", "labels_given",
+                                                     "missed_reports"]
 
 
 # --------------------------------------------------------------------------------------- #

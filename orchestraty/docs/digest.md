@@ -24,6 +24,10 @@ shop
     feat/refunds (Claude Code), 09:00 to 12:38 (3 hours 38 minutes), ended
     chore/docs (plain git), 14:00 to 15:30 (1 hour 30 minutes), still live
     asha's search (team sync), latest commit at 17:05
+  2 commits by 1 session:
+    feat/refunds (Claude Code): 2 commits, 10:15 to 12:30
+  1 branch merged (1 merge):
+    feat/refunds (Claude Code) at 14:02 into origin/main (merge), 1 hour 31 minutes after it was ready
   2 overlaps found (1 strong, 1 medium), 1 resolved:
     strong O3 a.py::charge -> b.py between feat/refunds and fix/tax: found 10:05, resolved 11:30
     medium O1 c.py between feat/refunds and fix/tax: found 10:10
@@ -49,6 +53,8 @@ Nothing happened on Sunday 3 May 2026 in the 2 watched repositories.
 ```
 
 - **Sessions worked:** each session with its branch (a teammate's branch as `orch status` names it), its agent and for how long. An agent's session (Claude Code, Codex, Antigravity) counts from its first to its last event in that time. A plain-git session (changes in a worktree with no agent) counts while it was followed then. A cloud agent's branch (`orch remote on`) and a teammate's (`orch team on`) count by their latest commit, when that commit is in that time. "Ended" means the session ended in that time; "still live", that it is live now.
+- **Commits by session:** the commits made in that time, by their time, under the session that made them, with how many and when. They are the commits the record ties to a session (as `orch trail` lists them): those made in its worktree here, and those on a cloud agent's or a teammate's branch.
+- **Branches merged:** the sessions' branches whose work reached the default branch in that time, as `orch events` logs them (`branch_merged`): into which ref of the default branch, how (`merge` for a merge commit, `fast-forward`, `squash`, `rebase`, or `other` when the default branch holds its changes but they were edited on the way in), and how long after the branch was ready (pushed, its session ended, or first seen).
 - **Overlaps found and resolved:** the findings of the overlap rules (`orch findings`) found in that time, by strength, and those resolved in it, even if found before; one resolved and then found again says when. A finding that nothing uses yet (latent) is left out, as `orch findings` leaves it out.
 - **Notes delivered and acted on:** the notes handed to their agent in that time, each with what it is about: a finding, a claim (`orch claim`) or a teammate's claim. A note counts as acted on by the proxy `orch stats` uses: within `acted_minutes` (30 by default) of its delivery, the receiving session edited a file the note cites, or the finding stopped holding while that session was live. A note its agent had already heard through another copy is not counted.
 - **Risks still open:** the open strong and medium findings when the digest is made (`as_of`), strong first and then the latest seen. Each has the short number `orch findings` gives, which `orch label` takes for 24 hours. A number given earlier stays; a new one comes after the highest still held. For a day long past, the line says "still open now".
@@ -79,7 +85,7 @@ A day's file is written once: a later pass, or a coordinator started later that 
 
 ## What it shows, and what it never does
 
-It shows what the record holds: paths, functions and classes, rule ids and strengths, sessions, agents, branches, short numbers, counts and times. It never shows a note's text, a label's reason, the words of a missed-note report, a task line (`orch team task`), a prompt, file contents, a diff, a commit message, a command or its output, an author or an email.
+It shows what the record holds: paths, functions and classes, rule ids and strengths, sessions, agents, branches, commit ids, short numbers, counts and times. It never shows a note's text, a label's reason, the words of a missed-note report, a task line (`orch team task`), a prompt, file contents, a diff, a commit message, a command or its output, an author or an email.
 
 It writes nothing to the record. To give its short numbers, it keeps them where `orch findings` keeps them (`finding-numbers.json` in the state folder), so `orch label` takes them. The daily file is the only other file it writes, and only while it is on: see [SECURITY.md](../../SECURITY.md).
 
@@ -112,7 +118,7 @@ It writes nothing to the record. To give its short numbers, it keeps them where 
 | `name` | string | Its name. |
 | `common_dir` | string | Its git folder (shared by all its worktrees), or a folder project's folder. |
 | `quiet` | boolean | Nothing happened in it in that time (risks may still be open). |
-| `sections` | object | Each section by its name, in order: `sessions`, `overlaps`, `notes`, `risks`, `labels`, `missed`, as below. Each is there even when it is empty. |
+| `sections` | object | Each section by its name, in order: `sessions`, `commits`, `merged`, `overlaps`, `notes`, `risks`, `labels`, `missed`, as below. Each is there even when it is empty. |
 
 ### The sessions section
 
@@ -134,6 +140,56 @@ It writes nothing to the record. To give its short numbers, it keeps them where 
 | `end` | string | Its last event in that time, or its latest commit. |
 | `seconds` | integer or null | From `start` to `end`; null with no `start`. |
 | `live` | boolean | It is live when the digest is made. |
+
+### The commits section
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `count` | integer | The commits the repository's sessions made in that time. |
+| `sessions` | integer | The sessions that made them. |
+| `items` | array | Each session's, as below, in the order of their first commit in that time. |
+
+### A session's commits
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `session` | string | Its id. |
+| `name` | string | Named as above. |
+| `agent` | string | Its agent, as above. |
+| `branch` | string | Its branch as the record has it. |
+| `count` | integer | Its commits in that time. |
+| `commits` | array | Each one, as below, oldest first. |
+
+### A commit
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `commit` | string | Its id. |
+| `time` | string | When it was made: when it moved the worktree's HEAD, or its commit time on a branch. |
+| `how` | string | How the record tied it to the session: `reflog` (made in its worktree), `events` (in a worktree it shared, the only session with events then), `shared` (in a worktree it shared, given to each session there) or `branch` (on a cloud agent's or a teammate's branch). |
+
+### The merged section
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `count` | integer | The sessions' branches merged in that time. |
+| `by_how` | object | `merge`, `fast-forward`, `squash`, `rebase` and `unknown`: how many were merged each way. |
+| `items` | array | Each one, as below, in the order they were merged. |
+
+### A branch merged
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `session` | string | The session whose branch it is. |
+| `name` | string | That session, named as above; the branch itself when the session has moved to another. |
+| `agent` | string | Its agent, as above. |
+| `branch` | string | The branch. |
+| `how` | string | `merge` (a merge commit), `fast-forward`, `squash`, `rebase` or `unknown` (the default branch holds its changes, edited on the way in). |
+| `into` | string | The ref of the default branch that holds it: `main` or `origin/main`, or `origin/HEAD` for a cloud agent's or a teammate's branch. |
+| `commit` | string | The branch's commit that was merged. |
+| `at` | string | When the background process saw it merged. |
+| `ready` | string or null | When the branch was ready (pushed, its session ended, or first seen; when it was merged, for one merged before); null when the record does not say. |
+| `seconds` | integer or null | From `ready` to `at`; null with no `ready`. |
 
 ### The overlaps section
 
