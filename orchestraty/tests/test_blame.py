@@ -2,6 +2,7 @@
 agent and task that made it, with real commits."""
 import json
 import os
+import re
 import subprocess
 import time
 from datetime import timedelta, timezone
@@ -422,3 +423,47 @@ def test_a_functions_history_over_200_commits_in_under_5_seconds(state, git, tmp
         return took, 5000.0, f"the contract history of a function over 200 commits took {took:.0f} ms"
     within_budget(measure)
 
+
+# --------------------------------------------------------------------------------------- #
+# The user page
+# --------------------------------------------------------------------------------------- #
+DOCS = Path(__file__).resolve().parents[1] / "docs"
+
+
+def documented(page):
+    """{heading: [field]} from a docs page: the first cell of each table row that is a `name`."""
+    out, heading = {}, None
+    for line in (DOCS / page).read_text(encoding="utf-8").splitlines():
+        if line.startswith("#"):
+            heading = line.lstrip("#").strip()
+        m = re.match(r"^\| `([a-z0-9_]+)` \|", line)
+        if m:
+            out.setdefault(heading, []).append(m.group(1))
+    return out
+
+
+def test_the_user_page_names_every_field_the_json_gives(state, repo, git):
+    history_repo(state, repo, git)
+    rec = Record(state.record)
+    with rec.transaction():
+        rec.put_confirmed("A1", "SHOP-12", "TASK-LINE", NS)
+    rec.close()
+    lines = blame.collect(state, "calc.py", here=str(repo), with_lines=True)
+    history = blame.collect(state, "billing.py::bill", here=str(repo), with_lines=True)
+
+    def keys(items):
+        return set().union(*(set(x) for x in items))
+    sessions = [s for c in lines["commits"] for s in c["sessions"]] + [s for c in history["changes"]
+                                                                       for s in c["sessions"]]
+    seen = {"The lines of a file": set(lines), "The repository": set(lines["repository"]),
+            "The lines asked for": set(lines["lines"]), "A range": keys(lines["ranges"]),
+            "A commit": keys(lines["commits"]), "A session": keys(sessions), "A function's history": set(history),
+            "A change": keys(history["changes"]),
+            "A finding it caused": keys(f for c in history["changes"] for f in c["findings"])}
+    page = documented("blame.md")
+    for heading, fields in seen.items():
+        assert fields and set(page.get(heading, [])) == fields, heading
+    assert set(page) == set(seen)
+    text = (DOCS / "blame.md").read_text(encoding="utf-8")
+    for word in (blame.MADE, blame.REBASED, blame.CHERRY_PICKED, blame.SQUASHED, *blame.CHANGES):
+        assert f"`{word}`" in text, word
