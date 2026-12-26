@@ -5,7 +5,7 @@ import pytest
 
 from helpers import spool_event
 from test_cloud import agent, origin  # noqa: F401  (fixtures)
-from orchestraty import config, stats, status
+from orchestraty import cli, config, stats, status
 from orchestraty.coordinator import main as cmain
 from orchestraty.delivery import notes as templates
 from orchestraty.know import why
@@ -251,6 +251,29 @@ def test_a_cloud_agents_branch_as_the_parent(state, repo, git, tmp_path, origin,
         c.close()
 
 
+def test_the_switch(state, git, stack, capsys):
+    c, wa, wb = stack
+    assert config.load(state)["stacks"] is True                          # on by default
+    assert cli.main(["config"]) == 0
+    assert "stacks: on" in capsys.readouterr().out.splitlines()
+    assert cli.main(["config", "stacks", "off"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("stacks: off\nStacked work is not followed") and config.load(state)["stacks"] is False
+    c.reload_config()
+    commit(git, wa, {"a.py": REVIEWED}, "a new default")
+    edit(state, c, "A", wa, "a.py", REVIEWED)
+    assert not [k for k in found(c) if k.startswith(("S1|", "S2|"))]
+    assert cli.main(["config", "stacks", "on"]) == 0
+    capsys.readouterr()
+    c.reload_config()
+    c._dirty_repos.add(c.sessions["A"]["repo_id"])
+    settle(c)
+    assert "S1|a.py::charge|A|B" in found(c)
+    from orchestraty import doctor
+    lines = [check.text for check in doctor.checks(state, str(wb), index=False)]
+    assert any(line.startswith("stacked work: on") for line in lines)
+
+
 def test_status_why_and_stats_count_the_new_rules(state, git, stack, capsys):
     c, wa, wb = stack
     commit(git, wa, {"a.py": REVIEWED}, "a new default")
@@ -283,3 +306,9 @@ def test_the_note_keeps_within_its_length(state):
     team = templates.parent_moved(finding, {"agent": "team", "branch": "origin/feat/x", "people": ["asha"]})
     assert len(team) <= templates.MAX_NOTE and "teammate asha (branch feat/x)" in team
     assert "Nobody on that branch is told from here" in team or team.endswith(templates.COVERAGE)
+
+
+def test_orch_config_lists_stacks_beside_the_others(state, capsys):
+    assert cli.main(["config"]) == 0
+    assert capsys.readouterr().out.splitlines() == ["steer: off", "wake: off", "track: off", "stacks: on",
+                                                    "digest: off"]
