@@ -1148,6 +1148,16 @@ def cmd_blame(args):
     return 0
 
 
+def cmd_brief(args):
+    from orchestraty.know import brief
+    try:
+        data = brief.collect(State(), args.repo or os.getcwd(), args.branch, with_lines=args.with_lines)
+    except brief.Refused as exc:
+        return _refuse("brief", exc)
+    sys.stdout.write(json.dumps(data, indent=2) + "\n" if args.json else brief.render(data))
+    return 0
+
+
 def _seconds(text):
     try:
         value = int(text)
@@ -1901,6 +1911,22 @@ def build_parser():
     bl.add_argument("--with-lines", action="store_true", help="task lines too, which only a terminal shows "
                                                               "otherwise (for people, not for agents)")
     bl.set_defaults(handler=cmd_blame)
+
+    brief = commands.add_parser("brief", help="a branch's summary, with its sources, for its pull request",
+                                description="Print, in Markdown, a short summary of one branch for the description "
+                                            "of its pull request: the sessions and agents that made its commits, the "
+                                            "files and contract changes with how many places call each changed "
+                                            "function, its overlaps with the other open branches and how each was "
+                                            "settled, and what is still open, each line with its source (a finding "
+                                            "number, a short commit id or a session id). It posts nothing anywhere. "
+                                            "Your own sessions' task lines are in it; a teammate's only with "
+                                            "--with-lines.")
+    brief.add_argument("branch", nargs="?", help="the branch (default: the one checked out here)")
+    brief.add_argument("--repo", metavar="DIR", help="a folder inside the repository (default: here)")
+    brief.add_argument("--json", action="store_true", help="print JSON (schema in the 'schema' field)")
+    brief.add_argument("--with-lines", action="store_true", help="a teammate's task line too, which a brief "
+                                                                 "leaves out by default")
+    brief.set_defaults(handler=cmd_brief)
 
     stats = commands.add_parser("stats", help="how Orchestraty was used, week by week",
                                 description="Usage, week by week, from the record: sessions, findings, notes and "
