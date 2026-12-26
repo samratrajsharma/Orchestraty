@@ -19,6 +19,9 @@ Who hears what:
 | W1     | another session works in this same folder | each of the two (with hooks)    | next      |
 | O7     | another session declared or claimed    | each of the two                  | next      |
 |        | this too (never held back)             |                                  |           |
+| S1     | the branch it builds on moved on and   | the session that builds on it    | next      |
+|        | changed a contract its changes use     |                                  |           |
+| S2     | none (weak: status only)               |                                  |           |
 | together | each passes the user's check alone,  | each of the two                  | next      |
 | check  | together it fails (opt-in)             |                                  |           |
 | claim  | who claimed what, until when           | every other session (with hooks) | edit file |
@@ -222,6 +225,11 @@ class Deliverer:
                 if hears(me, "next") and other in sessions:
                     out.append((me, "next", slots.next_slot(self.state, me),
                                 templates.planned_overlap(finding, me, self._named(sessions, other))))
+        elif rule == "S1":
+            child, parent = finding["receiver"], finding["changer"]
+            if hears(child, "next") and parent in sessions:
+                out.append((child, "next", slots.next_slot(self.state, child),
+                            templates.parent_moved(finding, self._named(sessions, parent))))
         elif rule == "W1":
             a, b = finding["sessions"]
             if hooked(a) and hooked(b):                     # a plain-git session gets none and causes none

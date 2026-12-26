@@ -65,6 +65,11 @@ RULES = {
            "the files below it, and two functions overlap only when they are the same"),
     "W1": ("the same worktree", "two sessions with hooks work in the same worktree, whichever subfolder each "
                                 "started in"),
+    "S1": ("the branch it builds on changed a contract it uses",
+           "the branch a session builds on (its base is on that open branch) moved on past what the session's copy "
+           "holds, and changed the contract of a function the session's changes use, or one it changes too"),
+    "S2": ("a branch builds on it", "another session's base is on this session's open branch: it builds on that "
+                                    "work"),
 }
 
 KINDS = {sessionkinds.CLOUD: "cloud", sessionkinds.TEAM: "team"}          # any other agent: a session here
@@ -107,6 +112,12 @@ def strength_why(f, names=None):
     elif rule == "W1":
         why = ("medium: in one folder, either session can overwrite or switch the other's uncommitted work, and what "
                "each did cannot be told apart")
+    elif rule == "S1":
+        why = ("medium: the change is read from the commits of the branch it builds on that its copy lacks, and counts "
+               "only for a function its changes use or change too; where another rule gives the pair a finding on "
+               "that function, that one says it instead")
+    elif rule == "S2":
+        why = "weak: it says only that a branch builds on this one; S2 is shown in orch status and makes no note"
     else:
         why = strength
     out = [why]
@@ -356,7 +367,7 @@ class _Facts:
         """The change the finding is about. A field that does not apply to its rule is empty."""
         d, rule = f["detail"], f["rule"]
         out = {"symbol": "", "file": f["file"], "kind": "", "contract": "", "reasons": [], "moved_to": "",
-               "route": "", "worktree": "", "by": []}
+               "route": "", "worktree": "", "by": [], "commits": []}
         if rule in ("O3", "O4", "O6"):
             sym = d.get("symbol") or f["symbol"]
             mine = _entry(self.copy(f["changer"])[2], sym) or {}
@@ -394,6 +405,11 @@ class _Facts:
                                      named=str(item.get("symbol") or item.get("path") or "")))
         elif rule == "W1":
             out.update(file="", worktree=str(d.get("worktree", "")))
+        elif rule == "S1":
+            sym = d.get("symbol") or f["symbol"]
+            out.update(symbol=sym, file=sym.split("::", 1)[0], kind=str(d.get("kind", "")),
+                       contract=str(d.get("contract", "")), reasons=[str(r) for r in d.get("reasons") or []],
+                       moved_to=str(d.get("moved_to") or ""), commits=[str(c) for c in d.get("commits") or []])
         return out
 
     def where(self, f):
@@ -437,6 +453,12 @@ class _Facts:
                         item.get("symbol") else "", sid)
         elif rule == "W1":
             add("folder", d.get("worktree", ""), [])
+        elif rule == "S1":
+            for u in d.get("uses") or []:
+                file, _, inside = str(u.get("symbol") or "").partition("::")
+                add("use", file, u.get("lines"), inside, f["receiver"])
+            if not out:
+                add("definition", f["file"], [], f["symbol"].split("::", 1)[-1], f["receiver"])
         return out
 
     def history(self, f):
@@ -517,6 +539,13 @@ class _Facts:
             return f"Agree on who changes {what} before either goes on."
         if rule == "W1":
             return "Give one of the two a worktree of its own (git worktree add <folder> -b <branch>)."
+        if rule == "S1":
+            child, parent = names.get(f["receiver"], "the session"), names.get(f["changer"], "the branch it builds on")
+            check = "these uses" if d.get("uses") else "its change of it"
+            return f"Update {child} from {parent}: merge that branch into it, or rebase onto it, then check {check}."
+        if rule == "S2":
+            return ("Nothing for this alone: it is weak and makes no note. Merge this branch before the one that builds "
+                    "on it, which then updates from it.")
         if rule == "O1":
             return ("Nothing for this alone: it is weak and makes no note; if the changes meet in a function or a use, "
                     "a stronger finding says so.")
@@ -663,6 +692,20 @@ def _change_lines(e, names):
         return lines
     if rule == "W1":
         return [f"no change of code: both work in the folder {c['worktree']}."]
+    if rule == "S1":
+        what = _function(c["symbol"])
+        kind = c["kind"] or "changed"
+        contract = f", its contract {c['contract']}" if c["contract"] else ""
+        lines = [f"{what}: {kind}{contract}" + (f" ({_reasons_text(c['reasons'])})." if c["reasons"] else ".")]
+        commits = c.get("commits") or []
+        if commits:
+            lines.append(f"In {len(commits)} commit{'s' if len(commits) != 1 else ''} of the branch it builds on that its "
+                         f"copy lacks: {', '.join(x[:12] for x in commits)}.")
+        if c["moved_to"]:
+            lines.append(f"It moved to {_function(c['moved_to'])}.")
+        return lines
+    if rule == "S2":
+        return [f"no change of code: {e['what']}."]
     return [e["what"]]
 
 

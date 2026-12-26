@@ -229,6 +229,25 @@ class _Refs:
         return self._listed[1], self._listed[2]
 
 
+def default_commits(gitdir, run):
+    """The commits the default branch is at, as the ref files of the git folder `gitdir` name them
+    (read without git but in a reftable repository, where `run(args, cwd)` lists them): main and
+    master here, and each remote's HEAD, main and master, under refs/remotes and, in a shadow
+    repository, refs/orch."""
+    refs = _Refs(gitdir, run)
+    remotes = set(refs.remotes())
+    for root in ("refs/remotes", "refs/orch"):
+        try:
+            remotes.update(n for n in os.listdir(os.path.join(gitdir, *root.split("/"))) if _ref_name(f"{root}/{n}/x"))
+        except OSError:
+            pass
+    remotes.update(name.split("/")[2] for name in refs._packed_refs() if name.count("/") >= 3
+                   and name.startswith(("refs/remotes/", "refs/orch/")))
+    names = [f"refs/heads/{b}" for b in DEFAULT_NAMES] + [f"{root}/{r}/{b}" for root in ("refs/remotes", "refs/orch")
+                                                          for r in sorted(remotes) for b in ("HEAD",) + DEFAULT_NAMES]
+    return sorted({v for v in (refs.value(n) for n in names) if v})
+
+
 def default_branch(refs):
     """The default branch's name: the one a remote's HEAD names (origin's first), else the first of
     DEFAULT_NAMES that is a branch here or a remote's; "" when there is none."""

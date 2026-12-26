@@ -19,6 +19,9 @@ changes. A missing or unreadable file means the defaults.
   informing it. Off by default.
 * ``wake``: a strong note for a session that is waiting for its user wakes it. Off by default;
   needs the wake hook, which ``orch config wake on`` installs.
+* ``stacks``: stacked work: a session whose base is on another open branch hears when that branch
+  changes the contract of a function its changes use (S1), the parent shows that a branch builds
+  on it (S2), and the other rules give no note about a change both copies share. On by default.
 * ``digest``: the coordinator writes the digest of the day before (``orch digest --day
   YYYY-MM-DD --markdown``) to ``<state>/digests/YYYY-MM-DD.md`` at its first pass of each day,
   and keeps the last 30. Off by default.
@@ -56,7 +59,7 @@ import os
 import time
 
 DEFAULTS = {"repos": [], "idle_seconds": 600, "session_timeout": 1800, "level0_seconds": 5,
-            "steer": False, "wake": False, "digest": False, "settings": "", "acted_minutes": 30,
+            "steer": False, "wake": False, "stacks": True, "digest": False, "settings": "", "acted_minutes": 30,
             "declare_minutes": 120, "remote": {}, "remote_fetch_minutes": 5, "claim_minutes": 120, "together": {},
             "typescript": {}, "installed": [], "install_updates": {}, "team": {}, "team_fetch_minutes": 2,
             "team_stale_days": 14, "team_idle_seconds": 60, "team_compact_commits": 100, "team_max_sessions": 50,

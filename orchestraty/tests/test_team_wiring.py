@@ -70,7 +70,7 @@ def test_bob_continuing_alices_branch_is_not_compared_with_it(team):  # noqa: F8
     read_again(team, bob)
     t = sid_of(bob, "feat/x")
     assert team_row(bob, t)["contained_in"] == ["B1"]
-    assert between(bob, "B1", t) == []
+    assert [f["rule"] for f in between(bob, "B1", t)] == ["S2"]       # no overlap rule: B1 only builds on it
 
 
 def test_alice_stacked_on_bob_is_not_compared(team):  # noqa: F811
@@ -108,7 +108,10 @@ def test_bob_behind_on_the_same_branch_is_not_compared(team):  # noqa: F811
     read_again(team, bob)
     t = sid_of(bob, "feat/x")
     assert team_row(bob, t)["builds_on"] == ["B1"]
-    assert between(bob, "B1", t) == []
+    found = {f["rule"]: f for f in between(bob, "B1", t)}
+    assert sorted(found) == ["S1", "S2"]                                # no overlap rule compares them
+    s1 = found["S1"]                                                    # alice's fee, past bob's copy, in a function
+    assert (s1["receiver"], s1["symbol"], s1["detail"]["changes_it"]) == ("B1", "pkg/billing.py::charge", True)
 
 
 def test_teammate_claim_enters_o7_and_never_claims_locally(team):  # noqa: F811

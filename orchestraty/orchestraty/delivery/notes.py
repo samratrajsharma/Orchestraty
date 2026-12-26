@@ -549,10 +549,61 @@ def about(finding, me, sessions):
         return same_folder(other)
     if rule == "O7" and other:
         return planned_overlap(finding, me["id"], other)
+    if rule == "S1" and finding["receiver"] == me["id"] and finding["changer"] in sessions:
+        return parent_moved(finding, sessions[finding["changer"]])
+    if rule == "S1" and other:
+        return _cap(f"{describe(other)} builds on this session's branch, and commits of yours that its copy does not "
+                    f"have changed {_name(finding['symbol'])} in {_path(finding['symbol'])}, which its changes use or "
+                    "change too: it is told to update from your branch.")
+    if rule == "S2" and other:
+        return builds_on(finding, me["id"], other)
     team = other is not None and other.get("agent") == TEAM
     if rule == "O1" and other:
         return _cap(f"{describe(other)} has also changed {_field(finding['file'], team, limit=200)}.")
     return _cap(f"{rule} {_field(finding['symbol'] or finding['file'], team, limit=200)}.")
+
+
+def parent_moved(finding, parent):
+    """S1, to a session whose base is on another open branch (`parent`, the session or branch that
+    branch is): it moved on, in commits this session's copy does not have, and changed the contract
+    of a function this session's changes use, or one it changes too."""
+    d = finding["detail"]
+    team = parent.get("agent") == TEAM
+    target = f"{_name(finding['symbol'], team)} in {_path(finding['symbol'], team)}"
+    reasons = _team_reasons(d.get("reasons", [])) if team else [r for r in d.get("reasons", [])
+                                                                 if not str(r).startswith("moved from ")]
+    if d.get("kind") == "removed":
+        what = f"removed {target}"
+    elif d.get("kind") == "moved" and d.get("moved_to"):
+        what = f"moved {target} to {_path(d['moved_to'], team)}" + (f" ({_reasons(reasons)})" if reasons else "")
+    else:
+        what = f"changed the contract of {target}: {_reasons(reasons)}"
+    commits = [str(c) for c in d.get("commits", []) if isinstance(c, str)]
+    count = f"{len(commits)} commit{'s' if len(commits) != 1 else ''}" if commits else "commits"
+    listed = f" ({_list(commits, lambda c: clean(c[:12], 12))})" if commits else ""
+    uses = _list(d.get("uses", []), lambda u: f"{_name(u['symbol'], team)} in {_path(u['symbol'], team)}"
+                 + _lines(u.get("lines", [])))
+    said = []
+    if d.get("uses"):
+        said.append(f"Your changes use it: {uses}.")
+    if d.get("changes_it"):
+        said.append("Your changes change it too.")
+    check = "these uses" if d.get("uses") else "your change of it"
+    tail = " Nobody on that branch is told from here: their own machine tells their sessions." if team else ""
+    return _cap(f"This session builds on the work of {describe(parent)}, and that branch has moved on: in {count} "
+                f"your copy does not have{listed}, it {what}. {' '.join(said)} Update from that branch before you go "
+                f"on (merge it into yours, or rebase onto it), then check {check} against the new form.{tail} "
+                f"{_coverage(finding)}")
+
+
+def builds_on(finding, me, other):
+    """S2, for the MCP tool my_overlaps and a handoff: one session's branch builds on the other's."""
+    d = finding["detail"]
+    if d.get("parent") == me:
+        return _cap(f"{describe(other)} builds on this session's branch: merge this one first, and it updates "
+                    "from yours.")
+    return _cap(f"This session builds on the branch of {describe(other)}: it is told when that branch changes the "
+                "contract of a function its changes use.")
 
 
 def more_waiting(count):

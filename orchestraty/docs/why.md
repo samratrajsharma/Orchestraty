@@ -17,7 +17,7 @@ A number is one `orch findings` gave in the last 24 hours; after that, `orch why
 For one finding, in this order:
 
 1. **What was found.** The rule and what it finds, its strength, and why it has that strength: an O1 is weak because two sessions changing one file may never meet in it; a TypeScript O3 or O4 is medium because a use needs import evidence and calls are not resolved (a heuristic); an O3 or O4 from a teammate's record alone is medium; a latent finding says that the session it affects is not changing that file yet, and will hear before its first edit there.
-2. **The change.** The function or class, the kind of change (modified, removed, moved), whether it keeps its callers working, the reasons the engine gave (they say how the calls pass their arguments, such as `parameter amount renamed to total`), and where it moved, if it did. For two sessions that both changed something (O1, O2, O5, O7), what each did.
+2. **The change.** The function or class, the kind of change (modified, removed, moved), whether it keeps its callers working, the reasons the engine gave (they say how the calls pass their arguments, such as `parameter amount renamed to total`), and where it moved, if it did. For two sessions that both changed something (O1, O2, O5, O7), what each did. For S1, the commits of the branch the session builds on that changed it.
 3. **The sessions.** The one that made the change and the one it affects, or the two it is about: each with its agent, its branch (named as `orch merge-order` names it), whether it is a session here, a cloud agent's branch or a teammate's, whether it is live, what it declared or claimed it would change while the finding held, its ticket, and its task line.
 4. **Where they meet.** Each call site as `file:line`, with the function it is in and whose copy it is in; for a caller left behind (O6), as the base commit has it. References only, never the code.
 5. **What happened since.** First seen; each note written for a session, taken by its hook, or withdrawn before it was taken; seen again after it had stopped holding; resolved; the together check's latest result for the two sessions, if one ran; the labels given.
@@ -55,10 +55,10 @@ A task line (`orch team task`, or a teammate's record), the task an agent gave w
 | `number` | integer or null | Its short number, which `orch label` takes for 24 hours; null when the state folder could not keep it. |
 | `key` | string | Its key, the same for as long as it holds. |
 | `repository` | string | The repository's short name. |
-| `rule` | string | `O1` to `O7`, or `W1`. |
+| `rule` | string | `O1` to `O7`, `W1`, `S1` or `S2`. |
 | `rule_name` | string | The rule in a few words, such as `the same function`. |
 | `rule_means` | string | What the rule finds. |
-| `symbol` | string | The function or class it is about, as `path::name`; empty for O1 and W1. |
+| `symbol` | string | The function or class it is about, as `path::name`; empty for O1, W1 and S2. |
 | `file` | string | The file it is about: for O3 and O4 the file that uses the change; empty for W1. |
 | `strength` | string | `weak`, `medium` or `strong`. |
 | `strength_why` | array of strings | Why it has that strength; a second sentence says why it is latent, when it is. |
@@ -80,15 +80,16 @@ A task line (`orch team task`, or a teammate's record), the task an agent gave w
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `symbol` | string | O3, O4 and O6: the function or class that changed, as the other session's code finds it; O2 and O7: the one both changed or named; O5: the route's handler. |
+| `symbol` | string | O3, O4, O6 and S1: the function or class that changed, as the other session's code finds it; O2 and O7: the one both changed or named; O5: the route's handler. |
 | `file` | string | The file it is in. |
-| `kind` | string | O3, O4 and O6: `modified`, `removed` or `moved`. |
-| `contract` | string | O3, O4 and O6: whether the change keeps its callers working, as the engine judged it in that session's copy: `breaking`, `review`, `compatible` or `none`; empty when the record no longer has it. |
-| `reasons` | array of strings | O3, O4 and O6: the reasons the engine gave that the uses run into; they say how the calls pass their arguments. |
+| `kind` | string | O3, O4, O6 and S1: `modified`, `removed` or `moved`. |
+| `contract` | string | O3, O4 and O6: whether the change keeps its callers working, as the engine judged it in that session's copy: `breaking`, `review`, `compatible` or `none`; empty when the record no longer has it. S1: as the engine judged the commits of the branch the session builds on. |
+| `reasons` | array of strings | O3, O4 and O6: the reasons the engine gave that the uses run into; they say how the calls pass their arguments. S1: the reasons its contract changed. |
 | `moved_to` | string | Where it moved, as `path::name`, if it did. |
 | `route` | string | O5: the route's method and path, such as `POST /refunds`. |
 | `worktree` | string | W1: the folder both sessions work in. |
 | `by` | array | O1, O2, O5 and O7: what each session did, as below. |
+| `commits` | array of strings | S1: the commits of the branch the session builds on that changed it, which its copy lacks, oldest first; empty for the other rules. |
 
 ### What each session did
 
@@ -148,7 +149,7 @@ A task line (`orch team task`, or a teammate's record), the task an agent gave w
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `what` | string | `use`: a use in a function of the other session's copy; `import`: the file imports it (for a removed function, an import that fails as the file loads; for TypeScript, the import a use needs); `caller`: a caller left behind, as the base commit has it (O6); `definition`: where each session's copy defines it (O2); `route`: where each defines the route (O5); `file` (O1); `item`: what was declared or claimed (O7); `folder` (W1). |
+| `what` | string | `use`: a use in a function of the other session's copy; `import`: the file imports it (for a removed function, an import that fails as the file loads; for TypeScript, the import a use needs); `caller`: a caller left behind, as the base commit has it (O6); `definition`: where each session's copy defines it (O2), or the function S1 is about when no use of it is named; `route`: where each defines the route (O5); `file` (O1); `item`: what was declared or claimed (O7); `folder` (W1). |
 | `file` | string | The file, or for W1 the folder. |
 | `line` | integer or null | The line, counted from 1; null where there is none. |
 | `in` | string | The function or class it is in, or for a definition or a route, its name. |
