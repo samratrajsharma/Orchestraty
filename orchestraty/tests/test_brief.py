@@ -17,6 +17,7 @@ from test_cloud import agent, fetch, fingerprint, origin, turn_on  # noqa: F401 
 
 NS = 1_000_000_000
 MINUTE = 60 * NS
+DOCS = Path(__file__).resolve().parents[1] / "docs"
 BROKEN = "def charge(amount):\n    return amount\n"
 HELPER = "def helper():\n    return 1\n"
 
@@ -317,3 +318,37 @@ def test_it_changes_nothing_and_leaves_no_scratch_repository(world, state):  # n
     text = markdown(world, "feat")
     assert text and (dump(state.record), fingerprint(world.repo)) == before
     assert os.listdir(Path(state.root) / branches.SCRATCH) == []
+
+
+# ------------------------------------------------------------------------------- --json and its page
+
+def test_json_has_a_schema_utc_times_and_its_page_names_every_field(world, capsys):
+    overlapping(world)
+    code, out, _ = output(capsys, "feat", "--repo", str(world.repo), "--json")
+    data = json.loads(out)
+    assert code == 0 and data["schema"] == brief.BRIEF_SCHEMA == 1
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", data["as_of"])
+    page = (DOCS / "brief.md").read_text(encoding="utf-8")
+    tables = _tables(page)
+    assert set(data) == tables["The object"]
+    assert set(data["branch"]) == tables["The branch"]
+    assert set().union(*(set(e) for e in data["made_by"])) == tables["A session that made it"]
+    assert set(data["made_by"][0]["commits"][0]) == tables["A commit it made"]
+    assert set(data["files"][0]) == tables["A file"]
+    assert set(data["files"][0]["symbols"][0]) == tables["A function or class"]
+    assert set(data["overlaps"][0]) == tables["An overlap"]
+    assert set(data["overlaps"][0]["with"][0]) == tables["Another open branch"]
+    assert set(data["overlaps"][0]["notes"]) == tables["Its notes"]
+    assert set(data["open"][0]) == tables["An open finding"]
+
+
+def _tables(page):
+    """{section heading: {the fields its table names}} of a docs page."""
+    out, heading = {}, None
+    for line in page.splitlines():
+        if line.startswith("### "):
+            heading = line[4:].strip()
+        elif heading and line.startswith("| `"):
+            out.setdefault(heading, set()).add(line.split("`")[1])
+    return out
+
