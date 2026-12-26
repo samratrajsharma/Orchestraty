@@ -193,6 +193,8 @@ def what(f):
         return f"{f['symbol']}: {left} caller{'s' if left != 1 else ''} left behind"
     if f["rule"] == "W1":
         return "same folder " + (os.path.basename(d.get("worktree", "")) or "?")
+    if f["rule"] == "S2":
+        return f"{d.get('branch') or '?'} builds on {d.get('on') or '?'}"
     return f["symbol"] or f["file"]
 
 

@@ -158,12 +158,15 @@ def sections(text):
 
 # ------------------------------------------------------------------------------- the rules
 def test_every_rule_the_rules_can_give_has_its_text():
-    tree = ast.parse(RULES_PY.read_text(encoding="utf-8"))
-    given = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
-             and re.fullmatch(r"[OW]\d+", n.value)}
-    given |= {n.values[0].value.split("|", 1)[0] for n in ast.walk(tree) if isinstance(n, ast.JoinedStr)
-              and n.values and isinstance(n.values[0], ast.Constant) and re.match(r"[OW]\d+\|", n.values[0].value)}
-    assert given == {"O1", "O2", "O3", "O4", "O5", "O6", "O7", "W1"}
+    given = set()
+    for path in (RULES_PY, RULES_PY.with_name("stacks.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        given |= {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
+                  and re.fullmatch(r"[OWS]\d+", n.value)}
+        given |= {n.values[0].value.split("|", 1)[0] for n in ast.walk(tree) if isinstance(n, ast.JoinedStr)
+                  and n.values and isinstance(n.values[0], ast.Constant)
+                  and re.match(r"[OWS]\d+\|", n.values[0].value)}
+    assert given == {"O1", "O2", "O3", "O4", "O5", "O6", "O7", "W1", "S1", "S2"}
     assert set(why.RULES) == given == set(stats.RULES)
     for rule, (name, means) in why.RULES.items():
         assert name and means and not means.endswith("."), rule

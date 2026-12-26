@@ -539,10 +539,13 @@ class _Work:
 
     # ------------------------------------------------------------------ findings and names
     def _shared(self, branches):
-        """{branch key: [the open findings it shares with other open branches]}."""
+        """{branch key: [the open findings it shares with other open branches]}. S2, a branch that
+        builds on another, is no shared finding: parent and children say it."""
         owner = {s["id"]: b.key for b in branches for s in b.sessions}
         out = {}
         for f in self.record.findings(self.repo_id):
+            if f["rule"] == "S2":
+                continue
             sessions = set(f["sessions"] or []) | {f.get("changer"), f.get("receiver")}
             involved = {owner[s] for s in sessions if s in owner}
             if len(involved) < 2:
