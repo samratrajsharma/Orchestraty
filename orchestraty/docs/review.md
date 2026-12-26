@@ -166,7 +166,7 @@ Refs are read where they are, and so is the code at each branch's base: the live
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `key` | string | The finding's key, as `orch findings --json` gives it and `orch label` takes it. |
-| `rule` | string | `O1` to `O7`, or `W1`. |
+| `rule` | string | `O1` to `O7`, `W1` or `S1`. S2, a branch built on another, is no shared finding: the branch's `parent` and `children` say it. |
 | `strength` | string | `weak`, `medium` or `strong`. |
 | `symbol` | string | The function or class it is about, as `path::name`; empty for one about a file. |
 | `file` | string | The file it is about; empty for one about a function only. |

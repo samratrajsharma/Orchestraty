@@ -241,7 +241,7 @@ A finding's fields (below), and:
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `key` | string | Its key, as `orch findings --json` gives it and `orch label` takes it. |
-| `rule` | string | Its rule, `O1` to `O7` or `W1`. |
+| `rule` | string | Its rule, `O1` to `O7`, `W1`, `S1` or `S2`. |
 | `strength` | string | `strong`, `medium` or `weak`. |
 | `symbol` | string | The function or class it is about, as `path::name`; empty for none. |
 | `file` | string | The file it is about; empty for none. |
