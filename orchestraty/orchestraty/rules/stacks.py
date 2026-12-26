@@ -125,6 +125,22 @@ def parent_moved(stacks, views, graphs, found):
                                   "latent": False})
 
 
+def switch_lines(on):
+    """What orch config stacks on|off says after the change."""
+    if on:
+        return ["A session whose base is on another open branch hears when that branch changes the contract of a "
+                "function its changes use (S1); orch status shows that a branch builds on the parent's (S2)."]
+    return ["Stacked work is not followed: no S1 or S2, and a parent and its child are compared as any two sessions."]
+
+
+def doctor_line(on):
+    """What orch doctor says of stacked work."""
+    if on:
+        return ("stacked work: on; a session built on another open branch is told when that branch changes a "
+                "contract its changes use (orch config stacks off turns it off)")
+    return "stacked work: off; orch config stacks on tells a session built on another open branch when it changes"
+
+
 def evaluate(found, stacks, views, graphs):
     """The findings of the other rules for one repository, with stacked work's: those false for a
     stacked pair dropped, then each pair's S2, and its S1 for what another finding does not say."""

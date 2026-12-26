@@ -686,9 +686,9 @@ TRACK_OFF = "Only the projects you watch (orch watch) are followed."
 
 
 def set_switch(state, name, on):
-    """Turn steer, wake, track (watch_all) or digest on or off in config.json; for wake, also update the plugin's switch
-    when the plugin runs the hooks, or else reinstall the hooks where orch init installed them. orch config and orch ui both
-    use it. Returns (the lines to show, hooks.Refused or None when the settings file would not
+    """Turn steer, wake, track (watch_all), stacks or digest on or off in config.json; for wake, also update the
+    plugin's switch when the plugin runs the hooks, or else reinstall the hooks where orch init installed them. orch
+    config and orch ui both use it. Returns (the lines to show, hooks.Refused or None when the settings file would not
     take the change; config.json is saved either way)."""
     from orchestraty import config
     if name == "track":
@@ -698,6 +698,9 @@ def set_switch(state, name, on):
     cfg[name] = on
     config.save(state, cfg)
     lines = [f"{name}: {'on' if on else 'off'}"]
+    if name == "stacks":
+        from orchestraty.rules import stacks
+        return lines + stacks.switch_lines(on), None
     if name == "digest":
         from orchestraty.know import digest
         return lines + digest.switch_lines(state, on), None
@@ -725,7 +728,7 @@ def cmd_config(args):
     state = State()
     cfg = config.load(state)
     if args.name is None:
-        for name in ("steer", "wake", "track", "digest"):
+        for name in ("steer", "wake", "track", "stacks", "digest"):
             print(f"{name}: {'on' if cfg[SWITCH_KEYS.get(name, name)] else 'off'}")
         return 0
     if args.value is None:
@@ -1991,9 +1994,11 @@ def build_parser():
                                           "(off: the note only informs). wake: a strong note wakes a session that "
                                           "waits for its user (installs a background hook). track: every project an "
                                           "agent works in is followed, with or without git (orch unwatch leaves one "
-                                          "out). digest: the coordinator writes each day's digest (orch digest) to "
-                                          "a file in the state folder, and keeps the last 30.")
-    cfg.add_argument("name", nargs="?", choices=["steer", "wake", "track", "digest"])
+                                          "out). stacks: a session whose base is on another open branch hears when "
+                                          "that branch changes a contract its changes use (on by default). digest: "
+                                          "the coordinator writes each day's digest (orch digest) to a file in the "
+                                          "state folder, and keeps the last 30.")
+    cfg.add_argument("name", nargs="?", choices=["steer", "wake", "track", "stacks", "digest"])
     cfg.add_argument("value", nargs="?", choices=["on", "off"])
     cfg.set_defaults(handler=cmd_config)
 
