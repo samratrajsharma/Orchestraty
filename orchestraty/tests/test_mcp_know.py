@@ -251,3 +251,21 @@ def test_each_answer_stays_within_its_size_limit(state, told, git):
     out, cut = know._bounded({"items": [{"n": "z" * 500} for _ in range(400)]}, long)
     assert len(cut) <= know.MAX_TEXT and cut.endswith("\n" + know.CUT) and "line 0:" in cut
     assert out["cut"] is True and len(json.dumps(out)) <= know.MAX_JSON
+
+
+def test_the_page_names_every_field_of_the_answers(state, told):
+    c, wa, wb = told
+    page = (Path(__file__).resolve().parents[1] / "docs" / "mcp-know.md").read_text(encoding="utf-8")
+    tables, heading = {}, None
+    for line in page.splitlines():
+        if line.startswith("## "):
+            heading = line[3:].strip()
+        elif heading and line.startswith("| `"):
+            tables.setdefault(heading, set()).add(line.split("`")[1])
+    why, _ = tools.call(state, str(wb), "why", {})
+    assert set(why) == tables["why"]
+    prov, _ = tools.call(state, str(wa), "provenance", {"path": "a.py", "symbol": "charge"})
+    assert set(prov) == tables["provenance"]
+    brief, _ = tools.call(state, str(wa), "branch_brief", {})
+    assert {"more", "session"} <= set(brief) and "cut" not in brief
+    assert {t["name"] for t in tools.TOOLS} >= {"why", "provenance", "branch_brief"}
