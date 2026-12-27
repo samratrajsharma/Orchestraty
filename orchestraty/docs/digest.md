@@ -11,6 +11,8 @@ orch digest --json               # the same facts as JSON
 orch digest --markdown           # as the daily file has it
 ```
 
+The dashboard (`orch ui`) shows the digest of today, or of one of the seven days before, in its Digest view, in the same words; a day on which nothing happened says so. Its open risks have no numbers there (`orch digest` gives them in a terminal). Its endpoint is `GET /api/digest?day=YYYY-MM-DD`.
+
 It reads the record and changes nothing in it. It runs git only to read the open branches for the merge plan, as [`orch merge-plan`](merge-plan.md) does, and to find the repository `--repo` names. It makes no network call, runs no model, and uses no randomness: the same record and git give the same digest.
 
 ## What it says

@@ -8,6 +8,8 @@ orch review --repo ~/src/shop # those of another repository (a folder inside it)
 orch review --json            # the same facts as JSON
 ```
 
+The dashboard (`orch ui`) shows the same list in its Review view, for each repository it shows: the branches in order, each with its reasons, its risk and its facts, and how the risk is counted. It decides nothing. Its endpoint is `GET /api/review`.
+
 It reads the record and git, and changes neither. It runs no tests and no together check, and makes no network call: the same record and the same git give the same list.
 
 ## What it says

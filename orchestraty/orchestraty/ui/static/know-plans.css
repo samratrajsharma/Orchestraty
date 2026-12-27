@@ -1,0 +1,10 @@
+/* orch ui: the Review, Merge plan and Digest views (know-plans.js), drawn with app.css's
+   components: its colours, its one typeface and weight, its cards, chips and filters. Only the
+   layout these views add is here, each rule scoped to them. */
+.order.kp-order { align-items: start; }
+.kp-order > .kp-lines { padding-top: 8px; }
+.kp-order > .chip { margin-top: 6px; }
+.kp-lines { display: flex; flex-direction: column; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.kp-items { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
+.kp-digest { display: flex; flex-direction: column; gap: 16px; }
+.kp-digest > .kp-lines + .kp-lines { padding-top: 16px; border-top: 1px solid var(--line); }

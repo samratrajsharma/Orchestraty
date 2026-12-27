@@ -9,6 +9,8 @@ orch merge-plan --short            # one line per branch, in order
 orch merge-plan --json             # the same facts as JSON
 ```
 
+The dashboard (`orch ui`) shows the same plan in its Merge plan view: the steps in order, each with what it changes, its check and the branches to update after it, and branches that each use what the other changes as one step to merge together. It merges nothing. Its endpoint is `GET /api/merge-plan`.
+
 The open branches are those [`orch review`](review.md) reads: the branches the sessions here worked on, cloud agents' branches (`orch remote on`) and teammates' (`orch team on`), whose work is not on the default branch yet. A branch already merged, by a merge commit, a fast-forward, a squash or a rebase, is left out. It reads the record and git, as `orch review` does, and changes neither: git runs in a scratch repository in the state folder, removed when it ends, so no hook or filter program of the repository runs. It makes no network call, runs no model and uses no randomness: the same record and git give the same plan.
 
 ## The plan
