@@ -23,7 +23,7 @@ FIELDS = {"sessions[].branch": "a branch name", "sessions[].pushed.ref": "a bran
           "sessions[].claims[].target": "a claim", "sessions[].claims[].file": "a claim",
           "sessions[].work.files[]": "a file path", "sessions[].work.symbols[].symbol": "a function name",
           "sessions[].work.symbols[].reasons[]": "a reason", "sessions[].work.symbols[].moved_from": "a file path",
-          "writer.label": "the device label"}
+          "sessions[].commits.ids[]": "a commit id", "writer.label": "the device label"}
 DROPPED = {"writer-mismatch": "written by an email not listed for {person}", "unlisted": "{person} is not in people.yml",
            "rollback": "older than a record already read", "too-large": "larger than 256 KiB",
            "newer-format": "a newer format: upgrade Orchestraty to read it", "not-a-record": "not a record",
@@ -187,6 +187,7 @@ def sharing_lines(name, visibility, share):
         (share["task"] == "confirmed", "confirmed task lines"),
         (share["unpushed"], "files and functions from committed, unpushed work"),
         (share["activity"], "whether the agent is working or idle"),
+        (share.get("commits") == "pushed", "the ids of each session's pushed commits"),
     ) if on]
     if extra:
         yield "the policy also allows " + ", ".join(extra)

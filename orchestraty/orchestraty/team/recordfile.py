@@ -4,8 +4,10 @@ A record is a writer (person, device, label), a sequence number, when it was sea
 version, the blob id of the policy it was sealed under, and at most 32 sessions. Each session
 holds its agent kind, lifecycle times, branch, base and pushed tip, a ticket or a confirmed task
 line, its live claims, and, only when nothing of it is pushed, the files and functions of its
-committed but unpushed work. Never a prompt, a transcript, file contents, a path outside the
-repository, a host name or a commit message: there is no field for any of them.
+committed but unpushed work; and, only under share.commits: pushed, the ids and patch ids of its
+commits the remote has (``commits``: at most 50, the newest first, with how many more there are).
+Never a prompt, a transcript, file contents, a path outside the repository, a host name or a
+commit message: there is no field for any of them.
 
 The bytes are canonical: ``json.dumps(..., sort_keys=True, separators=(",", ":"),
 ensure_ascii=True)`` and a newline, so the same state gives the same bytes and no raw non-ASCII
@@ -16,7 +18,9 @@ byte leaves the machine. Integers only, and times are unix seconds rounded down 
 then JSON with duplicate keys, floats, NaN and nesting deeper than any record goes refused, then
 the type of every known field and the length of every list. A key this version does not know is
 dropped and counted, never kept, so teammates on different versions do not blind each other. A
-higher format is refused, so its reader can say "upgrade". Grammar is the gates' job, not this.
+session's ``commits`` is written only when it holds something, so a version that does not know it
+drops that one key and reads the rest of the record as before. A higher format is refused, so its
+reader can say "upgrade". Grammar is the gates' job, not this.
 """
 import json
 from collections import namedtuple
@@ -29,6 +33,8 @@ MAX_CLAIMS = 20
 MAX_FILES = 300
 MAX_SYMBOLS = 300
 MAX_REASONS = 3
+MAX_COMMITS = 50            # a session's pushed commits in a record: the newest, the rest counted in more
+ENTRY_OPTIONAL = ("commits",)   # a session's keys written only when there is something in them
 MAX_CONDITIONS = 32
 MAX_KEYWORDS = 64
 MAX_DEPTH = 10              # the deepest a record goes: work.symbols[].breaks[reason][i] of keywords
@@ -85,6 +91,12 @@ class Work:
 
 
 @dataclass(frozen=True)
+class Commits:
+    ids: tuple                  # ((commit id, patch id or ""), ...), the newest first
+    more: int = 0               # how many more there are than the record holds
+
+
+@dataclass(frozen=True)
 class Entry:
     """One session."""
     id: str
@@ -101,6 +113,7 @@ class Entry:
     line: str = None
     claims: tuple = ()
     work: Work = None
+    commits: Commits = None     # only under share.commits: pushed
 
 
 @dataclass(frozen=True)
@@ -188,7 +201,7 @@ def _entry_json(e):
         task["ticket"] = e.ticket
     if e.line is not None:
         task["line"] = e.line
-    return {
+    out = {
         "id": e.id, "agent": e.agent, "state": e.state, "started": e.started, "last_seen": e.last_seen,
         "ended": e.ended, "turn": e.turn, "branch": e.branch, "base": e.base,
         "pushed": None if e.pushed is None else {"ref": e.pushed.ref, "tip": e.pushed.tip},
@@ -197,6 +210,9 @@ def _entry_json(e):
                     "until": c.until} for c in e.claims],
         "work": None if e.work is None else _work_json(e.work),
     }
+    if e.commits is not None:                        # written only when there: older readers drop the key
+        out["commits"] = {"ids": [[commit, patch] for commit, patch in e.commits.ids], "more": e.commits.more}
+    return out
 
 
 def _work_json(w):
@@ -281,7 +297,7 @@ class _Reader:
 
     def entry(self, obj, where):
         f = self._fields(obj, where, ("id", "agent", "state", "started", "last_seen", "ended", "turn", "branch",
-                                      "base", "pushed", "task", "claims", "work"))
+                                      "base", "pushed", "task", "claims", "work"), optional=ENTRY_OPTIONAL)
         pushed = None
         if f["pushed"] is not None:
             p = self._fields(f["pushed"], where + ".pushed", ("ref", "tip"))
@@ -295,7 +311,8 @@ class _Reader:
             None if "ticket" not in task else _str(task["ticket"], where + ".task.ticket"),
             None if "line" not in task else _str(task["line"], where + ".task.line"),
             self._list(f["claims"], where + ".claims", MAX_CLAIMS, self.claim),
-            None if f["work"] is None else self.work(f["work"], where + ".work"))
+            None if f["work"] is None else self.work(f["work"], where + ".work"),
+            None if f.get("commits") is None else self.commits(f["commits"], where + ".commits"))
 
     def claim(self, obj, where):
         f = self._fields(obj, where, ("kind", "target", "file", "hard", "since", "until"))
@@ -311,6 +328,10 @@ class _Reader:
         return Work(_str(f["tip"], where + ".tip"), self._list(f["files"], where + ".files", MAX_FILES, _file),
                     self._list(f["symbols"], where + ".symbols", MAX_SYMBOLS, self.symbol),
                     _int(more["files"], where + ".more.files"), _int(more["symbols"], where + ".more.symbols"))
+
+    def commits(self, obj, where):
+        f = self._fields(obj, where, ("ids", "more"))
+        return Commits(self._list(f["ids"], where + ".ids", MAX_COMMITS, _pair), _int(f["more"], where + ".more"))
 
     def symbol(self, obj, where):
         f = self._fields(obj, where, ("symbol", "kind", "change", "contract", "reasons", "breaks", "file", "lines",
@@ -364,6 +385,13 @@ def _minute(value, where):
 
 
 def _file(value, where):
+    if not isinstance(value, list) or len(value) != 2:
+        raise _bad(where)
+    return _str(value[0], where), _str(value[1], where)
+
+
+def _pair(value, where):
+    """A commit and its patch id: two strings."""
     if not isinstance(value, list) or len(value) != 2:
         raise _bad(where)
     return _str(value[0], where), _str(value[1], where)

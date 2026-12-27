@@ -64,7 +64,8 @@ def test_status_team_block_when_on(state, with_policy, repo, capsys):
     assert fetched["ok"] is True and fetched["writers"] == 0 and fetched["error"] == ""
     assert t == {"on": True, "remote": "origin", "store": "ref", "agents_told": False, "sessions": [],
                  "policy": {"blob": blob.strip()[:7], "sync": True, "visibility": "private",
-                            "share": {"claims": True, "task": "ticket", "unpushed": False, "activity": False},
+                            "share": {"claims": True, "task": "ticket", "unpushed": False, "activity": False,
+                                      "commits": "none"},
                             "widened": False, "why": "", "fix": ""},
                  "me": {"person": "alice", "listed": True, "device": device.id, "label": ""},
                  "sent": None, "withheld_24h": [], "writers": []}

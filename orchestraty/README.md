@@ -218,6 +218,7 @@ share:                        # Optional fields to include in the record.
   task: confirmed             # none shares no task. ticket shares tickets. confirmed also shares approved lines.
   unpushed: false             # true allows paths and functions from committed work without a pushed branch.
   activity: false             # true adds whether the session is working or idle.
+  commits: none               # pushed adds the IDs of each session's commits the remote has, for teammates' orch blame.
 tickets:                      # Ticket forms to recognise when the task setting allows them.
   keys: [PAY, OPS]              # Allow ticket names such as PAY-123 and OPS-42.
   issues: true                 # Also allow #123 and GH-123.

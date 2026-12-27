@@ -7,13 +7,17 @@ and turn, branch and base; the branch's name and tip on the team remote, read fr
 push and upstream settings and the remote-tracking ref (no network); the ticket in its branch's
 name or the one its author gave, the task line its author confirmed, and its live claims; and,
 only when the policy shares unpushed work and the branch is not on the team remote, its committed
-work (base..HEAD), read from the commits, never from the working copy. Cloud and teammates'
-sessions are never shared again, nor a session on a detached HEAD, which no teammate can follow.
+work (base..HEAD), read from the commits, never from the working copy; and, only when the policy
+shares commits (share.commits: pushed) and the branch is on the team remote, the ids and patch ids
+of the session's commits the remote has (team.commits). Cloud and teammates' sessions are never
+shared again, nor a session on a detached HEAD, which no teammate can follow.
 """
 import re
+from dataclasses import replace
 
 from orchestraty import gitio, sessionkinds
 from orchestraty.coordinator.record import repo_key
+from orchestraty.team import commits as teamcommits
 from orchestraty.team import grammar, recordfile, seal
 
 NS = 1_000_000_000
@@ -31,7 +35,7 @@ def build(rec, common_dir, remote_name, device, effective, now, tool, policy_blo
     for c in rec.claims(active_at=int(now * NS), repo_id=repo["id"]):
         held.setdefault(c["session_id"], []).append(
             recordfile.Claim(c["kind"], c["target"], c["file"], bool(c["hard"]), c["ts"] // NS, c["expires"] // NS))
-    out = []
+    out, local = [], []
     for s in rec.sessions(repo_id=repo["id"]):
         if s["agent"] in sessionkinds.REMOTE:
             continue                                     # cloud and teammates' sessions: never shared again
@@ -44,6 +48,7 @@ def build(rec, common_dir, remote_name, device, effective, now, tool, policy_blo
             continue                                     # a detached HEAD: nothing a teammate can follow
         confirmed = rec.confirmed(s["id"]) or {}
         on_remote = pushed(common_dir, branch, remote_name)
+        local.append(s["id"])
         out.append(seal.SessionFacts(
             id=device.session_id(s["id"]), agent=s["agent"], state="live" if live else "ended",
             started=s["started"] // NS, last_seen=last_seen, ended=0 if live else last_seen,
@@ -52,6 +57,9 @@ def build(rec, common_dir, remote_name, device, effective, now, tool, policy_blo
             ticket=confirmed.get("ticket") or ticket_of(branch, effective), line=confirmed.get("line") or "",
             claims=tuple(held.get(s["id"], ())) if live else (),
             work=work(common_dir, repo["key"], s) if on_remote is None and effective.unpushed else None))
+    if effective.commits == "pushed":
+        made = teamcommits.pushed(rec, common_dir, remote_name, [sid for sid, f in zip(local, out) if f.pushed])
+        out = [replace(f, commits=made.get(sid)) for sid, f in zip(local, out)]
     return seal.Projection(tool, policy_blob, tuple(out))
 
 

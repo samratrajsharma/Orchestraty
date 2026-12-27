@@ -1227,6 +1227,7 @@ function teamSharing (t) {
   if (share.task === 'confirmed') shared.push('confirmed task lines')
   if (share.unpushed) shared.push('file paths and function changes from committed work that has not been pushed')
   if (share.activity) shared.push('whether agents are working or idle')
+  if (share.commits === 'pushed') shared.push('the IDs of each session’s pushed commits')
   const audience = t.visibility === 'public' ? 'Anyone can read the records on the public Git remote '
     : 'Anyone with read access to the private Git remote '
   const unlisted = t.unlisted === 'refuse' ? 'Only listed teammates can share.' : 'Unlisted teammates may share under a generated handle.'

@@ -96,6 +96,12 @@ def sha(value):
     return isinstance(value, str) and bool(_SHA.fullmatch(value))
 
 
+def patch(value):
+    """A commit's patch id, as git patch-id --stable gives it, or "" for a commit that has none (a
+    merge, or one with no change)."""
+    return value == "" or sha(value)
+
+
 def branch(value):
     """A branch name: letters, digits and ``. _ / + -``, at most 200 characters, with the rules
     of git check-ref-format --branch on top: no component starting with a dot or ending in

@@ -103,7 +103,7 @@ def test_team_on_shows_share_set_and_asks(state, with_policy, repo, capsys, monk
     assert asked.questions == ["Read them now?", "Share this with your teammates?"]
     assert "a read-only fetch" in out and "who you are: alice (in .orchestraty/people.yml)" in out
     assert "its live claims" in out and "the ticket in its branch's name (PAY)" in out
-    assert "Not: task lines, unpushed work, activity, prompts" in out and "refs/orchestraty/alice/<this device>" in out
+    assert "Not: task lines, unpushed work, activity, commit ids, prompts" in out and "refs/orchestraty/alice/<this device>" in out
     assert not entry(state, repo)["on"] and identity.Device.load(state) is None
     monkeypatch.setattr(cli, "confirm", Asked(True, True))
     assert cli.main(["team", "on"]) == 0

@@ -499,7 +499,8 @@ def test_team_settings_show_the_effective_policy_per_repository(srv, team_scene)
     matching, local = json.loads(body)["repos"]
     assert matching["common_dir"] == common and "team" not in local
     assert matching["team"] == {"remote": "origin", "enabled": True, "visibility": "private",
-                                "share": {"claims": True, "task": "ticket", "unpushed": False, "activity": True},
+                                "share": {"claims": True, "task": "ticket", "unpushed": False, "activity": True,
+                                          "commits": "none"},
                                 "people": ["alice", "bob"], "unlisted": "refuse", "reason": ""}
     assert b"@example.com" not in body and b"private-phrase" not in body
 
