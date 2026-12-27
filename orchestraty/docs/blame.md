@@ -31,7 +31,7 @@ a8fccfa21288 (Wed 23 Dec 2026 10:15): feat/refunds (Claude Code, session 3f9c2a1
 
 `orch blame` runs `git blame` on the lines asked for, as the working copy has them (as the current commit has them when the file is gone from the working copy), and groups the lines by the commit that last changed them. Then, for each commit, it says which session made it, from what the record keeps of the commits sessions make:
 
-- **made in its worktree:** the session made this very commit. In a worktree two sessions shared, the commit goes to the one with events around its time, or to each when several had; a cloud agent's or a teammate's commit was made on its branch.
+- **made in its worktree:** the session made this very commit. In a worktree two sessions shared, the commit goes to the one with events around its time, or to each when several had; a cloud agent's or a teammate's commit was made on its branch. Where the repository's team policy says `share.commits: pushed`, a teammate's record names the commits each of their sessions made: such a commit is **made as its teammate's record says**, by their session, with the agent their record gives, even once their branch is merged or gone (see [team commits](team-commits.md)).
 - **rebased:** the session made a commit with the same change (the same patch id), and this copy is on the session's branch now, or its branch was merged by a rebase (as [`orch events`](events-json.md) logs it).
 - **cherry-picked:** such a copy anywhere else.
 - **part of a squash merge of its branch:** the commit's change is all of the session's work on its branch, from its base to its last commit.
@@ -137,11 +137,11 @@ A task line (`orch team task`, or the line an agent declared with its work) is p
 | --- | --- | --- |
 | `session` | string | Its id. |
 | `name` | string | As `orch merge-order` names it. |
-| `agent` | string | Its agent, such as `claude` or `codex`; `git`, `cloud` or `team` for the other kinds. |
+| `agent` | string | Its agent, such as `claude` or `codex`; `git`, `cloud` or `team` for the other kinds. A teammate's session whose record named the commit has the agent their record gives. |
 | `kind` | string | `agent` (a session with hooks), `git` (plain git), `cloud` (a cloud agent's branch) or `team` (a teammate's branch). |
 | `branch` | string | Its branch as the record has it. |
 | `how` | string | `made`, `rebased`, `cherry-picked` or `squashed` (part of a squash merge of its branch). |
-| `tied` | string | How the record tied the session's own commit to it: `reflog` (made in its worktree), `events` (in a worktree it shared, the only session with events then), `shared` (in a worktree it shared, given to each session there) or `branch` (on a cloud agent's or a teammate's branch). |
+| `tied` | string | How the record tied the session's own commit to it: `reflog` (made in its worktree), `events` (in a worktree it shared, the only session with events then), `shared` (in a worktree it shared, given to each session there), `branch` (on a cloud agent's or a teammate's branch) or `record` (a teammate's record names it as their session's). |
 | `its_commit` | string | The session's own commit that matched: this one when `made`, the one copied when `rebased` or `cherry-picked`, its branch's last commit when `squashed`. |
 | `shared` | boolean | The session shared that commit with others. |
 | `ticket` | string | Its ticket; empty for none. |

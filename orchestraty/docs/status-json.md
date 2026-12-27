@@ -263,7 +263,7 @@ What team sync does for the repository. It is read locally, from config.json, th
 | `blob` | string | The first seven hex digits of the policy's blob on the remote's default branch, as last fetched; `""` when none was read. |
 | `sync` | boolean | Whether the effective policy lets team sync run. |
 | `visibility` | string | `private`, `public`, or `""` when the policy does not say. |
-| `share` | object | What the effective policy shares: `claims`, `unpushed` and `activity` (booleans) and `task` (`none`, `ticket` or `confirmed`). |
+| `share` | object | What the effective policy shares: `claims`, `unpushed` and `activity` (booleans), `task` (`none`, `ticket` or `confirmed`) and `commits` (`none` or `pushed`). |
 | `widened` | boolean | Whether the policy in force allows more than the copy the person agreed to; `orch team on` reviews it. |
 | `why` | string | Why nothing is shared, or `""`. |
 | `fix` | string | What to do about it, or `""`. |
@@ -399,3 +399,4 @@ The record this machine would send its teammates for the repository now, exactly
 | `record` | object or null | The same record, parsed: format 1 of `record.json`. |
 | `withheld` | list | One object a withheld item: its `field` (such as `sessions[].branch`) and the `rule` that withheld it (a scanner rule such as `github-token`, `grammar`, `deny-path` or `deny-word`). Never the value. |
 | `held` | string | Why the whole record is held back (`final scan` when the scan of its bytes found what an earlier step should have withheld), or "" when it is not. |
+| `commits` | list | Under `share.commits: pushed`, one object a session whose commits would go: its record `session` id, its `branch`, the commit `ids`, the newest first, and how many `more` it has than a record holds (50 at most). Empty otherwise. |
