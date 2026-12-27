@@ -298,6 +298,14 @@ class _Sessions:
         return out
 
 
+def findings_caused(state, top, symbols, sessions):
+    """The findings in the record about one of `symbols` whose changer (or, with none, one of its
+    sessions) is one of `sessions`, latent ones left out: what orch blame says changes caused, for
+    the repository whose worktree is `top`. Reads the record without writing to it."""
+    with _Sessions(state, top, False) as who:
+        return who.findings(set(symbols), set(sessions))
+
+
 # ------------------------------------------------------------------------------- a function's contract
 def _function(state, target, here, limit, now, with_lines):
     path, _, qual = target.partition("::")

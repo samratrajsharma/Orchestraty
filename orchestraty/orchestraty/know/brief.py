@@ -60,10 +60,12 @@ SEVERITY = {"breaking": 4, "review": 3, "compatible": 1, "none": 0}
 _STATUS_TOKEN = re.compile(r"[ACDMRTUXB][0-9]{0,3}")
 
 
-def collect(state, folder, branch=None, with_lines=False, now=None):
+def collect(state, folder, branch=None, with_lines=False, now=None, numbered=True):
     """The brief of one branch as data: {"schema", "as_of", "repository", "default", "branch",
     "made_by", "unmatched", "files", "overlaps", "open", "unread"}. `branch`: its name (default:
-    the one checked out in `folder`); `with_lines`: a teammate's task line too. Raises Refused for
+    the one checked out in `folder`); `with_lines`: a teammate's task line too; `numbered`: the
+    findings get the numbers orch findings gives (kept in the state folder); without, none, and
+    nothing is written. Raises Refused for
     a folder in no repository the record has, a detached HEAD and no branch named, the default
     branch, a branch that is not there and one that cannot be read."""
     now = time.time() if now is None else now
@@ -88,7 +90,7 @@ def collect(state, folder, branch=None, with_lines=False, now=None):
         shadow = remote.Shadow(state, common_dir)
         far = shadow.path if shadow.exists() else None
         with branches._scratch(state, [common_dir] + ([far] if far else [])) as reader:   # as branches reads
-            _Brief(state, record, common_dir, reader, facts, now).run(data, name, with_lines)
+            _Brief(state, record, common_dir, reader, facts, now, numbered).run(data, name, with_lines)
     finally:
         record.close()
     return data
@@ -122,9 +124,10 @@ def _repository(state, folder):
 class _Brief:
     """The facts of one branch's brief, read once."""
 
-    def __init__(self, state, record, common_dir, reader, facts, now):
+    def __init__(self, state, record, common_dir, reader, facts, now, numbered=True):
         self.state, self.record, self.common_dir, self.reader, self.facts, self.now = (
             state, record, common_dir, reader, facts, now)
+        self.numbered = numbered
         self.here = branches._Reader(common_dir)              # its refs, and which commits it has
         self.top = os.path.dirname(common_dir) if os.path.basename(common_dir) == ".git" else common_dir
         self.defaults = sorted({d["commit"] for d in facts["defaults"]})
@@ -346,7 +349,7 @@ class _Brief:
         still.sort(key=lambda o: (_rank(o["strength"]), -o["last_seen"], o["key"]))
         keys = list(dict.fromkeys([o["key"] for o in overlaps] + [o["key"] for o in still]))
         try:
-            numbers = feedback.number(self.state, keys, self.now) if keys else {}
+            numbers = feedback.number(self.state, keys, self.now) if keys and self.numbered else {}
         except OSError:                                 # a state folder that cannot keep them: keys instead
             numbers = {}
         for o in overlaps + still:

@@ -34,8 +34,9 @@ PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS, INTERNAL_ERROR =
 
 INSTRUCTIONS = ("Orchestraty sees the other coding-agent sessions on this repository and what they change. Call "
                 "check_before_edit before you edit code other sessions may share, declare before a larger change, "
-                "and claim what other sessions must leave to you. "
-                "Answers cite files, functions and rules, as of the coordinator's last pass.")
+                "and claim what other sessions must leave to you. why explains a note you got, provenance says who "
+                "changed a line or a function lately, and branch_brief gives your branch's summary for its pull "
+                "request. Answers cite files, functions and rules, as of the coordinator's last pass.")
 
 
 class InvalidParams(Exception):

@@ -134,7 +134,7 @@ def test_initialize_then_list_then_each_tool_on_two_sessions(state, two):
     assert init["capabilities"] == {"tools": {"listChanged": False}} and "check_before_edit" in init["instructions"]
     listed = result(answers, 1)["tools"]
     assert [t["name"] for t in listed] == ["who_is_changing", "check_before_edit", "my_overlaps", "status", "declare",
-                                           "claim", "release"]
+                                           "claim", "release", "why", "provenance", "branch_brief"]
     assert all(t["inputSchema"]["type"] == "object" and t["description"] and "handler" not in t for t in listed)
     assert result(answers, 9) == {}
     assert "initialize: test-client 1.0" in err and "tools/call check_before_edit" in err
@@ -428,7 +428,7 @@ def test_without_a_record_or_a_repository_it_still_answers_cleanly(state, tmp_pa
     answers, _ = mcp(state, folder, initialize(), call(1, "who_is_changing", path="x.py"), call(2, "status"),
                      request(3, "tools/list"))
     assert result(answers, 1)["isError"] is True and result(answers, 2)["isError"] is True
-    assert len(result(answers, 3)["tools"]) == 7
+    assert len(result(answers, 3)["tools"]) == len(tools.TOOLS) == 10
     assert not Path(state.record).exists()                 # the server made no record
 
 

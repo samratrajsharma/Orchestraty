@@ -190,6 +190,28 @@ def collect(state, ref=None, here=None, now=None, with_lines=False):
     return data
 
 
+def for_agent(state, f, clean, now=None):
+    """One finding (a row of the record) as orch why explains it, for an agent (the MCP tool why):
+    explained from `clean(f)`, the finding with its names cleaned as notes clean them, so every
+    sentence is made of cleaned names; with no task line and no label's words; and with no number,
+    so nothing is written. Reads the record without writing to it."""
+    now = time.time() if now is None else now
+    record = Record(state.record, readonly=True)
+    try:
+        facts = _Facts(record, state, now, False, {})
+        facts.load([f])
+        out = facts.explain(clean(f))
+    finally:
+        record.close()
+    out.pop("label_with", None)                     # labelling is the user's, never an agent's
+    return out
+
+
+def agent_text(e):
+    """The text of one finding for an agent: orch why's, without how to label it."""
+    return "\n".join(printable(line) for line in _full(e, label=False)) + "\n"
+
+
 def _numbers(state, keys, now):
     """{key: short number}, as orch findings gives them; none when the state folder cannot keep them."""
     try:
@@ -627,7 +649,7 @@ def _sentence(text):
     return text[:1].upper() + text[1:] + ("" if text.endswith(".") else ".")
 
 
-def _full(e):
+def _full(e, label=True):
     names = {s["id"]: s["name"] for s in e["sessions"]}
     n = f"#{e['number']}  " if e["number"] is not None else ""
     lines = [f"{n}{e['rule']} {e['strength']}, {e['state']}{', latent' if e['latent'] else ''}: {e['what']}", "",
@@ -642,7 +664,9 @@ def _full(e):
     lines.append("What happened since")
     lines += [f"  {_local(h['time'])}  {_event(h, names, e)}" for h in e["history"]]
     lines.append(f"  still holds, last seen {_local(e['last_seen'])}" if e["state"] == "open" else "  no longer holds")
-    lines += ["What would settle it", "  " + e["settle"], "How to label it", "  " + e["label_with"]]
+    lines += ["What would settle it", "  " + e["settle"]]
+    if label:
+        lines += ["How to label it", "  " + e["label_with"]]
     return lines
 
 

@@ -27,6 +27,7 @@ import time
 from orchestraty import adapters, claims as claiming, config, declarations, feedback, gitio, sessionkinds, status
 from orchestraty.coordinator.record import Record, repo_key
 from orchestraty.delivery import notes as templates
+from orchestraty.mcp import know as know_tools
 
 NS = 1_000_000_000
 LEVEL0_AGENT = sessionkinds.LEVEL0
@@ -177,18 +178,8 @@ def _agent_view(repo, mine):
     out["sessions"] = [_session_view(s, mine(s)) for s in repo["sessions"]]
     overlaps = []
     for o in repo["overlaps"]:
-        d = o.get("detail") or {}
-        if o["rule"] == "O5":                               # a route's path is a string a session wrote
-            changes = {templates.clean(sid, 200): dict(_names({k: v for k, v in c.items() if k not in ("to", "from")}),
-                                                       to=_route(c.get("to")), **{"from": _route(c.get("from"))})
-                       for sid, c in (d.get("changes") or {}).items()}
-            detail = dict(_names({k: v for k, v in d.items() if k not in ("changes", "path", "method")}),
-                          method=templates.clean(d.get("method", ""), 12), changes=changes,
-                          path=templates.clean_route(d.get("method", ""), d.get("path", "")).split(" ", 1)[1])
-        else:
-            detail = _names(d)
         overlaps.append(dict(_names({k: v for k, v in o.items() if k not in ("key", "detail")}),
-                             key=_key(o), detail=detail))
+                             key=_key(o), detail=_detail(o["rule"], o.get("detail") or {})))
     out["overlaps"] = overlaps
     out["merge_order"] = [dict(_names({k: v for k, v in m.items() if k != "line"}), line=templates.printable(m["line"]))
                           for m in repo.get("merge_order") or []]
@@ -217,6 +208,19 @@ def _agent_view(repo, mine):
     if isinstance(repo.get("team"), dict):
         out["team"] = _team_view(repo["team"])
     return out
+
+
+def _detail(rule, d):
+    """A finding's detail as a tool shows it: every name cleaned as notes clean them, and an O5's
+    route, a string a session wrote, as notes show it."""
+    if rule != "O5":
+        return _names(d)
+    changes = {templates.clean(sid, 200): dict(_names({k: v for k, v in c.items() if k not in ("to", "from")}),
+                                               to=_route(c.get("to")), **{"from": _route(c.get("from"))})
+               for sid, c in (d.get("changes") or {}).items()}
+    return dict(_names({k: v for k, v in d.items() if k not in ("changes", "path", "method")}),
+                method=templates.clean(d.get("method", ""), 12), changes=changes,
+                path=templates.clean_route(d.get("method", ""), d.get("path", "")).split(" ", 1)[1])
 
 
 def _team_view(t):
@@ -905,7 +909,7 @@ TOOLS = [
                     "description": "The file, folder or function you claimed, or the claim's number."},
          "session": _SESSION}, "required": ["target"], "additionalProperties": False},
      "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}},
-]
+] + know_tools.tools(_SESSION, _PATH, _READ_ONLY)          # why, provenance and branch_brief: the know/ answers
 BY_NAME = {t["name"]: t for t in TOOLS}
 
 

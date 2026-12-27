@@ -38,6 +38,13 @@ The other tools:
   other sessions see it before your edits land: files or folders that exist (or the folder a new
   one goes in), and functions by name. Your task line stays on this machine.
 - `claim` and `release`: reserve a file, folder or function for this session, and end the claim.
+- `why`: the evidence behind a note you got, as `orch why` gives it to your user: the rule, the
+  change, the sessions, where they meet, what happened since, and what would settle it. Give it a
+  finding's key (as `my_overlaps` gives it), or nothing for your latest note.
+- `provenance`: for a line of a file, or a function, the commits that changed it lately, the
+  sessions and agents that made them, and the findings those changes caused.
+- `branch_brief`: a short summary of your own branch, with its sources, as `orch brief` prints it.
+  When you open a pull request, put it in the description as it is.
 
 When a tool says it cannot tell which session calls (a worktree session's server runs in the
 main checkout), give it its session argument: the absolute path of the folder you work in.
