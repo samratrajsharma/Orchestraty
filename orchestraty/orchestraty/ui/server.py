@@ -20,6 +20,7 @@ The API answers in JSON, always with a ``schema`` number:
 | GET /api/sessions/<id>                       | a session, its changes, notes, last events and push line   |
 | GET /api/findings?state=open|resolved|all    | the findings, with their detail and notes                  |
 | GET /api/findings/<key>                      | one finding                                                |
+| GET /api/why/<key>, GET /api/trail?session=  | a finding's why and a session's timeline (ui/know.py)      |
 | GET /api/notes?session=&kind=&state=         | the notes, with time to awareness and its median           |
 | GET /api/push                                | the push lines, with their worktree and session            |
 | GET /api/health                              | the coordinator, the record and the state folder           |
@@ -61,7 +62,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from orchestraty import __version__
 from orchestraty.paths import State
-from orchestraty.ui import data
+from orchestraty.ui import data, know
 
 CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'")
@@ -459,6 +460,10 @@ class Handler(BaseHTTPRequestHandler):
             return 200, data.findings_payload(state, arg("state", tuple(data.FINDING_STATES)) or "open")
         if path.startswith("/api/findings/"):
             return found(data.finding_payload(state, unquote(path[len("/api/findings/"):])), "finding")
+        if path.startswith("/api/why/"):                              # ui/know.py: a finding's why
+            return know.why_answer(state, unquote(path[len("/api/why/"):]))
+        if path == "/api/trail":                                      # ui/know.py: a session's timeline
+            return know.trail_answer(state, query)
         if path == "/api/notes":
             return 200, data.notes_payload(state, session=arg("session"), kind=arg("kind", data.NOTE_KINDS),
                                            note_state=arg("state", data.NOTE_STATES))

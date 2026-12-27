@@ -241,6 +241,25 @@ def _newest_open(record, repo_id, limit=MAX_SHOWN):
     return out
 
 
+def explain(state, key, now=None):
+    """One finding, by its key, as orch why explains it, for orch ui's Why section: with no task
+    line and no label's reason (people's words), and with no number, so nothing is written. None
+    when the record has no such finding, or there is no record. Reads it without writing to it."""
+    now = time.time() if now is None else now
+    if not isinstance(key, str) or not key or not os.path.exists(state.record):
+        return None
+    record = Record(state.record, readonly=True)
+    try:
+        f = record.finding(key)
+        if f is None:
+            return None
+        facts = _Facts(record, state, now, False, {})
+        facts.load([f])
+        return facts.explain(f)
+    finally:
+        record.close()
+
+
 # ------------------------------------------------------------------------------- the facts
 class _Facts:
     """What the explanations read from the record, each row once."""
