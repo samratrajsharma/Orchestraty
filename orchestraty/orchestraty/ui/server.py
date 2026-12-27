@@ -24,6 +24,7 @@ The API answers in JSON, always with a ``schema`` number:
 | GET /api/notes?session=&kind=&state=         | the notes, with time to awareness and its median           |
 | GET /api/push                                | the push lines, with their worktree and session            |
 | GET /api/health                              | the coordinator, the record and the state folder           |
+| GET /api/review, /api/merge-plan, /api/digest | orch review, orch merge-plan, orch digest (ui/plans.py)    |
 | GET /api/config, POST /api/config            | the switches and watched repositories; set steer or wake   |
 | POST /api/label                              | the user's verdict on a finding, as orch label gives it    |
 | POST /api/claims, POST /api/release          | claim a file, folder or function for a session; end a claim|
@@ -62,7 +63,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from orchestraty import __version__
 from orchestraty.paths import State
-from orchestraty.ui import data, know
+from orchestraty.ui import data, know, plans
 
 CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'")
@@ -475,6 +476,12 @@ class Handler(BaseHTTPRequestHandler):
             return 200, data.health_payload(state, demo=demo)
         if path == "/api/config":
             return 200, data.config_payload(state)
+        if path == "/api/review":                                     # ui/plans.py: orch review
+            return plans.review_answer(state)
+        if path == "/api/merge-plan":                                 # ui/plans.py: orch merge-plan
+            return plans.plan_answer(state)
+        if path == "/api/digest":                                     # ui/plans.py: orch digest --day
+            return plans.digest_answer(state, query)
         if path == "/api/demo":
             return (200, self.server.demo.payload()) if demo else (404, _err("not a demo: run orch ui --demo"))
         if path == "/api/rescan":

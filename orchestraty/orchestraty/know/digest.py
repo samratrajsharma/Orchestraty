@@ -223,7 +223,7 @@ class Facts:
         return mergeorder.name(self.sessions.get(sid), sid)
 
 
-def _read(state, cfg, w, now, only):
+def _read(state, cfg, w, now, only, numbered=True):
     """([Facts] of the repositories the digest covers, the missed-note reports in its time that
     name no session: None with `only`, one repository)."""
     lo, hi = int(w.start * NS), int(w.end * NS)
@@ -286,7 +286,7 @@ def _read(state, cfg, w, now, only):
         record.close()
     keys = [x["key"] for f in facts for x in f.risks]
     try:
-        numbers = feedback.number(state, keys, now) if keys else {}
+        numbers = feedback.number(state, keys, now) if keys and numbered else {}
     except OSError:                                   # a state folder that cannot keep them: no numbers
         numbers = {}
     for f in facts:
@@ -701,13 +701,15 @@ class Digest:
         return "\n".join(lines) + "\n"
 
 
-def make(state, day=None, since=None, repo=None, now=None):
+def make(state, day=None, since=None, repo=None, now=None, numbered=True):
     """The digest of the local `day`, of the time from `since` (seconds) to now, or of the last 24
-    hours: for every watched repository, or with `repo` for the one holding that folder."""
+    hours: for every watched repository, or with `repo` for the one holding that folder.
+    `numbered`: its open risks get the numbers orch findings gives (kept in the state folder);
+    without, none, and nothing is written (orch ui)."""
     now = time.time() if now is None else now
     w = window(day, since, now)
     only = repository(state, repo) if repo else None
-    facts, unplaced = _read(state, config.load(state), w, now, only)
+    facts, unplaced = _read(state, config.load(state), w, now, only, numbered)
     for f in facts:
         f.plan = _plan(state, f.common_dir, now)
     return Digest(w, [(f, [section(f) for section in SECTIONS]) for f in facts], unplaced, now)
