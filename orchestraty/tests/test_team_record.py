@@ -58,7 +58,7 @@ def test_a_schema_5_record_is_brought_up_to_date(tmp_path):
     before = {t: rows(path, t) for t in kept}
     rec = Record(str(path))
     try:
-        assert rec.meta_get("schema") == "7" == str(SCHEMA)
+        assert rec.meta_get("schema") == "8" == str(SCHEMA)
         assert set(TEAM_TABLES) <= tables(rec)
         assert all(rec.has_table(t) for t in TEAM_TABLES)
     finally:
@@ -66,7 +66,7 @@ def test_a_schema_5_record_is_brought_up_to_date(tmp_path):
     assert {t: rows(path, t) for t in kept} == before                      # every row as it was
     again = Record(str(path))                                              # opening it again changes nothing
     try:
-        assert again.meta_get("schema") == "7"
+        assert again.meta_get("schema") == "8"
     finally:
         again.close()
     assert {t: rows(path, t) for t in kept} == before
@@ -75,23 +75,23 @@ def test_a_schema_5_record_is_brought_up_to_date(tmp_path):
 def test_new_record_has_every_step(tmp_path):
     rec = Record(str(tmp_path / "r" / "record.sqlite"))
     try:
-        assert rec.meta_get("schema") == "7"
+        assert rec.meta_get("schema") == "8"
         assert tables(rec) == {
             "meta", "spool_files", "events", "repos", "sessions", "session_files", "findings", "notes",
             "session_symbols", "labels", "missed", "declarations", "changes", "claims", "session_not_compared",
-            *TEAM_TABLES, "session_commits", "session_ranges"}
+            *TEAM_TABLES, "session_commits", "session_ranges", "team_commits"}
     finally:
         rec.close()
 
 
-def test_schema_8_raises_SchemaError(tmp_path):
+def test_schema_9_raises_SchemaError(tmp_path):
     path = str(tmp_path / "record.sqlite")
     Record(path).close()
     db = sqlite3.connect(path)
-    db.execute("UPDATE meta SET value = '8' WHERE key = 'schema'")
+    db.execute("UPDATE meta SET value = '9' WHERE key = 'schema'")
     db.commit()
     db.close()
-    with pytest.raises(SchemaError, match=r"newer Orchestraty \(schema 8; this version reads 7\)"):
+    with pytest.raises(SchemaError, match=r"newer Orchestraty \(schema 9; this version reads 8\)"):
         Record(path)
 
 

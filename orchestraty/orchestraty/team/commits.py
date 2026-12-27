@@ -1,4 +1,5 @@
-"""Teammates' commits, named: what a record carries under ``share.commits: pushed``.
+"""Teammates' commits, named: what a record carries under ``share.commits: pushed``, and what this
+machine keeps of what teammates' records carry.
 
 Going out (``pushed``), for each session a record shares: the commits this machine tied to that
 session alone (made in its worktree while it was the one live there, or the only session with
@@ -8,6 +9,13 @@ last push or fetch: no network), so an unpushed commit never goes. A commit give
 sessions of a shared worktree is left out, since whose it is cannot be told. Ids only: never a
 message, a diff, an author or a time. The gate (``team.seal``) then puts each id through the
 grammar and the scanner and keeps the newest ``recordfile.MAX_COMMITS``.
+
+Coming in (``keep``), once the incoming gate has admitted a record: each commit it names, with
+its patch id, the teammate's branch as this machine follows it (the session of agent ``team``
+that ``coordinator.team.session_id`` names, whether or not that session is still open here), the
+handle and device that wrote the record, the record's own id for the session and its agent kind,
+in ``team_commits`` (record schema 8). ``know.commits`` matches a commit to it, by its id or its
+patch id, so ``orch blame`` names the teammate's session, agent and branch.
 """
 from orchestraty.know import commits as known
 from orchestraty.team import grammar, recordfile
@@ -67,3 +75,25 @@ def on_remote(common_dir, remote_name, commit_ids):
     unpushed = set(out.decode("ascii", "replace").split())
     return {c for c in here if c not in unpushed}
 
+
+def keep(record, repo_id, common_dir, remote_name, me, admitted, now_ns):
+    """Put in the record (team_commits) the commits that teammates' admitted records name, as
+    TeamSync.records reads them: `admitted` is its [(person, device, Tip, Admitted)] and `me` this
+    machine's person. A commit named again is brought up to date; one no longer named stays, for
+    it was theirs all the same. Nothing on a record older than schema 8."""
+    from orchestraty.coordinator.team import session_id
+    if not record.has_table("team_commits"):
+        return
+    rows = []
+    for person, device, _, verdict in admitted:
+        for e in verdict.record.sessions if verdict.record is not None else ():
+            if e.commits is None or e.pushed is None or not e.pushed.ref.startswith("refs/heads/"):
+                continue
+            branch = e.pushed.ref[len("refs/heads/"):]
+            sid = session_id(common_dir, remote_name, branch)
+            rows += [(repo_id, commit, patch, sid, f"{remote_name}/{branch}", person, int(person == me), device, e.id,
+                      e.agent, now_ns) for commit, patch in e.commits.ids]
+    if rows:
+        record.db.executemany(
+            "INSERT OR REPLACE INTO team_commits (repo_id, commit_id, patch_id, session_id, branch, person, own, "
+            "device, writer_session, agent, recorded) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)

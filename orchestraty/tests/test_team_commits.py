@@ -1,15 +1,20 @@
 """share.commits: the ids and patch ids of each shared session's commits the remote has, in its record
-(team/policy.py, team/recordfile.py, team/seal.py, team/snapshot.py, team/commits.py), and the
-incoming gate on a teammate's (team/admit.py)."""
+(team/policy.py, team/recordfile.py, team/seal.py, team/snapshot.py, team/commits.py), and what this
+machine does with a teammate's: the incoming gate (team/admit.py), record schema 8 (team_commits),
+know/commits.py's answer and orch blame's. The two-machine tests are in test_team_commits_end_to_end.py."""
 import copy
 import hashlib
 import json
+import sqlite3
 from contextlib import closing
 
 import pytest
 
 from orchestraty import cli
-from orchestraty.coordinator.record import Record
+from orchestraty.coordinator import record as record_module
+from orchestraty.coordinator.record import SCHEMA, Record
+from orchestraty.coordinator.team import session_id
+from orchestraty.know import blame
 from orchestraty.know import commits as known
 from orchestraty.paths import State
 from orchestraty.team import commits, identity, policy, recordfile, seal, snapshot
@@ -251,3 +256,125 @@ def test_a_commit_id_out_of_its_grammar_drops_the_record():
     for ids in ([(sha(1), "not-a-patch-id")], [("ABC" + sha(1)[3:], "")], [(token(), "")]):
         assert verdict(with_commits(ids=ids), eff=reader(PUSHED_READER)).why == "bad-grammar:sessions[].commits.ids[]"
     assert verdict(with_commits(more=-1), eff=reader(PUSHED_READER)).why == "bad-grammar:sessions[].commits.more"
+
+
+# ------------------------------------------------------------------------------- schema 8
+def schema_7_record(path):
+    db = sqlite3.connect(str(path))
+    db.executescript(record_module._TABLES)
+    for step in range(2, 8):
+        for sql in record_module._MIGRATIONS[step]:
+            db.execute(sql)
+    db.execute("INSERT INTO meta VALUES ('schema', '7')")
+    db.execute("INSERT INTO repos (key, common_dir, name) VALUES ('/r/.git', '/r/.git', 'r')")
+    db.execute("INSERT INTO sessions VALUES ('A', 'claude', 1, '/r', '/r', 'main', 'c0', 0, 1, 2, 'live', '', '')")
+    db.execute("INSERT INTO session_commits VALUES ('A', 1, ?, '', 5, 6, 'reflog')", (sha(1),))
+    db.commit()
+    db.close()
+
+
+def test_a_schema_7_record_is_brought_to_8_and_keeps_every_row(tmp_path):
+    path = tmp_path / "record.sqlite"
+    schema_7_record(path)
+    kept = ("repos", "sessions", "session_commits", "session_ranges", "team_sessions", "events")
+    before = {t: sqlite3.connect(str(path)).execute(f"SELECT * FROM {t} ORDER BY rowid").fetchall() for t in kept}
+    with closing(Record(str(path))) as rec:
+        assert rec.meta_get("schema") == "8" == str(SCHEMA)
+        assert [r[1] for r in rec.db.execute("PRAGMA table_info(team_commits)")] == [
+            "repo_id", "commit_id", "patch_id", "session_id", "branch", "person", "own", "device", "writer_session",
+            "agent", "recorded"]
+        assert {"team_commits_by_commit", "team_commits_by_patch"} <= {
+            r[1] for r in rec.db.execute("PRAGMA index_list(team_commits)")}
+        assert {t: [tuple(r) for r in rec.db.execute(f"SELECT * FROM {t} ORDER BY rowid")] for t in kept} == before
+
+
+# ------------------------------------------------------------------------------- what this machine keeps
+def admitted(*records, person="alice", device="7f3a9c2e41b0"):
+    return [(person, device, None, verdict(r, person=person, device=device, email=f"{person}@example.com",
+                                           eff=reader(PUSHED_READER))) for r in records]
+
+
+def kept_rows(state):
+    with closing(Record(state.record, readonly=True)) as rec:
+        return [dict(r) for r in rec.db.execute("SELECT * FROM team_commits ORDER BY commit_id")]
+
+
+def test_a_teammates_commits_are_kept_with_their_session_agent_and_branch(state_root):
+    state = State(str(state_root))
+    with closing(Record(state.record)) as rec, rec.transaction():
+        rid = rec.repo_id("/r/.git")
+        commits.keep(rec, rid, "/r/.git", "origin", "bob", admitted(with_commits()), 5 * NS)
+    sid = session_id("/r/.git", "origin", "feat/PAY-142-refunds")
+    assert [(r["commit_id"], r["patch_id"], r["session_id"], r["branch"], r["person"], r["own"], r["writer_session"],
+             r["agent"]) for r in kept_rows(state)] == [
+        (c, p, sid, "origin/feat/PAY-142-refunds", "alice", 0, "s-3b9f0c1d2e4a", "claude") for c, p in sorted(PAIRS)]
+    with closing(Record(state.record)) as rec, rec.transaction():               # read again, later: up to date
+        commits.keep(rec, rid, "/r/.git", "origin", "alice", admitted(with_commits(ids=PAIRS[:1])), 9 * NS)
+    assert {r["commit_id"]: (r["own"], r["recorded"]) for r in kept_rows(state)} == {
+        PAIRS[0][0]: (1, 9 * NS), PAIRS[1][0]: (0, 5 * NS)}                     # one no longer named stays
+
+
+def matches_of(state, commit, patch_id=None):
+    with closing(Record(state.record, readonly=True)) as rec:
+        return known.sessions_of(rec, commit, patch_id=patch_id)
+
+
+def test_know_commits_answers_a_teammates_commit_with_their_session(state_root):
+    state = State(str(state_root))
+    with closing(Record(state.record)) as rec, rec.transaction():
+        rid = rec.repo_id("/r/.git")
+        commits.keep(rec, rid, "/r/.git", "origin", "bob", admitted(with_commits()), 5 * NS)
+    sid = session_id("/r/.git", "origin", "feat/PAY-142-refunds")
+    (m,) = matches_of(state, PAIRS[0][0])
+    assert (m.session, m.agent, m.branch, m.kind, m.matched, m.commit, m.how, m.person, m.own) == (
+        sid, "claude", "origin/feat/PAY-142-refunds", "team", "commit", PAIRS[0][0], "record", "alice", False)
+    (rebased,) = matches_of(state, sha(77), patch_id=PAIRS[0][1])               # its change, under another id
+    assert (rebased.matched, rebased.commit, rebased.how) == ("patch", PAIRS[0][0], "record")
+    assert matches_of(state, sha(78), patch_id=sha(79)) == []
+
+
+def test_a_branchs_guess_yields_to_what_the_teammates_record_says(state_root):
+    state = State(str(state_root))
+    sid = session_id("/r/.git", "origin", "feat/PAY-142-refunds")
+    with closing(Record(state.record)) as rec, rec.transaction():
+        rid = rec.repo_id("/r/.git")
+        rec.db.executemany("INSERT INTO session_commits (session_id, repo_id, commit_id, patch_id, commit_time, "
+                           "recorded, how) VALUES (?, ?, ?, '', 1, 1, ?)",
+                           [(sid, rid, PAIRS[0][0], "branch"), ("team-0123456789ab", rid, PAIRS[0][0], "branch"),
+                            ("L1", rid, PAIRS[1][0], "reflog")])
+        commits.keep(rec, rid, "/r/.git", "origin", "bob", admitted(with_commits()), 5 * NS)
+    assert [(m.session, m.how) for m in matches_of(state, PAIRS[0][0])] == [(sid, "record")]
+    assert [(m.session, m.how) for m in matches_of(state, PAIRS[1][0])] == [("L1", "reflog"), (sid, "record")]
+
+
+def test_a_record_before_schema_8_answers_as_before(tmp_path):
+    path = tmp_path / "record.sqlite"
+    schema_7_record(path)
+    with closing(Record(str(path), readonly=True)) as rec:
+        assert [m.how for m in known.sessions_of(rec, sha(1))] == ["reflog"]
+        commits.keep(rec, 1, "/r/.git", "origin", "bob", admitted(with_commits()), 5 * NS)    # nothing to keep it in
+
+
+# ------------------------------------------------------------------------------- orch blame
+def test_orch_blame_names_a_teammates_session_agent_and_branch(state_root, repo, git, monkeypatch):
+    state = State(str(state_root))
+    monkeypatch.setenv("GIT_AUTHOR_DATE", "1700000000 +0000")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "1700000000 +0000")
+    theirs = commit_file(repo, git, "a.py", "def charge(amount, currency, tax):\n    return amount\n", "tax")
+    patch = known.patch_ids_in(str(repo / ".git"), [theirs])[theirs]
+    record = with_commits(ids=[(theirs, patch)])
+    record["sessions"][0]["agent"] = "codex"
+    with closing(Record(state.record)) as rec, rec.transaction():
+        rid = rec.repo_id(str(repo / ".git"))
+        commits.keep(rec, rid, str(repo / ".git"), "origin", "bob", admitted(record), 5 * NS)
+    data = blame.collect(state, str(repo / "a.py") + ":1", here=str(repo), now=NOW)
+    assert data["ranges"] == [{"start": 1, "end": 1, "commit": theirs}]
+    (made,) = data["commits"]
+    (s,) = made["sessions"]
+    sid = session_id(str(repo / ".git"), "origin", "feat/PAY-142-refunds")
+    assert (s["session"], s["name"], s["agent"], s["kind"], s["branch"], s["how"], s["tied"]) == (
+        sid, "alice's feat/PAY-142-refunds", "codex", "team", "origin/feat/PAY-142-refunds", "made", "record")
+    text = blame.render(data)
+    assert (f"alice's feat/PAY-142-refunds (Codex through team sync, session {sid[:8]}), made as its teammate's "
+            "record says") in text
+    assert "alice@example.com" not in text and "tax" not in text.split("\n", 1)[1]   # no author, no line content

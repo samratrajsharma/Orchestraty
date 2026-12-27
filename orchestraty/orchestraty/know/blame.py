@@ -6,7 +6,8 @@ file as the working copy has it (as the current commit has it when the file is g
 and tells for each commit the sessions that made it, as ``know.commits`` matches them, and how:
 
 * ``made``: the session made the commit itself, in its worktree, or on its branch (a cloud agent's
-  or a teammate's);
+  or a teammate's), or a teammate's record says their session made it (``share.commits: pushed``):
+  then it is named by their handle and branch, with the agent their record gives;
 * ``rebased``: the session made a commit with the same change (patch id), and this copy is on its
   branch now, or its branch was merged by a rebase (``know.merges``);
 * ``cherry-picked``: such a copy anywhere else;
@@ -44,7 +45,7 @@ from datetime import datetime
 from orch_engine.ingest import MAX_BLOB_BYTES, read_blobs
 from orch_engine.track import file_fingerprint
 
-from orchestraty import adapters, feedback, gitio, mergeorder
+from orchestraty import adapters, feedback, gitio, mergeorder, sessionkinds
 from orchestraty.coordinator.record import Record, repo_name
 from orchestraty.delivery.notes import printable
 from orchestraty.feedback import Refused
@@ -63,7 +64,8 @@ PYTHON = (".py",)
 MADE, REBASED, CHERRY_PICKED, SQUASHED = "made", "rebased", "cherry-picked", "squashed"
 CHANGES = ("signature", "renamed", "moved", "removed", "added")
 TIED = {commits.REFLOG: "in its worktree", commits.EVENTS: "in a worktree it shared, the only session with events then",
-        commits.SHARED: "in a worktree it shared, given to each session there", commits.BRANCH: "on its branch"}
+        commits.SHARED: "in a worktree it shared, given to each session there", commits.BRANCH: "on its branch",
+        commits.RECORD: "as its teammate's record says"}
 _HEADER = re.compile(r"^([0-9a-f]{40}|[0-9a-f]{64}) (\d+) (\d+)(?: (\d+))?$")
 _LINES = re.compile(r"^(.+):(\d+)(?:-(\d+))?$")
 _ONLY = re.compile(r"has only (\d+) lines?")
@@ -233,7 +235,11 @@ class _Sessions:
     def session(self, commit, m):
         row = self.record.session(m.session)
         team = self.record.team_session(m.session) if m.kind == "team" else None
-        named = dict(row, people=team["people"], own=bool(team["own"])) if row and team else row
+        if m.how == commits.RECORD:                     # their record named it: their handle and branch
+            named = {"agent": sessionkinds.TEAM, "branch": m.branch, "people": [] if m.own else [m.person],
+                     "own": m.own}
+        else:
+            named = dict(row, people=team["people"], own=bool(team["own"])) if row and team else row
         how = MADE if m.matched == commits.COMMIT else SQUASHED if m.matched == commits.RANGE else self.copy(commit, m)
         out = {"session": m.session, "name": mergeorder.name(named, m.session), "agent": m.agent, "kind": m.kind,
                "branch": m.branch, "how": how, "tied": m.how, "its_commit": m.commit, "shared": m.shared}
@@ -533,8 +539,12 @@ def _p(text, limit=MAX_NAME):
 
 def _who(s):
     """A session in a line: its name, agent and id, and how it made the commit."""
-    agent = {"git": "plain git", "cloud": "a cloud agent", "team": "team sync"}.get(s["kind"]) or adapters.title(
-        s["agent"])
+    if s["kind"] == "team" and s["agent"] not in ("", sessionkinds.TEAM):     # the agent a teammate's record gives
+        agent = ({"git": "plain git", "other": "another agent"}.get(s["agent"]) or adapters.title(s["agent"])
+                 ) + " through team sync"
+    else:
+        agent = {"git": "plain git", "cloud": "a cloud agent", "team": "team sync"}.get(s["kind"]) or adapters.title(
+            s["agent"])
     if s["how"] == MADE:
         how = "made " + TIED.get(s["tied"], "by it")
     elif s["how"] == SQUASHED:

@@ -209,17 +209,22 @@ class _Brief:
     def _made_by(self, own, with_lines):
         """([a session that made some of its commits], [the commits no session made])."""
         found = commits.sessions_of_commits(self.record, own, git_dir=self.reader.path)
-        made, unmatched = {}, []
+        made, told, unmatched = {}, {}, []
         for c in own:
             matches = found.get(c) or []
             if not matches:
                 unmatched.append(c)
             for m in matches:
                 made.setdefault(m.session, []).append({"commit": c, "matched": m.matched, "shared": m.shared})
-        return [self._session(sid, items, with_lines) for sid, items in made.items()], unmatched
+                if m.how == commits.RECORD:
+                    told.setdefault(m.session, m)
+        return [self._session(sid, items, with_lines, told.get(sid)) for sid, items in made.items()], unmatched
 
-    def _session(self, sid, made, with_lines):
+    def _session(self, sid, made, with_lines, told=None):
         s = self.record.session(sid) or {}
+        if not s and told is not None:                  # a teammate's record named it, on a branch not followed here
+            s = {"agent": sessionkinds.TEAM, "branch": told.branch, "people": [] if told.own else [told.person],
+                 "own": told.own}
         agent = s.get("agent", "")
         team = self.record.team_session(sid) if agent == sessionkinds.TEAM else None
         named = dict(s, people=team["people"], own=bool(team["own"])) if s and team else s
@@ -232,6 +237,8 @@ class _Brief:
             out["ticket"] = str(task.get("ticket") or "")
             if with_lines or team.get("own"):           # a teammate's words only when asked for
                 out["line"] = str(task.get("line") or "")
+        elif told is not None:
+            out["agents"] = [told.agent]
         elif agent and agent not in sessionkinds.REMOTE:
             out["agents"] = [agent]
             confirmed = self.record.confirmed(sid) or {}    # your own: what you confirmed with orch team task

@@ -40,14 +40,14 @@ def indexes(rec, table):
     return {r[1] for r in rec.db.execute(f"PRAGMA index_list({table})")}
 
 
-def test_a_schema_6_record_is_brought_to_7_and_keeps_every_row(tmp_path):
+def test_a_schema_6_record_is_brought_up_to_date_and_keeps_every_row(tmp_path):
     path = tmp_path / "record.sqlite"
     schema_6_record(path)
     kept = ("repos", "sessions", "team_sessions", "events", "changes")
     before = {t: rows(path, t) for t in kept}
     rec = Record(str(path))
     try:
-        assert rec.meta_get("schema") == "7" == str(SCHEMA)
+        assert rec.meta_get("schema") == "8" == str(SCHEMA)
         assert all(rec.has_table(t) for t in ("session_commits", "session_ranges"))
         assert rec.db.execute("SELECT COUNT(*) FROM session_commits").fetchone()[0] == 0
     finally:
@@ -60,7 +60,7 @@ def test_a_schema_6_record_is_brought_to_7_and_keeps_every_row(tmp_path):
 def test_a_new_record_has_the_commit_tables_indexed_by_commit_and_patch_id(tmp_path):
     rec = Record(str(tmp_path / "r" / "record.sqlite"))
     try:
-        assert rec.meta_get("schema") == "7"
+        assert rec.meta_get("schema") == "8"
         assert columns(rec, "session_commits") == ["session_id", "repo_id", "commit_id", "patch_id", "commit_time",
                                                    "recorded", "how"]
         assert columns(rec, "session_ranges") == ["session_id", "repo_id", "base", "tip", "patch_id", "recorded"]

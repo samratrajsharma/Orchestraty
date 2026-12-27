@@ -11,6 +11,13 @@ to the sessions that made it in this order, and every answer says which step mat
   or a cherry-pick;
 * ``range``: the commit's change is a session's whole range, as after a squash merge.
 
+A teammate's commits come from their records too, under ``share.commits: pushed`` (team.commits,
+record schema 8): each record names the commits its sessions made that the remote has, with their
+patch ids. Such a commit, matched by its id or its patch id, is the teammate's session's (how
+``record``), with the agent kind and branch their record gives, whether or not their branch is
+still followed here; and where their record names who made a commit, a branch's guess for it
+(how ``branch``) yields to it.
+
 The answers hold after the worktree or the branch is gone: they come from the record. They name
 sessions, agents, branches, commits and times; never a message, a diff or who wrote a commit.
 """
@@ -24,6 +31,7 @@ from orchestraty import gitio, sessionkinds
 
 COMMIT, PATCH, RANGE = "commit", "patch", "range"
 REFLOG, EVENTS, SHARED, BRANCH = "reflog", "events", "shared", "branch"   # how the record tied it to the session
+RECORD = "record"                   # a teammate's record named it as their session's (team_commits)
 PATCH_FLAGS = ["--no-ext-diff", "--no-textconv", "--no-color", "--no-prefix"]
 _HEX = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -61,7 +69,10 @@ class Match:
     """A session that made a commit: the session, its agent, branch and kind (``agent`` for a
     session with hooks, else ``git``, ``cloud`` or ``team``), which step matched (``commit``,
     ``patch`` or ``range``), the session's own commit that matched (the range's tip for
-    ``range``), how the record tied that commit to the session, and whether it was shared."""
+    ``range``), how the record tied that commit to the session, and whether it was shared. When a
+    teammate's record named it (how ``record``), the session is their branch's here and the agent
+    the one their record gives, and `person` is the handle that wrote the record, `own` whether it
+    is another device of this machine's person."""
     session: str
     agent: str
     branch: str
@@ -70,6 +81,8 @@ class Match:
     commit: str
     how: str
     shared: bool
+    person: str = ""
+    own: bool = False
 
 
 def kind_of(agent):
@@ -113,7 +126,8 @@ def sessions_of_commits(record, commit_ids, git_dir=None, patch_ids=None):
         return out
     left = []
     for c in wanted:
-        out[c] = _matches(record, "SELECT * FROM session_commits WHERE commit_id = ?", c, COMMIT)
+        out[c] = _yielding(_matches(record, "SELECT * FROM session_commits WHERE commit_id = ?", c, COMMIT),
+                           _teammates(record, "commit_id", c, COMMIT))
         if not out[c]:
             left.append(c)
     known = dict(patch_ids or {})
@@ -124,7 +138,8 @@ def sessions_of_commits(record, commit_ids, git_dir=None, patch_ids=None):
         patch = known.get(c) or ""
         if not patch:
             continue                                  # a merge has no patch id, and nothing to match it by
-        out[c] = (_matches(record, "SELECT * FROM session_commits WHERE patch_id = ?", patch, PATCH)
+        out[c] = (_yielding(_matches(record, "SELECT * FROM session_commits WHERE patch_id = ?", patch, PATCH),
+                            _teammates(record, "patch_id", patch, PATCH))
                   or _range_matches(record, patch))
     return out
 
@@ -192,6 +207,30 @@ def _matches(record, sql, value, matched):
         out.append(Match(row["session_id"], agent, branch, kind_of(agent), matched, row["commit_id"], row["how"],
                          row["how"] == SHARED))
     return out
+
+
+def _teammates(record, column, value, matched):
+    """The Matches of the commits teammates' records name (team_commits) whose `column` (commit_id
+    or patch_id) is `value`; none on a record before schema 8."""
+    if column not in ("commit_id", "patch_id") or not record.has_table("team_commits"):
+        return []
+    out, seen = [], set()
+    for row in record.db.execute("SELECT * FROM team_commits WHERE %s = ? ORDER BY session_id, person, device, "
+                                 "writer_session" % column, (value,)).fetchall():
+        key = (row["session_id"], row["person"], row["agent"], row["commit_id"])
+        if key not in seen:
+            seen.add(key)
+            out.append(Match(row["session_id"], row["agent"], row["branch"], sessionkinds.TEAM, matched,
+                             row["commit_id"], RECORD, False, row["person"], bool(row["own"])))
+    return out
+
+
+def _yielding(found, named):
+    """What this machine matched, and what teammates' records name: where a record names who made
+    the commit, a branch's guess (how ``branch``) yields to it."""
+    if not named:
+        return found
+    return [m for m in found if m.how != BRANCH] + named
 
 
 def _range_matches(record, patch):

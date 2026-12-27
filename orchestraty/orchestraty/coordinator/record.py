@@ -28,6 +28,11 @@ its patch id, its commit time, when it was recorded and how it was tied to the s
 patch id of all of it, so a squash merge of its branch can be matched back). They hold commit
 ids, patch ids and times: never a message, a diff or who wrote the commit.
 
+Schema 8 adds ``team_commits``: the commits teammates' records name as their sessions' (under
+share.commits: pushed), each with its patch id, the teammate's branch here and its session, the
+handle and device that wrote the record, the record's own session id and agent kind, and when it
+was read. Ids and names only, as the record holds them: never a message, a diff or an author.
+
 A record of an older schema is brought up to date when the coordinator opens it, one step at a
 time (``_MIGRATIONS``); readers never change it, so they cope with tables that are not there yet.
 """
@@ -37,7 +42,7 @@ import sqlite3
 import time
 from contextlib import contextmanager
 
-SCHEMA = 7
+SCHEMA = 8
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -249,6 +254,21 @@ _MIGRATIONS = {
                patch_id TEXT NOT NULL DEFAULT '',
                recorded INTEGER NOT NULL)""",
         "CREATE INDEX IF NOT EXISTS session_ranges_by_patch ON session_ranges (patch_id)"),
+    8: ("""CREATE TABLE IF NOT EXISTS team_commits (
+               repo_id INTEGER NOT NULL,
+               commit_id TEXT NOT NULL,
+               patch_id TEXT NOT NULL DEFAULT '',
+               session_id TEXT NOT NULL,
+               branch TEXT NOT NULL,
+               person TEXT NOT NULL,
+               own INTEGER NOT NULL DEFAULT 0,
+               device TEXT NOT NULL,
+               writer_session TEXT NOT NULL,
+               agent TEXT NOT NULL,
+               recorded INTEGER NOT NULL,
+               PRIMARY KEY (repo_id, device, writer_session, commit_id))""",
+        "CREATE INDEX IF NOT EXISTS team_commits_by_commit ON team_commits (commit_id)",
+        "CREATE INDEX IF NOT EXISTS team_commits_by_patch ON team_commits (patch_id)"),
 }
 
 EVENT_COLUMNS = ("ts", "agent", "event", "session_id", "tool_name", "tool_use_id", "cwd", "file_path")
