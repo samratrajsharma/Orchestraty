@@ -12,7 +12,7 @@ from orchestraty import team
 from orchestraty.coordinator.record import Record
 from orchestraty.ui import know, server as ui_server
 from test_ui_data import O3, O6, filled  # noqa: F401  (fixtures)
-from test_ui_server import ask, srv, state, team_scene  # noqa: F401  (fixtures)
+from test_ui_server import STATIC, ask, srv, state, team_scene  # noqa: F401  (fixtures)
 
 S = 1_000_000_000
 SECRET = "zqline-only-on-the-team-card"
@@ -142,3 +142,33 @@ def test_a_teammate_s_branch_has_no_timeline_while_team_sync_is_off(srv, state, 
     code, _, out = get(srv, "/api/trail?session=" + sid)
     assert code == 404 and out["error"] == "no such session"
     assert get(srv, "/api/sessions/" + sid)[0] == 404                       # as its own view
+
+
+# ------------------------------------------------------------------------------- the page's files
+
+def test_the_new_files_are_served_with_the_page_s_headers_and_loaded_from_it_with_one_line_each(srv):
+    for path, ctype in (("/know-why-trail.js", "text/javascript"), ("/know-why-trail.css", "text/css")):
+        code, headers, body = ask(srv, "GET", path)
+        assert code == 200 and headers["content-type"].startswith(ctype)
+        assert headers["content-security-policy"] == ui_server.CSP and headers["x-content-type-options"] == "nosniff"
+        assert body == (STATIC / path[1:]).read_bytes()
+        assert ask(srv, "GET", path, {"If-None-Match": headers["etag"]})[0] == 304
+        assert ask(srv, "GET", path, cookie=False)[0] == 403
+    page = (STATIC / "index.html").read_text(encoding="utf-8").splitlines()
+    assert page.count('<link rel="stylesheet" href="/know-why-trail.css">') == 1
+    assert page.count('<script src="/know-why-trail.js"></script>') == 1
+    assert page.index('<script src="/know-why-trail.js"></script>') == page.index('<script src="/app.js"></script>') + 1
+
+
+def test_the_new_files_keep_to_the_page_s_rules():
+    js = (STATIC / "know-why-trail.js").read_text(encoding="utf-8")
+    css = (STATIC / "know-why-trail.css").read_text(encoding="utf-8")
+    for text in (js, css):
+        assert not re.findall(r"(?:https?:)?//[A-Za-z0-9.-]+\.[A-Za-z]{2,}", text) and "@import" not in text
+    assert "innerHTML" not in js and "insertAdjacentHTML" not in js and "eval(" not in js and "style" not in js
+    assert "'use strict'" in js and "fetch(" not in js                              # app.js's load does the asking
+    assert set(re.findall(r"""['"](/api/[a-z/]+[?a-z=]*)""", js)) == {"/api/why/", "/api/trail?session="}
+    assert "url(" not in css and "font-family" not in css and "font-weight" not in css
+    assert not re.findall(r"#[0-9A-Fa-f]{3,8}\b|rgba?\(", css)                      # app.css's colours only
+    for wrapped in ("urlsFor = function", "overlapView = function", "sessionView = function", "overlapRow = function"):
+        assert wrapped in js

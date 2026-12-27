@@ -72,6 +72,8 @@ STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/app.css": ("app.css", "text/css; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+          "/know-why-trail.css": ("know-why-trail.css", "text/css; charset=utf-8"),
+          "/know-why-trail.js": ("know-why-trail.js", "text/javascript; charset=utf-8"),
           "/mark.svg": ("mark.svg", "image/svg+xml"),
           "/favicon.svg": ("favicon.svg", "image/svg+xml"),
           "/DoppioOne-Regular.woff2": ("DoppioOne-Regular.woff2", "font/woff2"),

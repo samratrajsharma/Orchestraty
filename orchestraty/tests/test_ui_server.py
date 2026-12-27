@@ -638,7 +638,7 @@ def test_the_page_refers_only_to_its_own_files():
     parser = _Refs()
     parser.feed(page)
     files = [v for tag, v in parser.refs if not v.startswith("#")]
-    assert sorted(files) == ["/app.css", "/app.js", "/favicon.svg"]
+    assert sorted(files) == ["/app.css", "/app.js", "/favicon.svg", "/know-why-trail.css", "/know-why-trail.js"]
     for ref in files:
         assert ref in ui_server.STATIC and (STATIC / ui_server.STATIC[ref][0]).is_file()
     assert "<style" not in page and " style=" not in page and "<script>" not in page        # nothing inline

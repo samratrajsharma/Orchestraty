@@ -10,6 +10,8 @@ orch why 3 --json             # the same facts as JSON
 orch why 3 --with-lines       # task lines and label reasons too, which only a terminal shows otherwise
 ```
 
+The dashboard (`orch ui`) shows the same facts in a finding's view, under Why, beside the buttons that label it; each finding in its list of overlaps opens there. It gives no task line and no label's reason, and no number: it changes nothing in the state folder. Its endpoint is `GET /api/why/<key>`.
+
 A number is one `orch findings` gave in the last 24 hours; after that, `orch why` says so, as `orch label` does, and takes the finding's key. With no finding, it explains the open findings of the repository you are in (or the folder project, for a folder that is not a git repository), the most recently first seen first, at most five, leaving out the latent ones as `orch findings` does. Each finding shown gets its short number, as `orch findings` gives them.
 
 ## What it says
