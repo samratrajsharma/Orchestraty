@@ -108,7 +108,7 @@ The difference from the terminal: there is no task line in it, the session's own
 - names are cleaned, and no session has a `line`;
 - each finding's `number` is null;
 - each list holds at most 20 entries, and a file's functions and commits at most 6;
-- it adds `more`, how many entries each list leaves out, and `session`, the asking session.
+- it adds `more`, how many entries each list leaves out (the merge plan's as `plan.after`, `plan.together` and `plan.update`), and `session`, the asking session.
 
 ## Size
 

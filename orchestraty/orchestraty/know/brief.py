@@ -15,7 +15,9 @@ under MAX_LINES lines, whatever the branch:
 * its overlaps with the other open branches (know/branches.py), and how each was settled: the
   notes delivered and how many were acted on (the proxy orch stats uses), whether it was resolved,
   and the latest label given;
-* what is still open: the open findings of its sessions, each with the number orch why takes.
+* what is still open: the open findings of its sessions, each with the number orch why takes;
+* its place in the merge plan (know/mergeplan.py), as orch merge-plan orders the open branches:
+  its step, the branches to merge before it, those to merge with it, and those to update after it.
 
 Every line names its source: a finding number, a short commit id or a session id. A list longer
 than a note's shows as many as a note does (MAX_ITEMS) and says how many more; --json has them
@@ -42,7 +44,7 @@ from orchestraty import config, feedback, gitio, mergeorder, remote, sessionkind
 from orchestraty.coordinator.record import Record, repo_name
 from orchestraty.delivery.notes import AGENTS, MAX_ITEMS, clean, clean_reason, printable
 from orchestraty.feedback import Refused
-from orchestraty.know import branches, commits
+from orchestraty.know import branches, commits, mergeplan
 from orchestraty.livemap import index as live_index
 from orchestraty.livemap import map as livemap
 from orchestraty.team import merged as merged_ladder
@@ -62,7 +64,7 @@ _STATUS_TOKEN = re.compile(r"[ACDMRTUXB][0-9]{0,3}")
 
 def collect(state, folder, branch=None, with_lines=False, now=None, numbered=True):
     """The brief of one branch as data: {"schema", "as_of", "repository", "default", "branch",
-    "made_by", "unmatched", "files", "overlaps", "open", "unread"}. `branch`: its name (default:
+    "made_by", "unmatched", "files", "overlaps", "open", "plan", "unread"}. `branch`: its name (default:
     the one checked out in `folder`); `with_lines`: a teammate's task line too; `numbered`: the
     findings get the numbers orch findings gives (kept in the state folder); without, none, and
     nothing is written. Raises Refused for
@@ -84,7 +86,7 @@ def collect(state, folder, branch=None, with_lines=False, now=None, numbered=Tru
         raise Refused(f"{name} cannot be read: its tip cannot be read")
     data = {"schema": BRIEF_SCHEMA, "as_of": _iso(now), "repository": facts["repository"],
             "default": defaults[0]["name"] if defaults else "", "branch": None, "made_by": [], "unmatched": [],
-            "files": [], "overlaps": [], "open": [], "unread": []}
+            "files": [], "overlaps": [], "open": [], "plan": None, "unread": []}
     record = Record(state.record, readonly=True)
     try:
         shadow = remote.Shadow(state, common_dir)
@@ -150,7 +152,20 @@ class _Brief:
         data["made_by"], data["unmatched"] = self._made_by(own, with_lines)
         data["branch"]["size"], data["files"] = self._changes(b, own)
         data["overlaps"], data["open"] = self._findings(b, names)
+        data["plan"] = self._plan(b) if found is not None else None
         data["unread"] = list(dict.fromkeys(self.unread))
+
+    def _plan(self, b):
+        """The branch's place in the merge plan of the open branches, as orch merge-plan orders them:
+        {"step", "steps", "after", "together", "update"}, each list of {"key", "name"}."""
+        steps = mergeplan.plan(self.state, self.facts, self.now)["steps"]
+        for s in steps:
+            if any(x["key"] == b["key"] for x in s["branches"]):
+                return {"step": s["step"], "steps": len(steps),
+                        "after": [_named(x) for t in steps[:s["step"] - 1] for x in t["branches"]],
+                        "together": [_named(x) for x in s["branches"] if x["key"] != b["key"]],
+                        "update": [_named(u) for u in s["update"]]}
+        return None
 
     # ------------------------------------------------------------------ the branch
     def _plain(self, name):
@@ -388,6 +403,10 @@ class _Brief:
         return row["verdict"] if row else ""
 
 
+def _named(b):
+    return {"key": b["key"], "name": b["name"]}
+
+
 def _find(found, name):
     """The open branch `name` names: a branch here by its name, a cloud agent's or a teammate's by
     the record's name for it (origin/feat/x) or its key, else by its name on the remote (feat/x)."""
@@ -419,6 +438,8 @@ def render(data):
     more = []
     if b["parent"]:
         more.append(f"Built on {_code(b['parent']['name'])}: its own work starts after {_code(b['base'][:SHORT])}.")
+    if data.get("plan"):
+        more.append(_plan_words(data["plan"]))
     if data["unread"]:
         more.append("Not read: " + "; ".join(data["unread"]) + f" (tip {_code(b['tip'][:SHORT])}).")
     if more:
@@ -432,6 +453,23 @@ def render(data):
     lines += _section("Still open", [_open_line(o) for o in data["open"]]
                       or ["- nothing: no finding of its sessions is open"], "more open findings")
     return "\n".join(lines[:MAX_LINES - 1]) + "\n"
+
+
+def _plan_words(p):
+    """Its place in the merge plan, in one sentence: step 2 of 3, after `feat/a`; then update `fix/b`
+    before it merges."""
+    words = f"In the merge plan: step {p['step']} of {p['steps']}"
+    if p["after"]:
+        words += ", after " + _list(p["after"], lambda x: _code(x["name"]))
+    elif p["steps"] > 1:
+        words += ", first"
+    if p["together"]:
+        words += ", together with " + _list(p["together"], lambda x: _code(x["name"])) + " (merge them together, " \
+                 "or agree first)"
+    if p["update"]:
+        words += "; then update " + _list(p["update"], lambda x: _code(x["name"])) + (
+            " before it merges" if len(p["update"]) == 1 else " before they merge")
+    return words + "."
 
 
 def _section(heading, items, more):

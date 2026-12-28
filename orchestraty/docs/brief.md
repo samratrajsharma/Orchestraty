@@ -19,6 +19,7 @@ In Markdown, under 40 lines whatever the branch:
 ```markdown
 ## Brief of `feat/refunds`
 In `shop`: 2 commits from its base `19f6fa47` to its tip `4a93d5e0`, 2 files, +3 -1 lines; from the record and git at 2026-12-26 16:58 UTC.
+In the merge plan: step 1 of 3, first; then update `fix/tax` before it merges.
 
 ### Made by
 - session `3f9c2a1b`, Claude Code here, live: 1 commit, `a72d2a33`; ticket `PAY-12`; task `refunds in euros`
@@ -36,7 +37,7 @@ In `shop`: 2 commits from its base `19f6fa47` to its tip `4a93d5e0`, 2 files, +3
 - #4 strong O3, `a.py::charge -> b.py` with `fix/tax` (session `aa11bb22`): `orch why 4`
 ```
 
-- **The first lines:** the repository, the branch's base and tip, how many commits, files and lines, and when it was read. A branch built on another open branch says so, and its own work starts after the newest commit it shares with that one.
+- **The first lines:** the repository, the branch's base and tip, how many commits, files and lines, and when it was read. A branch built on another open branch says so, and its own work starts after the newest commit it shares with that one. Then its place in the merge plan, as [orch merge-plan](merge-plan.md) orders the open branches: its step, the branches to merge before it, those to merge with it (or agree with first), and those to update before they merge after it. A branch no session worked on is not in the plan, and says nothing of it.
 - **Made by:** each session that made some of the branch's commits, with its agent, whether it is live, and its commits. A commit is a session's when the record has that commit for it; when the session made a commit with the same change (a rebase or a cherry-pick: "a copy"); or when the commit is the change of the session's whole range (a squash merge: "a squash"). Your own sessions show the ticket and the task line you confirmed with `orch team task`. A teammate's branch shows its ticket, and its task line only with `--with-lines`. Commits no session made are named too. When none of the branch's commits is a session's, the line says "no session Orchestraty saw made this branch".
 - **Changes:** each file that differs from the base to the tip, with the commits that changed it, and the functions and classes in it whose code changed. Each one says whether it was added, removed or moved, or how its contract changed, as the live map rates a session's change: a breaking change (with its first reason), a change to review, a compatible change, or its body only. It also says how many places in the repository at the base call it or inherit from it. Static calls inside functions only; calls at module level and dynamic calls are not counted.
 - **Overlaps with other open branches:** each finding between the branch's sessions and those of another open branch ([orch review](review.md) lists them), with how it was settled. It says whether the finding was resolved and when, how many of its notes were delivered and how many were acted on (by the measure `orch stats` uses), and the latest label given.
@@ -80,6 +81,7 @@ For a branch that holds no work not yet on the default branch, merged ones inclu
 | `files` | array | The files that differ from its base to its tip, as below. |
 | `overlaps` | array | Its overlaps with the other open branches, as below: the strongest first, then the open ones, then the latest. |
 | `open` | array | The open findings of its sessions, as below: the strongest first, then the latest. |
+| `plan` | object or null | Its place in the merge plan, as below; null for a branch the plan does not hold (one no session worked on) and for one with nothing to brief. |
 | `unread` | array of strings | What could not be read, such as `its callers: the code at its base cannot be indexed`. |
 
 ### The branch
@@ -183,3 +185,20 @@ For a branch that holds no work not yet on the default branch, merged ones inclu
 | `strength` | string | `strong`, `medium` or `weak`. |
 | `what` | string | It in a few words. |
 | `with` | array | The other open branches it is with, as above; empty for one with no other open branch. |
+
+### Its place in the merge plan
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `step` | integer | Its step, as `orch merge-plan` numbers them. |
+| `steps` | integer | How many steps the plan has. |
+| `after` | array | The branches of the steps before it, in the order to merge them, as below. |
+| `together` | array | The other branches of its own step, to merge with it or agree with first, as below. |
+| `update` | array | The later branches to update before they merge, once it is merged (they use what it changes, or are built on it), as below. |
+
+### A branch in the plan
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `key` | string | Its key, as `orch review` keys it. |
+| `name` | string | Its name as merge order names it. |

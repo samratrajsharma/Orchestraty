@@ -394,6 +394,8 @@ def branch_brief(ws, args):
     more = {}
     for name in ("made_by", "unmatched", "files", "overlaps", "open"):
         data[name], more[name] = _cap(data[name])
+    for name in ("after", "together", "update") if data.get("plan") else ():
+        data["plan"][name], more["plan." + name] = _cap(data["plan"][name])
     for f in data["files"]:
         f["symbols"], _ = _cap(f["symbols"], 6)
         f["commits"], _ = _cap(f["commits"], 6)

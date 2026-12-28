@@ -253,6 +253,14 @@ def test_each_answer_stays_within_its_size_limit(state, told, git):
     assert out["cut"] is True and len(json.dumps(out)) <= know.MAX_JSON
 
 
+def test_branch_brief_gives_its_place_in_the_merge_plan_with_its_lists_capped(state, told):
+    c, wa, wb = told
+    got, text = tools.call(state, str(wa), "branch_brief", {})
+    assert got["plan"]["step"] >= 1 and got["plan"]["steps"] >= got["plan"]["step"]
+    assert {got["more"][k] for k in ("plan.after", "plan.together", "plan.update")} == {0}
+    assert "In the merge plan: step " in text
+
+
 def test_the_page_names_every_field_of_the_answers(state, told):
     c, wa, wb = told
     page = (Path(__file__).resolve().parents[1] / "docs" / "mcp-know.md").read_text(encoding="utf-8")

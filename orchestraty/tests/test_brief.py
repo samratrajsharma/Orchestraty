@@ -8,9 +8,11 @@ import re
 from contextlib import closing
 from pathlib import Path
 
+import pytest
+
 from orchestraty import cli, feedback
 from orchestraty.coordinator.record import Record
-from orchestraty.know import branches, brief, commits
+from orchestraty.know import branches, brief, commits, mergeplan
 from orchestraty.rules.overlap import Finding
 from test_branches import SECRET, TEAM_OPEN, World, change, dump, state, teammates, world  # noqa: F401
 from test_cloud import agent, fetch, fingerprint, origin, turn_on  # noqa: F401  (fixtures)
@@ -131,6 +133,7 @@ def test_a_branch_no_session_made_is_briefed_from_git_alone(world):
     assert section(text, "Still open") == ["- nothing: no finding of its sessions is open"]
     data = brief.collect(world.state, str(world.repo), "loner")
     assert (data["made_by"], data["unmatched"], data["branch"]["key"]) == ([], [tip], "local:loner")
+    assert data["plan"] is None and "merge plan" not in text            # the plan holds sessions' branches
 
 
 def test_a_squashed_branch_no_session_made_is_merged_and_a_revision_names_no_branch(world, capsys):
@@ -201,6 +204,35 @@ def overlapping(world):
         rec.resolve_finding(settled, t + 8 * MINUTE)
         rec.add_label(settled, "real", "REASON-NEVER-SHOWN", t + 9 * MINUTE)
     return {"still": still, "settled": settled, "alone": alone, "elsewhere": elsewhere, "latent": latent}
+
+
+def test_its_place_in_the_merge_plan_is_the_one_orch_merge_plan_gives(world):
+    overlapping(world)
+    steps = [[b["key"] for b in s["branches"]] for s in mergeplan.collect(world.state, str(world.repo))["steps"]]
+    data = brief.collect(world.state, str(world.repo), "feat")
+    where = next(i for i, keys in enumerate(steps, 1) if "local:feat" in keys)
+    assert data["plan"] == {"step": where, "steps": 3, "together": [],
+                            "after": [{"key": k, "name": k.split(":", 1)[1]} for keys in steps[:where - 1] for k in keys],
+                            "update": [{"key": "local:other", "name": "other"}]}       # other uses what feat breaks
+    assert steps.index(["local:other"]) > where - 1
+    line = markdown(world, "feat").splitlines()[2]
+    assert line.startswith(f"In the merge plan: step {where} of 3, ")
+    assert line.endswith("; then update `other` before it merges.")
+
+
+@pytest.mark.parametrize("plan,words", [
+    ({"step": 1, "steps": 1, "after": [], "together": [], "update": []}, "In the merge plan: step 1 of 1."),
+    ({"step": 1, "steps": 3, "after": [], "together": [], "update": [{"key": "k", "name": "fix/b"}]},
+     "In the merge plan: step 1 of 3, first; then update `fix/b` before it merges."),
+    ({"step": 2, "steps": 2, "after": [{"key": "a", "name": "feat/a"}], "together": [{"key": "c", "name": "feat/c"}],
+      "update": [{"key": "d", "name": "d"}, {"key": "e", "name": "e"}]},
+     "In the merge plan: step 2 of 2, after `feat/a`, together with `feat/c` (merge them together, or agree first); "
+     "then update `d`, `e` before they merge."),
+    ({"step": 8, "steps": 8, "after": [{"key": str(n), "name": f"b{n}"} for n in range(7)], "together": [],
+      "update": []},
+     "In the merge plan: step 8 of 8, after `b0`, `b1`, `b2`, `b3`, `b4`, `b5` and 1 more.")])
+def test_the_place_in_one_sentence(plan, words):
+    assert brief._plan_words(plan) == words
 
 
 def test_overlaps_with_other_open_branches_say_how_each_was_settled(world):
@@ -290,7 +322,8 @@ def test_the_branch_checked_out_is_briefed_and_a_stacked_one_names_its_parent(wo
     code, out, _ = output(capsys, "--repo", str(world.repo))
     assert code == 0 and out.splitlines()[0] == "## Brief of `up`"
     assert out.splitlines()[1].startswith(f"In `repo`: 1 commit from its base {short(two)} to its tip {short(up)}")
-    assert out.splitlines()[2] == f"Built on `feat`: its own work starts after {short(two)}."
+    assert out.splitlines()[2] == (f"Built on `feat`: its own work starts after {short(two)}. "
+                                   "In the merge plan: step 2 of 2, after `feat`.")
     assert section(out, "Made by") == [f"- session `S-up`, Claude Code here: 1 commit, {short(up)}"]
     assert section(out, "Changes") == [f"- `u.txt` added ({short(up)})"]
 
@@ -340,6 +373,8 @@ def test_json_has_a_schema_utc_times_and_its_page_names_every_field(world, capsy
     assert set(data["overlaps"][0]["with"][0]) == tables["Another open branch"]
     assert set(data["overlaps"][0]["notes"]) == tables["Its notes"]
     assert set(data["open"][0]) == tables["An open finding"]
+    assert set(data["plan"]) == tables["Its place in the merge plan"]
+    assert set(data["plan"]["update"][0]) == tables["A branch in the plan"]
 
 
 def _tables(page):
