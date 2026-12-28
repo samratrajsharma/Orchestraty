@@ -325,8 +325,8 @@ def page(expression, ui=None, hash=""):
     if node is None:
         pytest.skip("Node.js is needed to run the dashboard script")
     result = subprocess.run([node, "-e", SCRIPT, str(STATIC / "app.js"), str(STATIC / "know-plans.js"), expression],
-                            input=json.dumps({"ui": ui or {}, "hash": hash}), text=True, capture_output=True,
-                            timeout=20)
+                            input=json.dumps({"ui": ui or {}, "hash": hash}), encoding="utf-8", capture_output=True,
+                            timeout=20)                     # node writes UTF-8, whatever Windows' code page
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
 
