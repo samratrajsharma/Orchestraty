@@ -87,7 +87,7 @@ Codex and Antigravity run each hook's command through a shell (on Windows a path
 - how branches were reviewed and merged: the branches merged in it (each one the first time one of its sessions' branches reached the default branch), how many of them an order `orch review` or `orch merge-plan` showed had placed, and how many of those merged in that order (every branch the latest such order before the merge put ahead of it had merged by then); the median and 90th percentile time from a branch being ready to its merge; the labels given and how many said false; the reports of missed notes; and how often `orch why` and `orch trail` answered. The orders shown (the last 100) and the times of those answers are kept in `know.json` in the state folder, and never sent anywhere; `orch stats --json` gives the week's part as `know`;
 - an estimate of the tokens the notes handed to agents cost: their characters / 4.
 
-Notes about claims (see [Claims](#claims)) count with the others; having no finding, they never count as acted on.
+Notes about claims (see [Claims](#claims)) count with the others; having no finding, they never count as acted on. On a large record (70 sessions, 15,000 findings and 100,000 changes), `orch stats` answers in under a second.
 
 The hook's own time is not counted: the hook would have to read the clock and write it down on every event, which is work it must not do, and most of its time, the interpreter starting, passes before any of its code runs. The tests measure it from outside instead (see [Agents](#agents)).
 
