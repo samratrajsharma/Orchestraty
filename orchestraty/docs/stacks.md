@@ -12,7 +12,7 @@ orch config stacks on
 
 ## When a session builds on another
 
-A session here (the child) builds on another (the parent) when its base commit, where it started, is on the parent's own work: on the parent's branch, past where the parent left the default branch, and not on the default branch itself. The parent is a live session here, a teammate's branch (`orch team on`) or a cloud agent's (`orch remote on`). Two sessions on one branch, or in one folder, are one line of work, not a stack. Once the parent is merged into the default branch, the stack is over.
+A session here (the child) builds on another (the parent) when its base commit, where it started, is on the parent's own work: on the parent's branch, past where the parent left the default branch, and not on the default branch itself. The parent is a live session here, a teammate's branch (`orch team on`) or a cloud agent's (`orch remote on`). Two sessions on one branch, or in one folder, are one line of work, not a stack. Once the parent is merged into the default branch, by a merge, a fast-forward, a squash or a rebase (as [`orch events`](events-json.md) logs it), the stack is over: S1 and S2 end, and the rules run again at once.
 
 ## The rules
 
@@ -35,14 +35,14 @@ S1 does not fire:
 
 - when the parent only moved on with work the child does not use or change;
 - once the child has updated from the parent: its copy holds those commits, and the finding is resolved;
-- once the parent is merged into the default branch;
+- once the parent is merged into the default branch, a squash or a rebase included;
 - when another rule already gives the pair a finding on that function, such as an O3 for a breaking change one of the child's calls runs into: that finding says it.
 
 **S2** says only that a branch builds on this one: it shows in `orch status` (`weak    S2  3f9c2a1b builds on 7d21e0c4 (feat-b on feat-a)`, the two sessions by the start of their ids) and in `orch why` for the parent's session, never as a note.
 
 ## No note about a change both copies share
 
-The child's copy already has the parent's work up to its base, and more once it updates from the parent. So a change of the parent's that the child's copy has is no change between them. Without stacks, the other rules could tell the child of it as one its copy does not show (for a function made async, say, which every call runs into), or tell the parent that the child's use of the new form uses its change. With stacks on, an O2, O3 or O4 between a parent and its child about a function both copies have the very same way, and an O1 about a file both copies have byte for byte, is dropped. Each copy is the session's working copy for the files it changed, and its base commit for the others.
+The child's copy already has the parent's work up to its base, and more once it updates from the parent. So a change of the parent's that the child's copy has is no change between them. Without stacks, the other rules could tell the child of it as one its copy does not show (for a function made async, say, which every call runs into), or tell the parent that the child's use of the new form uses its change. With stacks on, an O2, O3 or O4 between a parent and its child about a function both copies have the very same way, and an O1 about a file both copies have byte for byte, is dropped. Each copy is the session's working copy for the files it changed, and its base commit for the others. When the parent changed a function before the child started and again since, the other rules would measure all of it from where the parent started, part of which the child's copy has: such an O2, or an O3 or O4 of the parent's change, is dropped too, and S1 tells the child what its copy lacks. This holds once the parent is merged as well, since the child's copy still has what it built on.
 
 With `orch config stacks off`, there is no S1 or S2, and a parent and its child are compared as any two sessions.
 

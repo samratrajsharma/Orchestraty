@@ -5,7 +5,9 @@ A local session (the child: a worktree here, with a base commit) builds on anoth
 (the parent: a worktree here, a teammate's branch or a cloud agent's) when the child's base is on
 the parent's own work: reachable from the parent's tip, not from the parent's base, and not on the
 default branch. Two sessions on one branch, or in one folder, are not a stack. A parent whose tip
-the default branch holds is merged: the stack is over.
+the default branch holds is merged, and so is one whose branch the record has merged (a squash or
+a rebase, as know/merges.py finds it): the stack is over, and gives no S1 or S2, but the child's
+copy still holds part of the parent's work, so no other rule tells it of what it has.
 
 Every answer is kept by the commit and blob ids it was asked about, which never change: which
 commit is an ancestor of which, the parent's commits a child's copy lacks, the contract changes
@@ -43,6 +45,11 @@ def _file_of(symbol):
     return symbol.split("::", 1)[0]
 
 
+def _version(entry):
+    """A function's version as two copies are compared: its signature and body, or None for none."""
+    return None if entry is None else (entry.get("sig_hash"), entry.get("body_hash"))
+
+
 class StackWatch:
     def __init__(self, state, log):
         self.state, self.log = state, log
@@ -51,11 +58,12 @@ class StackWatch:
         self._last = {}                                  # common folder -> the stacks of the last pass that read
 
     # ------------------------------------------------------------------ the rules, with stacks
-    def evaluate(self, found, ids, sessions, views, graphs, common_dir, team_tip=None):
+    def evaluate(self, found, ids, sessions, views, graphs, common_dir, team_tip=None, merged=None):
         """The findings `found` of one repository's other rules, with stacked work's (rules.stacks).
-        team_tip(sid): a teammate's branch's tip commit (its view may be of a merge result)."""
+        team_tip(sid): a teammate's branch's tip commit (its view may be of a merge result);
+        merged(sid, branch): whether the record has that session's branch merged."""
         try:
-            stacks = self.stacks(ids, sessions, views, common_dir, team_tip)
+            stacks = self.stacks(ids, sessions, views, common_dir, team_tip, merged)
             self._last[_norm(common_dir)] = stacks
         except (gitio.GitError, gitio.UntrustedRepositoryError, OSError, RuntimeError, ValueError) as exc:
             self.log.info("stacked work of %s not read this pass: %s", common_dir, exc)
@@ -65,7 +73,7 @@ class StackWatch:
                 cache.clear()
         return rules.evaluate(found, stacks, views, graphs)
 
-    def stacks(self, ids, sessions, views, common_dir, team_tip=None):
+    def stacks(self, ids, sessions, views, common_dir, team_tip=None, merged=None):
         """[rules.stacks.Stack] for the live sessions `ids` of one repository."""
         local = [sid for sid in ids if sessions[sid]["agent"] not in sessionkinds.REMOTE
                  and sessions[sid].get("worktree") and _HEX.match(sessions[sid].get("base_commit") or "")]
@@ -86,12 +94,17 @@ class StackWatch:
             elif s.get("worktree") and _HEX.match(heads.get(_norm(s["worktree"]), "")):
                 tips[sid] = (heads[_norm(s["worktree"])], here)
         gitdirs = {here: common_dir, far: far}
-        defaults = {}                                    # where -> the default branch's commits, read when asked
+        defaults, names = {}, {}                         # where -> the default branch's commits, and names
 
         def default(where):
             if where not in defaults:
                 defaults[where] = merges.default_commits(gitdirs.get(where) or where, self._run)
             return defaults[where]
+
+        def default_names(where):
+            if where not in names:
+                names[where] = merges.default_names(gitdirs.get(where) or where, self._run)
+            return names[where]
         out = []
         for c in local:
             child = sessions[c]
@@ -104,33 +117,42 @@ class StackWatch:
                 if p == c:
                     continue
                 try:
-                    if not self._parent_of(child, parent, base, tip, where, default):
+                    over = self._parent_of(child, parent, base, tip, where, default,
+                                           merged is not None and merged(p, parent.get("branch") or ""),
+                                           default_names)
+                    if over is None:
                         continue
-                    out.append(self._stack(c, p, child, parent, base, head, tip, where, here, views))
+                    out.append(self._stack(c, p, child, parent, base, head, tip, where, here, views, over))
                 except (gitio.GitError, gitio.UntrustedRepositoryError) as exc:
                     self.log.info("stacked work of %s on %s not read: %s", c[:8], p[:8], exc)
                     continue
                 break                                    # one parent: the first whose own work holds the base
         return out
 
-    def _parent_of(self, child, parent, base, tip, where, defaults):
-        """Whether `parent` (a session row, its tip read in `where`) is the branch `child` builds on."""
+    def _parent_of(self, child, parent, base, tip, where, defaults, merged=False, default_names=None):
+        """None when `parent` (a session row, its tip read in `where`) is not the branch `child` builds
+        on; else whether that stack is over: the parent is merged into the default branch (its tip
+        is there, or `merged`: the record has its branch merged, by a squash or a rebase). A session
+        on the default branch itself is no branch to build on, whatever its commits."""
         remote_kind = parent["agent"] in sessionkinds.REMOTE
         if not remote_kind and ((parent.get("branch") and parent.get("branch") == child.get("branch"))
                                 or _norm(parent.get("worktree") or "") == _norm(child.get("worktree") or "")):
-            return False                                 # one branch, or one folder: one line of work
+            return None                                  # one branch, or one folder: one line of work
+        if not remote_kind and default_names is not None and (parent.get("branch") or "") in default_names(where):
+            return None
         own = parent.get("base_commit") or ""
         if own == base or not self._ancestor(where, base, tip):
-            return False
+            return None
         if _HEX.match(own) and not self._ancestor(where, own, base):
-            return False                                 # the base is not on the parent's own work
-        if any(self._ancestor(where, base, d) for d in defaults(where)):
-            return False                                 # it builds on the default branch
-        return not any(self._ancestor(where, tip, d) for d in defaults(where))   # merged: the stack is over
+            return None                                  # the base is not on the parent's own work
+        over = bool(merged) or any(self._ancestor(where, tip, d) for d in defaults(where))
+        if not over and any(self._ancestor(where, base, d) for d in defaults(where)):
+            return None                                  # it builds on the default branch
+        return over
 
-    def _stack(self, c, p, child, parent, base, head, tip, where, here, views):
+    def _stack(self, c, p, child, parent, base, head, tip, where, here, views, over=False):
         shared, commits = self._lacking(where, tip, head)
-        changes = self._changes(where, shared, tip, commits) if commits else {}
+        changes = self._changes(where, shared, tip, commits) if commits and not over else {}
         pv, cv = views.get(p), views.get(c)
 
         def same(symbol):
@@ -144,9 +166,19 @@ class StackWatch:
         def same_file(path):
             a, b = self._blob_of(where, pv, path), self._blob_of(here, cv, path)
             return None if a is UNKNOWN or b is UNKNOWN else a == b
+
+        def built_on(symbol):
+            """The parent changed the function before `shared` (it is one way at the parent's base and
+            another there) and its copy has it as its tip does: none of its change waits uncommitted."""
+            versions = [self._at(where, at, symbol) for at in (parent.get("base_commit") or "", shared, tip)]
+            now = self._copy(where, pv, symbol)
+            if any(v is UNKNOWN for v in versions + [now]):
+                return None
+            then, held, last = (_version(v) for v in versions)
+            return then != held and _version(now) == last
         return rules.Stack(child=c, parent=p, base=base, head=head, tip=tip, shared=shared, commits=commits,
-                           changes=changes, same=same, same_file=same_file, child_branch=child.get("branch") or "",
-                           parent_branch=parent.get("branch") or "")
+                           changes=changes, same=same, same_file=same_file, built_on=built_on, over=over,
+                           child_branch=child.get("branch") or "", parent_branch=parent.get("branch") or "")
 
     # ------------------------------------------------------------------ git, kept by commit ids
     def _git(self, where, args):
@@ -269,6 +301,18 @@ class StackWatch:
         if key not in self._blobs:
             self._blobs[key] = git_changes.blob_ids(where, view.base, [path]).get(path, "")
         return self._blobs[key]
+
+    def _at(self, where, commit, symbol):
+        """A function as `commit` has it: its fingerprint entry, None when the commit has no such
+        function, UNKNOWN when that cannot be told."""
+        path = _file_of(symbol)
+        if not _HEX.match(commit or "") or not path.endswith(PYTHON):
+            return UNKNOWN
+        key = (where, commit, path)
+        if key not in self._blobs:
+            self._blobs[key] = git_changes.blob_ids(where, commit, [path]).get(path, "")
+        found = self._symbols(where, path, self._blobs[key])
+        return UNKNOWN if found is None else found.get(symbol)
 
     def _copy(self, where, view, symbol):
         """A function as a session's copy has it: its fingerprint entry, None when the copy has no

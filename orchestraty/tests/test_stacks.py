@@ -167,6 +167,66 @@ def test_a_merged_parent_is_no_stack(state, repo, git, stack):
     assert not [k for k in found(c) if k.startswith(("S1|", "S2|"))]
 
 
+TAXED = "def charge(amount, currency, tax, rate=1):\n    return amount * rate + tax\n"   # tax required: breaking
+RATED = TAXED.replace("rate=1", "rate=2")                                               # then a default changed
+NEW_FORM = "from a import charge\n\n\ndef use():\n    return charge(2, 'EUR', 0)\n"
+
+
+@pytest.fixture
+def built_on(state, repo, git, tmp_path):
+    """A breaks charge on feat-a and commits it; B starts from that commit and its c.py calls the new
+    form, while b.py, which B does not change, calls the old one, in B's copy as in A's."""
+    config.watch(state, str(repo / ".git"))
+    wa, wb = tmp_path / "wt-a", tmp_path / "wt-b"
+    git(repo, "worktree", "add", "-q", "-b", "feat-a", str(wa))
+    spool_event(state.root, "A", "SessionStart", wa)
+    c = cmain.Coordinator(state)
+    settle(c)
+    commit(git, wa, {"a.py": TAXED}, "tax required")
+    edit(state, c, "A", wa, "a.py", TAXED)
+    git(repo, "worktree", "add", "-q", "-b", "feat-b", str(wb), "feat-a")
+    spool_event(state.root, "B", "SessionStart", wb)
+    settle(c)
+    edit(state, c, "B", wb, "c.py", NEW_FORM)
+    yield c, wa, wb
+    c.close()
+
+
+def between(keys):
+    return [k for k in keys if k.split("|")[0] in ("O2", "O3", "O4") and "|A|B|" in k + "|"]
+
+
+def test_a_parent_changing_again_what_the_child_built_on_tells_s1_and_no_o3_of_what_it_has(state, git, built_on):
+    """The parent's first change is in the child's copy, its second (a default) is not. The O3 of the
+    first, measured from the parent's base, told the child its copy did not show what it does show,
+    and kept the S1 of the second from it."""
+    c, wa, wb = built_on
+    assert set(found(c)) == {"S2|A|B"} | {k for k in found(c) if k.startswith("O6|")}
+    changed = commit(git, wa, {"a.py": RATED}, "a new default")
+    edit(state, c, "A", wa, "a.py", RATED)
+    keys = found(c, states=None)
+    assert between(keys) == []
+    s1 = keys["S1|a.py::charge|A|B"]
+    assert (s1["detail"]["commits"], s1["detail"]["contract"], s1["detail"]["reasons"], s1["detail"]["uses"]) == (
+        [changed], "review", ["default of rate changed"], [{"symbol": "c.py::use", "lines": [5]}])
+    assert [n["finding_key"] for n in c.record.notes(session_id="B")] == ["S1|a.py::charge|A|B"]
+
+
+def test_a_parent_squash_merged_ends_the_stack_and_the_child_still_hears_nothing_false(state, repo, git, built_on):
+    c, wa, wb = built_on
+    commit(git, wa, {"a.py": RATED}, "a new default")
+    edit(state, c, "A", wa, "a.py", RATED)
+    assert "S1|a.py::charge|A|B" in found(c)
+    git(repo, "merge", "-q", "--squash", "feat-a")
+    git(repo, "commit", "-q", "-m", "feat-a, squashed")
+    settle(c)                                                           # the merge alone runs the rules again
+    assert c.merges.merged("A", "feat-a")                                # as orch events logs it: a squash
+    keys = found(c)
+    assert not [k for k in keys if k.startswith(("S1|", "S2|"))]       # the stack is over
+    assert between(found(c, states=None)) == []                         # and B's copy still has what it built on
+    assert [n["finding_key"] for n in c.record.notes(session_id="B")] == ["S1|a.py::charge|A|B"]
+
+
 def test_a_function_the_child_changes_too_is_told_when_the_two_changes_compose(state, repo, git, tmp_path):
     """No O2 when the two changes of a function merge cleanly, so S1 tells the child that its base
     moved under the function it changes too."""

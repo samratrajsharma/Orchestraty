@@ -227,6 +227,9 @@ class Coordinator:
         self.update_map()
         self.commits.record_pass(self.record, self.sessions, self.livemap.branches, self.now_ns())
         self.merges.step(self.sessions, self.cfg, self.now_ns(), due=self._last_scan != scanned)
+        for sid in self.merges.take_merged():              # a merged parent ends its stack: the rules again
+            if sid in self.sessions:
+                self._dirty_repos.add(self.sessions[sid]["repo_id"])
         if self.team is not None:
             self.team.tick(self._team_repos(), self.now_ns())
             self._keep_team_outcomes()
@@ -387,7 +390,8 @@ class Coordinator:
             if self.cfg["stacks"]:                          # stacked work: S1, S2, and no false note for a stack
                 common_dir = next((r["common_dir"] for r in self.record.repos() if r["id"] == repo_id), "")
                 found = self.stacks.evaluate(found, ids, self.sessions, views, self.livemap.graph, common_dir,
-                                             lambda sid: (self.record.team_session(sid) or {}).get("tip", ""))
+                                             lambda sid: (self.record.team_session(sid) or {}).get("tip", ""),
+                                             self.merges.merged)
             now = self.now_ns()
             with self.record.transaction():
                 # Resolve first: a note withdrawn here must not count as already told when a

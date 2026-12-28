@@ -19,8 +19,9 @@ function (a call or an inheritance from a file the child is changing, in the chi
 the code) or when the child changes that function too. The finding names the function, the
 commits that changed it, and what to do: update from the parent. It does not fire when the
 parent only moved on with work the child does not touch, once the child has updated from the
-parent (its copy holds those commits), once the parent is merged into the default branch, or
-when another rule already gives the pair a finding on that function: that finding says it.
+parent (its copy holds those commits), once the parent is merged into the default branch (by a
+merge, a fast-forward, a squash or a rebase: the stack is over, and S2 ends too), or when another
+rule already gives the pair a finding on that function: that finding says it.
 
 S2 says only that a branch builds on this one: status, as weak findings are, never a note.
 
@@ -30,6 +31,10 @@ them. So an O2, O3 or O4 between a parent and its child, about a function both c
 the very same way (the same signature and body, or both without it), is dropped: the child built
 on that change, or took it in; and so is an O1 about a file both copies have byte for byte. Each
 copy is the session's working copy for the files it changed, and its base commit for the others.
+When the parent changed a function before the newest commit both hold and again after it, an O2,
+or an O3 or O4 of the parent's change, measures from the parent's base what the child's copy
+partly has: it is dropped too, and S1 tells what the child's copy lacks. Both hold once the
+parent is merged as well: the child's copy still has what it built on.
 """
 from dataclasses import dataclass, field
 
@@ -48,7 +53,9 @@ class Stack:
     the child's copy lacks, oldest first; changes: {function as the shared commit has it: {"kind",
     "contract", "reasons", "moved_to", "commits"}}, the contract changes those commits make;
     same(symbol): whether the two copies have that function the very same way, and same_file(path)
-    that file byte for byte (None: not known)."""
+    that file byte for byte; built_on(symbol): whether the child's copy already holds part of the
+    parent's change of that function, all of the rest committed on the parent's branch (None: not
+    known); over: the parent is merged into the default branch, so the pair gives no S1 or S2."""
     child: str
     parent: str
     base: str
@@ -59,6 +66,8 @@ class Stack:
     changes: dict = field(default_factory=dict)
     same: object = None
     same_file: object = None
+    built_on: object = None
+    over: bool = False
     child_branch: str = ""
     parent_branch: str = ""
 
@@ -75,6 +84,9 @@ def already_shared(found, stacks):
         if stack is not None and f.rule in PAIRED and stack.same is not None and f.symbol \
                 and stack.same(f.symbol) is True:
             continue                                   # the child built on it, or took it in
+        if stack is not None and f.rule in PAIRED and f.symbol and stack.built_on is not None \
+                and (f.rule == "O2" or f.changer == stack.parent) and stack.built_on(f.symbol) is True:
+            continue                                   # the child built on part of it: S1 tells the rest
         if stack is not None and f.rule == "O1" and stack.same_file is not None and stack.same_file(f.file) is True:
             continue                                   # one file in both copies
         out.append(f)
@@ -84,6 +96,8 @@ def already_shared(found, stacks):
 def children(stacks):
     """S2: a child builds on the parent's branch, for the parent's status."""
     for s in stacks:
+        if s.over:
+            continue
         yield Finding(f"S2|{s.parent}|{s.child}", "S2", WEAK, tuple(sorted((s.parent, s.child))), symbol="", file="",
                       detail={"parent": s.parent, "child": s.child, "base": s.base, "branch": s.child_branch,
                               "on": s.parent_branch})
@@ -93,7 +107,7 @@ def parent_moved(stacks, views, graphs, found):
     """S1: the parent moved on and changed the contract of a function the child's changes use or
     change too, unless another finding already gives the pair one on that function."""
     for s in stacks:
-        if not s.commits or not s.changes or s.child not in views:
+        if s.over or not s.commits or not s.changes or s.child not in views:
             continue
         told = {f.symbol for f in found if _between(f, s) and f.symbol}
         view = views[s.child]

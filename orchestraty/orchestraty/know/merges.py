@@ -248,6 +248,13 @@ def default_commits(gitdir, run):
     return sorted({v for v in (refs.value(n) for n in names) if v})
 
 
+def default_names(gitdir, run):
+    """The names the default branch goes by in the git folder `gitdir`: the one a remote's HEAD
+    names, and DEFAULT_NAMES."""
+    found = default_branch(_Refs(gitdir, run))
+    return {name for name in (found,) + DEFAULT_NAMES if name}
+
+
 def default_branch(refs):
     """The default branch's name: the one a remote's HEAD names (origin's first), else the first of
     DEFAULT_NAMES that is a branch here or a remote's; "" when there is none."""
@@ -408,6 +415,7 @@ class Watch:
         self._branches = {}                 # (session id, branch) -> _Branch
         self._ready_at = {}                 # (session id, branch) -> (ts, commit) of its branch_ready
         self._done = set()                  # (session id, branch) merged: never looked at again
+        self._newly = []                    # the sessions whose branch was found merged, not yet asked for
         self._queue = set()                 # (session id, branch) to look at
         self._refs = {}                     # git folder -> _Refs
         self._ids = {}                      # git folder -> ladder.PatchIds
@@ -436,6 +444,15 @@ class Watch:
                 if s["branch"] != key[1]:
                     b.base = ""                         # the session went on to another branch: its base is that one's
                 self._queue.add(key)
+
+    def merged(self, sid, branch):
+        """Whether the record has session `sid`'s branch `branch` merged into the default branch."""
+        return (sid, branch) in self._done
+
+    def take_merged(self):
+        """The sessions whose branch was found merged since this was last asked, each once."""
+        out, self._newly = self._newly, []
+        return out
 
     def step(self, live, cfg, now, due=True):
         """One pass: follow `live` (the coordinator's live sessions, by id); when `due` (the
@@ -716,6 +733,7 @@ class Watch:
         self._record(b, ts, MERGED, {"commit": tip, "how": how, "into": into})
         self.log.info("branch %s of session %s merged into %s (%s)", b.branch, b.sid, into, how)
         self._done.add(key)
+        self._newly.append(b.sid)
         self._drop(key)
 
     def _off(self, key, b):
