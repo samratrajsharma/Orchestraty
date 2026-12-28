@@ -773,13 +773,14 @@ def cmd_findings(args):
 
 
 def cmd_why(args):
-    from orchestraty.know import why
+    from orchestraty.know import measures, why
     lines = args.with_lines or (not args.json and sys.stdout.isatty())   # people's words: for a person, on a terminal
     try:
         data = why.collect(State(), args.finding, here=os.getcwd(), with_lines=lines)
     except why.Refused as exc:
         return _refuse("why", exc)
     sys.stdout.write(json.dumps(data, indent=2) + "\n" if args.json else why.render(data))
+    measures.ran(State(), "why")                          # counted in know.json, for orch stats
     return 0
 
 
@@ -1093,7 +1094,7 @@ def cmd_merge_order(args):
 
 
 def cmd_merge_plan(args):
-    from orchestraty.know import mergeplan
+    from orchestraty.know import measures, mergeplan
     try:
         data = mergeplan.collect(State(), args.repo or os.getcwd())
     except mergeplan.Refused as exc:
@@ -1102,22 +1103,24 @@ def cmd_merge_plan(args):
         sys.stdout.write(json.dumps(data, indent=2) + "\n")
     else:
         sys.stdout.write(mergeplan.render_short(data) if args.short else mergeplan.render(data))
+    measures.shown(State(), "merge-plan", data["repository"]["common_dir"], measures.plan_order(data))
     return 0
 
 
 def cmd_review(args):
-    from orchestraty.know import review
+    from orchestraty.know import measures, review
     try:
         data = review.collect(State(), args.repo or os.getcwd())
     except review.Refused as exc:
         return _refuse("review", exc)
     sys.stdout.write(json.dumps(data, indent=2) + "\n" if args.json else review.render(data))
+    measures.shown(State(), "review", data["repository"]["common_dir"], measures.review_order(data))
     return 0
 
 
 def cmd_trail(args):
     from orchestraty import events
-    from orchestraty.know import trail
+    from orchestraty.know import measures, trail
     lines = args.with_lines or (not args.json and sys.stdout.isatty())   # people's words: for a person, on a terminal
     try:
         try:
@@ -1134,6 +1137,7 @@ def cmd_trail(args):
         sys.stdout.write(json.dumps(data, indent=2) + "\n")
     else:
         sys.stdout.write(trail.render_story(data) if args.session is not None else trail.render(data))
+    measures.ran(State(), "trail")                        # counted in know.json, for orch stats
     return 0
 
 

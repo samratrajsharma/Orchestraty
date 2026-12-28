@@ -21,7 +21,12 @@ Each week counts:
   found again under another session, is not told twice either; the record does not count those;
 * labels given in it by verdict (a finding's latest), those of findings with a teammate's branch
   apart too, and reports of missed notes;
-* an estimate of the tokens the notes handed to agents cost: their characters / 4.
+* an estimate of the tokens the notes handed to agents cost: their characters / 4;
+* how the work reviewed and merged (``know``, know/measures.py): the branches merged in it, how many
+  of them merged in the order orch review or orch merge-plan last showed, the median and 90th
+  percentile time from ready to merged, the labels given and how many said false, the reports of
+  missed notes, and how often orch why and orch trail answered, as the state folder's know.json
+  counts them (never sent anywhere).
 
 The counts about teammates (``sessions.team``, ``notes.by_origin``, ``labels.team``) are there
 only where team sync was turned on or the record holds teammates' branches, so a solo user's
@@ -51,6 +56,7 @@ import time
 from orchestraty import __version__, config, sessionkinds
 from orchestraty.coordinator.record import Record
 from orchestraty.feedback import VERDICTS
+from orchestraty.know import measures
 
 STATS_SCHEMA = 1
 SUMMARY_SCHEMA = 1
@@ -229,6 +235,7 @@ def _week(n, start, end, rec, window_ns, team=False):
         "labels": {"total": len(latest), "by_verdict": _counts(latest.values(), VERDICTS)},
         "missed": sum(1 for row in rec["missed"] if lo <= row["ts"] < hi),
     }
+    out["know"] = measures.week(start, end, rec["merged"], rec["ledger"], latest, out["missed"])
     if team:                                                               # never by person
         out["sessions"]["team"] = sum(1 for s in live if s["agent"] == TEAM_AGENT)
         out["notes"]["by_origin"] = _counts((origin(x["finding_key"]) for x in made), ORIGINS)
@@ -242,7 +249,8 @@ def collect(state, days=7, now=None):
     now = time.time() if now is None else now
     cfg = config.load(state)
     window = max(1, cfg["acted_minutes"])
-    rec = {"sessions": {}, "findings": {}, "notes": [], "labels": [], "missed": [], "edits": {}, "noted": set()}
+    rec = {"sessions": {}, "findings": {}, "notes": [], "labels": [], "missed": [], "edits": {}, "noted": set(),
+           "merged": [], "ledger": measures.read(state)}
     if os.path.exists(state.record):
         record = Record(state.record, readonly=True)
         try:
@@ -253,6 +261,7 @@ def collect(state, days=7, now=None):
             rec["labels"] = record.labels()
             rec["missed"] = record.missed()
             rec["edits"] = _edits(record.edits(int((now - days * DAY) * NS)), rec["sessions"])
+            rec["merged"] = measures.branches(record)
         finally:
             record.close()
     team = bool(cfg["team"]) or any(s["agent"] == TEAM_AGENT for s in rec["sessions"].values())
@@ -290,7 +299,8 @@ def summary(data):
                                           "max": int(per_day["max"])},
                       "held_back": {k: int(notes["held_back"][k]) for k in HELD_BACK}},
             "labels": {"total": int(w["labels"]["total"]), "by_verdict": known(w["labels"]["by_verdict"], VERDICTS)},
-            "missed": int(w["missed"])})
+            "missed": int(w["missed"]),
+            "know": measures.summary(w["know"])})
         if team:
             weeks[-1]["notes"]["by_origin"] = known(notes["by_origin"], ORIGINS)
             weeks[-1]["labels"]["team"] = {"total": int(w["labels"]["team"]["total"]),
@@ -349,6 +359,7 @@ def render(data):
                   + (f"; on teammates' branches: {_some(w['labels']['team']['by_verdict'])}"
                      if w["labels"].get("team", {}).get("total") else ""),
                   f"  missed      {_plural(w['missed'], 'report')}",
+                  *measures.lines(w["know"]),
                   f"  tokens      ~{notes['tokens_estimate']} for the notes handed to agents (an estimate: "
                   "characters / 4)"]
     return "\n".join(lines) + "\n"
