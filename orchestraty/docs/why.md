@@ -23,7 +23,7 @@ For one finding, in this order:
 3. **The sessions.** The one that made the change and the one it affects, or the two it is about: each with its agent, its branch (named as `orch merge-order` names it), whether it is a session here, a cloud agent's branch or a teammate's, whether it is live, what it declared or claimed it would change while the finding held, its ticket, and its task line.
 4. **Where they meet.** Each call site as `file:line`, with the function it is in and whose copy it is in; for a caller left behind (O6), as the base commit has it. References only, never the code.
 5. **What happened since.** First seen; each note written for a session, taken by its hook, or withdrawn before it was taken; seen again after it had stopped holding; resolved; the together check's latest result for the two sessions, if one ran; the labels given.
-6. **What would settle it**, in one line: update these calls, or merge one branch first, in merge order's words; agree on one version, on a route's method and path, or on who changes what; a worktree of its own.
+6. **What would settle it**, in one line: update these calls, or merge one branch first, in merge order's words (once the branch that made the change is merged, that it is, and that the other needs the update before it merges); agree on one version, on a route's method and path, or on who changes what; a worktree of its own.
 7. **How to label it**, as `orch label` takes it.
 
 With no finding, each finding gets a short paragraph: its number, rule and strength, who changed what and where the other uses it, when it was first seen and what became of its notes, what would settle it, and its `orch label` line.

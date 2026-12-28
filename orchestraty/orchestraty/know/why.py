@@ -36,6 +36,7 @@ import time
 from orchestraty import feedback, gitio, mergeorder, sessionkinds, together as checking
 from orchestraty.coordinator.record import Record, repo_key, repo_name
 from orchestraty.delivery.notes import AGENTS, both_forms, printable
+from orchestraty.know import merges
 
 WHY_SCHEMA = 1
 MAX_SHOWN = 5                      # orch why with no argument: the newest open findings, at most this many
@@ -267,7 +268,7 @@ class _Facts:
     def __init__(self, record, state, now, with_lines, numbers):
         self.record, self.state, self.now, self.lines, self.numbers = record, state, now, with_lines, numbers
         self.repos = {r["id"]: r for r in record.repos()}
-        self._tables, self._rows, self._copies, self._checks = {}, {}, {}, None
+        self._tables, self._rows, self._copies, self._checks, self._merged = {}, {}, {}, None, None
         self.changes, self.notes, self.labels, self.back = {}, {}, {}, {}
 
     def has(self, table):
@@ -314,6 +315,13 @@ class _Facts:
             team = self.record.team_session(sid) if s and s["agent"] == sessionkinds.TEAM else None
             self._rows[sid] = (s, team)
         return self._rows[sid]
+
+    def merged(self, sid):
+        """Whether the record has the branch this session is on merged into the default branch."""
+        if self._merged is None:
+            self._merged = {key for key, got in merges.recorded(self.record).items() if merges.MERGED in got}
+        s, _ = self.rows(sid)
+        return bool(s) and (sid, s["branch"] or "") in self._merged
 
     def named(self, sid):
         """The session row as merge order names it: a teammate's branch with who works on it."""
@@ -567,6 +575,9 @@ class _Facts:
                         f"updating {uses} settles it.")
             hint = both_forms([str(r) for r in d.get("reasons") or []]) if rule == "O3" else None
             head = f"Update {uses} in {f['file']}" + (f" ({hint})" if hint else "") + "."
+            if self.merged(f["changer"]):                # merge order has nothing to say of it now
+                return (f"{head} {names.get(f['changer'], 'The branch that changed it')} is merged already: "
+                        f"{names.get(f['receiver'], 'the other branch')} needs this before it merges.")
             line = self.merge_line(f)
             return f"{head} Or {line}" if line else head
         if rule == "O6":

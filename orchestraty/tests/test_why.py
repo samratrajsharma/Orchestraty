@@ -218,6 +218,22 @@ def test_each_rule_is_explained_in_seven_parts(state, rule):
     assert "a note's text" not in text and "a note's text" not in json.dumps(e)      # never a note's text
 
 
+def test_once_the_branch_that_made_the_change_is_merged_it_says_so_not_merge_it_first(state):
+    t = fill(state)
+    o3, _ = explain(state, KEYS["O3"])
+    assert o3["settle"].endswith("Or merge feat-a first: feat-b uses charge in a.py, which feat-a changed.")
+    rec = Record(state.record)
+    with rec.transaction():                        # as the coordinator logs a squash merge of feat-a
+        rec.db.execute("INSERT INTO changes (ts, kind, session_id, finding_key, ref) VALUES (?, ?, ?, ?, NULL)",
+                       (t, "branch_merged", A, json.dumps({"branch": "feat-a", "commit": "f" * 40, "how": "squash",
+                                                          "into": "main"})))
+    rec.close()
+    o3, text = explain(state, KEYS["O3"])
+    assert o3["settle"] == ("Update these calls in c.py (passing it by position works with both forms). feat-a is "
+                            "merged already: feat-b needs this before it merges.")
+    assert "merge feat-a first" not in text
+
+
 def test_the_change_says_the_kind_the_contract_and_the_reasons(state):
     fill(state)
     e, text = explain(state, KEYS["O3"])
