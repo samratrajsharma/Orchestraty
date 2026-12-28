@@ -34,6 +34,7 @@ import bisect
 import calendar
 import json
 import os
+import re
 import time
 from datetime import datetime
 
@@ -78,8 +79,16 @@ def _ns(ns):
     return _iso(ns / NS) if ns is not None else None
 
 
+_ISO = re.compile(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)Z")
+
+
 def _seconds(iso):
-    return calendar.timegm(time.strptime(iso, "%Y-%m-%dT%H:%M:%SZ"))
+    """Seconds since the epoch of a time as _iso writes it, read without time.strptime: a long trail
+    reads tens of thousands, and strptime takes most of its time."""
+    m = _ISO.fullmatch(iso)
+    if m is None:
+        raise ValueError(f"not a UTC time: {iso!r}")
+    return calendar.timegm(tuple(int(x) for x in m.groups()) + (0, 0, 0))
 
 
 def _local(seconds):
@@ -207,7 +216,7 @@ class _Facts:
         self.branches = {}                                  # session id -> [(branch, {kind: (ts, detail)})]
         for (sid, branch), got in merges.recorded(record).items():
             self.branches.setdefault(sid, []).append((branch, got))
-        self._tables, self._findings, self._finding, self._grouped = {}, {}, {}, {}
+        self._tables, self._findings, self._finding, self._grouped, self._names = {}, {}, {}, {}, {}
 
     def has(self, table):
         if table not in self._tables:
@@ -215,8 +224,11 @@ class _Facts:
         return self._tables[table]
 
     def name(self, sid):
-        """A session as orch merge-order names it: its branch, a teammate's by person and branch."""
-        return mergeorder.name(self.named.get(sid), sid)
+        """A session as orch merge-order names it: its branch, a teammate's by person and branch
+        (each session's worked out once)."""
+        if sid not in self._names:
+            self._names[sid] = mergeorder.name(self.named.get(sid), sid)
+        return self._names[sid]
 
     # which sessions
     def span(self, s):

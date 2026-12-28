@@ -217,10 +217,17 @@ class Facts:
         self.labels = []        # (finding, verdict, seconds)
         self.missed = []        # (seconds, session id)
         self.plan = None        # the merge plan (know.mergeplan) when the digest is made; None: not read
+        self._names = {}        # id -> its name, once its session is read
 
     def name_of(self, sid):
-        """A session as orch merge-order names it: its branch, a teammate's by person and branch."""
-        return mergeorder.name(self.sessions.get(sid), sid)
+        """A session as orch merge-order names it: its branch, a teammate's by person and branch
+        (each session's worked out once)."""
+        name = self._names.get(sid)
+        if name is None:
+            name = mergeorder.name(self.sessions.get(sid), sid)
+            if sid in self.sessions:
+                self._names[sid] = name
+        return name
 
 
 def _read(state, cfg, w, now, only, numbered=True):
