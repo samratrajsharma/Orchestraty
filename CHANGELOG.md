@@ -2,11 +2,11 @@
 
 Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestraty`.
 
-## Unreleased
+## 0.4.0 (31 December 2026)
 
 Know what the agents did: why a note came, which branch to review first, the order to merge in, who made a line, and what happened while you were away, each answered from the record and git. None of it makes a network call or runs a model, and the same record and git give the same answer.
 
-After upgrading there is nothing to run: the background process restarts by itself with the new version, and the hook script is as it was. The record moves to a new schema the first time it starts, so an earlier version can't read it afterwards (see Changed).
+After upgrading from 0.3.x there is nothing to run: the background process restarts by itself with the new version, and the hook script is as it was. The record moves to a new schema the first time it starts, so an earlier version can't read it afterwards (see Changed). From a version before 0.3.0, run `orch init --agent all` once.
 
 ### Added
 
@@ -28,6 +28,10 @@ After upgrading there is nothing to run: the background process restarts by itse
 ### Changed
 
 - The record becomes schema 8 when the coordinator opens it. Schema 7 adds the commits each session made, by id and patch id, and schema 8 the commit ids teammates' records name; every row an earlier record holds stays as it was. After that, 0.3.x refuses the record with its "newer Orchestraty" message; to go back, move the record aside, with its `-wal` and `-shm` files.
+
+### Fixed
+
+- A new record appears only once its tables are in. Making it created the file first and the tables after, so `orch status` or `orch ui` reading at that moment could stop with "no such table: repos". It is now made whole beside its place and moved there.
 
 ## 0.3.2 (22 December 2026)
 
