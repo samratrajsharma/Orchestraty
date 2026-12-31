@@ -362,14 +362,18 @@ class _Walk:
         rc, out = _git(self.top, ["rev-parse", "-q", "--verify", f"{commit}:{path}"])
         return out.strip() if rc == 0 else ""
 
-    def _read(self, blobs):
+    def _read(self, blobs, ahead=False):
+        """Read `blobs` not read yet, CHUNK in one git cat-file; one that cannot be read is None (not
+        told). With `ahead`, a read ahead of the walk: a part that cannot be read is left unread, for
+        the walk to read each of its blobs alone when it comes to it."""
         wanted = [b for b in dict.fromkeys(blobs) if b and not _ZERO.match(b) and b not in self.bytes]
         for i in range(0, len(wanted), CHUNK):
             part = wanted[i:i + CHUNK]
             try:
                 self.bytes.update(read_blobs(self.top, part))
             except (RuntimeError, ValueError, OSError):
-                pass
+                if ahead:
+                    continue
             for b in part:
                 self.bytes.setdefault(b, None)               # not read: not told
 
@@ -436,9 +440,12 @@ class _Walk:
         tracked, path, start, changes = symbol, symbol.partition("::")[0], self.head, []
         while True:
             came_from = None
-            for commit, parent, ts, old, new in self.log(path, start):
+            logged = self.log(path, start)
+            for n, (commit, parent, ts, old, new) in enumerate(logged):
                 if self.walked >= MAX_WALK or (limit and len(changes) >= limit):
                     return changes, False
+                if n % CHUNK == 0:                          # the next commits' versions of the file, read together
+                    self._read([b for e in logged[n:n + CHUNK] for b in e[3:5]], ahead=True)
                 self.walked += 1
                 after, before = self.symbols(path, new), self.symbols(path, old)
                 if after is None or before is None:

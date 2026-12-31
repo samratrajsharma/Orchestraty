@@ -424,6 +424,52 @@ def test_a_functions_history_over_200_commits_in_under_5_seconds(state, git, tmp
     within_budget(measure)
 
 
+def long_history(git, top, count):
+    """A repository whose long.py has `count` commits, the signature of its target() changing every
+    10 of them."""
+    top.mkdir()
+    git(top, "init", "-q")
+    fast_import(top, [("long.py", f"def target(a, b{', c=1' if (c // 10) % 2 else ''}):\n    return a + {c}\n")
+                      for c in range(count)])
+    git(top, "reset", "-q", "--hard", "main")
+
+
+def test_a_functions_history_reads_the_versions_of_its_file_together(state, git, tmp_path, monkeypatch):
+    """The walk reads the versions of the function's file CHUNK in one git cat-file, not each in a
+    git process of its own: over 130 commits, 10 git processes in all, against 136 when it read
+    them one by one. Each takes tens of milliseconds to start on Windows."""
+    long_history(git, tmp_path / "long", 130)
+    ran, real = [], subprocess.Popen
+
+    class Spy(real):
+        def __init__(self, args, *rest, **options):
+            ran.append(" ".join(str(a) for a in args))
+            super().__init__(args, *rest, **options)
+    monkeypatch.setattr(subprocess, "Popen", Spy)
+    data = blame.collect(state, "long.py::target", here=str(tmp_path / "long"))
+    assert data["walked"] == 130 and data["complete"]
+    assert [c["change"] for c in data["changes"]] == ["signature"] * 12 + ["added"]
+    assert len(ran) <= 15, ran
+
+
+def test_versions_that_cannot_be_read_together_are_read_one_by_one(state, git, tmp_path, monkeypatch):
+    """When a read of several versions fails (git cat-file stops at an object it cannot give), the
+    walk reads each of them alone as it comes to it, and tells the same history."""
+    long_history(git, tmp_path / "long", 30)
+    want = blame.collect(state, "long.py::target", here=str(tmp_path / "long"))
+    real = blame.read_blobs
+
+    def only_alone(top, blobs):
+        if len(set(blobs)) > 1:
+            raise RuntimeError("unexpected git cat-file output")
+        return real(top, blobs)
+    monkeypatch.setattr(blame, "read_blobs", only_alone)
+    got = blame.collect(state, "long.py::target", here=str(tmp_path / "long"))
+    assert got["walked"] == want["walked"] == 30 and got["complete"]
+    assert got["changes"] == want["changes"]
+    assert [c["change"] for c in got["changes"]] == ["signature", "signature", "added"]
+
+
 # --------------------------------------------------------------------------------------- #
 # The user page
 # --------------------------------------------------------------------------------------- #
