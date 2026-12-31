@@ -357,6 +357,15 @@ def _overlap_line(f, names=None):
         how = d.get("how") or {}
         what = (f"{d.get('what') or f['symbol'] or f['file']}: "
                 + ", ".join(f"{how.get(s, 'declared')} by {_short(s)}" for s in f["sessions"]))
+    elif f["rule"] == "S1":
+        n = len(d.get("commits") or [])
+        how = ("removed" if d.get("kind") == "removed" else "moved" if d.get("kind") == "moved"
+               else "breaking change" if d.get("contract") == "breaking" else "change to review")
+        what = (f"{name} ({f['symbol'].split('::')[0]}): {how} in {n} commit{'s' if n != 1 else ''} of "
+                f"{_short(f['changer'])} that {_short(f['receiver'])}, built on it, does not have")
+    elif f["rule"] == "S2":
+        what = f"{_short(d.get('child', ''))} builds on {_short(d.get('parent', ''))}" + (
+            f" ({d['branch']} on {d['on']})" if d.get("branch") and d.get("on") else "")
     elif f["rule"] in ("O3", "O4"):
         how = "removed" if f["rule"] == "O4" else "breaking change"
         what = (f"{name} ({f['symbol'].split('::')[0]}): {how} in {_short(f['changer'])}, "

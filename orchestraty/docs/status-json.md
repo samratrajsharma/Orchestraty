@@ -130,12 +130,12 @@ A claim reserves a file, a folder or a Python function or class for one session:
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `key` | string | A stable key: the same overlap keeps it while it holds, and gets it again if it comes back. |
-| `rule` | string | `O1`, `O2`, `O3`, `O4`, `O5`, `O6`, `O7` or `W1` (below). |
+| `rule` | string | `O1`, `O2`, `O3`, `O4`, `O5`, `O6`, `O7`, `W1`, `S1` or `S2` (below; S1 and S2 are stacked work, [stacks.md](stacks.md)). |
 | `strength` | string | `strong`, `medium` or `weak`. |
-| `symbol` | string | The function or class it is about (for O5, the route's handler, `""` when not known); `""` for O1, W1, and O7 about a path. |
-| `file` | string (path) | The file it is about: the file both changed (O1), the function's file (O2, O6, O7), the file that uses the change (O3, O4), the file the route is declared in (O5), the file or folder both declared or claimed (O7); `""` for W1. |
-| `changer` | string | O3, O4, O6: the session whose change it is. `""` otherwise. |
-| `receiver` | string | O3, O4: the session that must hear first, whose file uses the change. `""` otherwise. |
+| `symbol` | string | The function or class it is about (for O5, the route's handler, `""` when not known); `""` for O1, W1, S2, and O7 about a path. |
+| `file` | string (path) | The file it is about: the file both changed (O1), the function's file (O2, O6, O7, S1), the file that uses the change (O3, O4), the file the route is declared in (O5), the file or folder both declared or claimed (O7); `""` for W1 and S2. |
+| `changer` | string | O3, O4, O6, S1: the session whose change it is (for S1, the branch the other builds on). `""` otherwise. |
+| `receiver` | string | O3, O4: the session that must hear first, whose file uses the change; S1: the session that builds on the other's branch. `""` otherwise. |
 | `sessions` | array of strings | Every session involved, sorted. |
 | `detail` | object | The rule's own fields, below. |
 
@@ -150,6 +150,8 @@ A claim reserves a file, a folder or a Python function or class for one session:
 | `O5` the same HTTP route | strong | `method` and `path`: the route both changed; `framework`: `fastapi`, `flask` or `django`; `changes`: `{session id: {kind, from, to, handler, file, line}}`, what each did to it: `kind` is `added`, `removed` or `changed`; for a change, `to` is the method and path it became, or `from` the one that became it (else `""`); `handler`, `file` and `line` say where the route is declared in that session's copy (in the base commit, for a removal) |
 | `O6` callers no session has updated | strong | `symbol`; `kind`; `reasons`; `left`: `[{symbol, file, lines}]`, the callers in the base commit that still use the old form |
 | `W1` two sessions with hooks in one worktree | medium | `worktree`: its top |
+| `S1` the branch a session builds on changed a contract its changes use | medium | `symbol`; `kind`; `contract` (`breaking` or `review`); `reasons`; `moved_to`; `commits`: the commits of the parent's branch that changed it, which the child's copy lacks, oldest first; `tip`: the parent's tip; `shared`: the newest commit both hold; `uses`: `[{symbol, lines}]`, the child's functions that use it, in files it is changing; `changes_it`: the child changes it too; `branch`: the parent's branch; `latent`: always `false` |
+| `S2` a branch builds on this one | weak | `parent` and `child`: the two sessions; `base`: the child's base commit, on the parent's branch; `branch` and `on`: the child's branch and the parent's |
 | `O7` the work two sessions declared or claimed overlaps | medium | `what`: the narrower of the two overlapping items, a path or `path::name`; `kind`: `path` or `symbol`; `how`: `{session id: "declared" or "claimed"}`, how each named it (`claimed` when it did both); `named`, only when a session named more than `what` (a claimed folder that holds a declared file): `{session id: {"kind", "path", "symbol"}}`, the item it named, of kind `path` or `symbol` when declared and `file`, `area` (a folder) or `symbol` when claimed |
 
 A latent finding is left out of `overlaps` unless `--all` is given.
@@ -261,7 +263,7 @@ What team sync does for the repository. It is read locally, from config.json, th
 | `blob` | string | The first seven hex digits of the policy's blob on the remote's default branch, as last fetched; `""` when none was read. |
 | `sync` | boolean | Whether the effective policy lets team sync run. |
 | `visibility` | string | `private`, `public`, or `""` when the policy does not say. |
-| `share` | object | What the effective policy shares: `claims`, `unpushed` and `activity` (booleans) and `task` (`none`, `ticket` or `confirmed`). |
+| `share` | object | What the effective policy shares: `claims`, `unpushed` and `activity` (booleans), `task` (`none`, `ticket` or `confirmed`) and `commits` (`none` or `pushed`). |
 | `widened` | boolean | Whether the policy in force allows more than the copy the person agreed to; `orch team on` reviews it. |
 | `why` | string | Why nothing is shared, or `""`. |
 | `fix` | string | What to do about it, or `""`. |
@@ -397,3 +399,4 @@ The record this machine would send its teammates for the repository now, exactly
 | `record` | object or null | The same record, parsed: format 1 of `record.json`. |
 | `withheld` | list | One object a withheld item: its `field` (such as `sessions[].branch`) and the `rule` that withheld it (a scanner rule such as `github-token`, `grammar`, `deny-path` or `deny-word`). Never the value. |
 | `held` | string | Why the whole record is held back (`final scan` when the scan of its bytes found what an earlier step should have withheld), or "" when it is not. |
+| `commits` | list | Under `share.commits: pushed`, one object a session whose commits would go: its record `session` id, its `branch`, the commit `ids`, the newest first, and how many `more` it has than a record holds (50 at most). Empty otherwise. |

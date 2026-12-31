@@ -5,18 +5,20 @@ projection of this machine's sessions, in this order:
 
 1. **Projection.** ``Projection`` and ``SessionFacts`` are closed sets of named fields. There is
    no field for a path outside the repository, a worktree, a host name, a prompt, a transcript,
-   a note, an email or a commit message, nor for the agent's own session id: a session goes under
-   the opaque id its device gives it.
+   a note, an email, a commit message or a diff, nor for the agent's own session id: a session
+   goes under the opaque id its device gives it.
 2. **Policy.** What the effective policy does not share is dropped. A session on a branch it
-   does not share, or on no branch, is left out whole: not even its existence is shared.
+   does not share, or on no branch, is left out whole: not even its existence is shared. Its
+   commits go only under share.commits: pushed, and only for a session whose branch the remote has.
 3. **Grammar.** Each field must follow its grammar (``team.grammar``), or its item is withheld.
 4. **Deny.** A path that the built-in list or deny.paths names, and any text with a deny word,
    is withheld with its item.
 5. **The secret scanner.** A hit withholds the smallest item that still means something: the
    session for its branch, a file and its functions for a path, a function for its name or a
-   reason, and the ticket, the line or the claim for theirs.
+   reason, a commit for its ids, and the ticket, the line or the claim for theirs.
 6. **Limits.** At most 32 sessions, 20 claims each, 300 files and 300 functions of unpushed work
-   (what is cut is counted in ``more``), 3 reasons a function, and 256 KiB in all.
+   and 50 commits each, the newest (what is cut is counted in ``more``), 3 reasons a function, and
+   256 KiB in all.
 7. **The bytes, once more.** The whole record is scanned again. A hit there means an earlier
    step has a bug, so the record is held, and the log names the rule only.
 
@@ -65,6 +67,7 @@ class SessionFacts:
     line: str = ""              # only a task line its author confirmed
     claims: tuple = ()          # recordfile.Claim
     work: recordfile.Work = None    # committed but unpushed work, when nothing of the branch is pushed
+    commits: recordfile.Commits = None  # its commits the remote has, the newest first (share.commits: pushed)
 
 
 @dataclass(frozen=True)
@@ -239,9 +242,12 @@ class _Gate:
         work = None
         if s.work is not None and pushed is None and (pol is None or pol.unpushed):
             work = self.work(s.work)
+        commits = None
+        if s.commits is not None and pushed is not None and (pol is None or pol.commits == "pushed"):
+            commits = self.commits(s.commits)
         return recordfile.Entry(s.id, agent, s.state, self.time(s.started, "sessions[].started"),
                                 self.time(s.last_seen, "sessions[].last_seen"), self.time(s.ended, "sessions[].ended"),
-                                turn, s.branch, s.base, pushed, ticket, line, claims, work)
+                                turn, s.branch, s.base, pushed, ticket, line, claims, work, commits)
 
     def claim(self, c):
         field = "sessions[].claims[]"
@@ -298,6 +304,28 @@ class _Gate:
         if self.strict and (more_files, more_symbols) != (w.more_files, w.more_symbols):
             raise SealError("sessions[].work is over its limits")
         return recordfile.Work(w.tip, tuple(files), tuple(symbols), more_files, more_symbols)
+
+    def commits(self, c):
+        """A session's commits the remote has. Each commit id and patch id goes through the grammar
+        and the scanner, as any sha does: a pair with either failing is withheld, and the others
+        go, the newest MAX_COMMITS of them, the rest counted in more."""
+        field = "sessions[].commits.ids[]"
+        kept = []
+        for pair in c.ids:
+            commit, patch = pair if isinstance(pair, tuple) and len(pair) == 2 else (pair, "")
+            if not self.keep(commit, "sha", field):
+                continue
+            if patch != "" and not self.keep(patch, "sha", field):
+                continue
+            kept.append((commit, patch))
+        more = c.more if isinstance(c.more, int) and not isinstance(c.more, bool) and c.more >= 0 else 0
+        more = self.mend(more == c.more, "sessions[].commits.more", more, more)
+        if len(kept) > recordfile.MAX_COMMITS:
+            if self.strict:
+                raise SealError("sessions[].commits is over its limit")
+            more += len(kept) - recordfile.MAX_COMMITS
+            kept = kept[:recordfile.MAX_COMMITS]
+        return recordfile.Commits(tuple(kept), more)
 
     def symbol(self, s):
         field = "sessions[].work.symbols[]"
@@ -361,8 +389,8 @@ def _keep_sessions(entries):
 
 
 def _fit(record):
-    """(record, bytes) within 256 KiB: unpushed functions go first, then files, then claims,
-    then the least recent sessions."""
+    """(record, bytes) within 256 KiB: unpushed functions go first, then files, then claims, then
+    the oldest commits, then the least recent sessions."""
     while True:
         try:
             return record, recordfile.dumps(record)
@@ -374,8 +402,9 @@ def _fit(record):
 
 def _smaller(record):
     sessions = list(record.sessions)
-    sizes = [(len(e.work.symbols) if e.work else 0, len(e.work.files) if e.work else 0, len(e.claims)) for e in sessions]
-    for part in range(3):
+    sizes = [(len(e.work.symbols) if e.work else 0, len(e.work.files) if e.work else 0, len(e.claims),
+              len(e.commits.ids) if e.commits else 0) for e in sessions]
+    for part in range(4):
         i = max(range(len(sessions)), key=lambda k: sizes[k][part])
         n = sizes[i][part]
         if n:
@@ -388,8 +417,10 @@ def _smaller(record):
                 paths = {p for p, _ in kept}
                 e = replace(e, work=replace(e.work, files=kept, more_files=e.work.more_files + n - keep,
                                             symbols=tuple(s for s in e.work.symbols if s.file in paths)))
-            else:
+            elif part == 2:
                 e = replace(e, claims=e.claims[:keep])
+            else:                                        # the newest commits stay
+                e = replace(e, commits=replace(e.commits, ids=e.commits.ids[:keep], more=e.commits.more + n - keep))
             sessions[i] = e
             return replace(record, sessions=tuple(sessions))
     return replace(record, sessions=tuple(sessions[:-1]))

@@ -382,7 +382,8 @@ def _team_config(state, cfg, common_dir):
     except (gitio.GitError, remote.ShadowBroken, people.Error):
         folks = None
     return {"remote": chosen["remote"], "enabled": off is None, "visibility": active.visibility,
-            "share": {"claims": active.claims, "task": active.task, "unpushed": active.unpushed, "activity": active.activity},
+            "share": {"claims": active.claims, "task": active.task, "unpushed": active.unpushed, "activity": active.activity,
+                      "commits": active.commits},
             "people": sorted(p.handle for p in folks or ()), "unlisted": active.unlisted, "reason": off[0] if off else ""}
 
 

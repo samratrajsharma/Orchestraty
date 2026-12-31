@@ -1,0 +1,15 @@
+/* orch ui: a finding's Why and a session's timeline (know-why-trail.js), in app.css's design: its
+   colours, its one typeface and weight, its cards, steps, files and feed. Only the layout these
+   two sections need is here. */
+.kwt-block { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.kwt-block + .kwt-block { padding-top: 16px; border-top: 1px solid var(--line); }
+.kwt-block ul { margin: 0; padding-left: 20px; }
+.kwt-block .files { margin: 0 -24px; }
+.kwt-sessions { display: flex; flex-direction: column; gap: 8px; }
+.kwt-session { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.kwt-timeline .item { grid-template-columns: 136px 24px minmax(0, 1fr); }
+.kwt-timeline .item a { overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .kwt-timeline .item { grid-template-columns: 104px minmax(0, 1fr); }
+  .kwt-timeline .item .kind { display: none; }
+}

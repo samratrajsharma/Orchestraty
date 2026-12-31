@@ -499,7 +499,8 @@ def test_team_settings_show_the_effective_policy_per_repository(srv, team_scene)
     matching, local = json.loads(body)["repos"]
     assert matching["common_dir"] == common and "team" not in local
     assert matching["team"] == {"remote": "origin", "enabled": True, "visibility": "private",
-                                "share": {"claims": True, "task": "ticket", "unpushed": False, "activity": True},
+                                "share": {"claims": True, "task": "ticket", "unpushed": False, "activity": True,
+                                          "commits": "none"},
                                 "people": ["alice", "bob"], "unlisted": "refuse", "reason": ""}
     assert b"@example.com" not in body and b"private-phrase" not in body
 
@@ -638,7 +639,8 @@ def test_the_page_refers_only_to_its_own_files():
     parser = _Refs()
     parser.feed(page)
     files = [v for tag, v in parser.refs if not v.startswith("#")]
-    assert sorted(files) == ["/app.css", "/app.js", "/favicon.svg"]
+    assert sorted(files) == ["/app.css", "/app.js", "/favicon.svg", "/know-plans.css", "/know-plans.js",
+                             "/know-why-trail.css", "/know-why-trail.js"]
     for ref in files:
         assert ref in ui_server.STATIC and (STATIC / ui_server.STATIC[ref][0]).is_file()
     assert "<style" not in page and " style=" not in page and "<script>" not in page        # nothing inline

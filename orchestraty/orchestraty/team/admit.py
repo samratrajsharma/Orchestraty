@@ -18,7 +18,8 @@ tree is the one file record.json, no larger than 256 KiB (checked before it is r
 5. **Time.** Times later than now become now (a claim may end up to a day ahead): they are shown,
    while liveness runs on this machine's clock.
 6. **This machine's own policy**, again: what it does not share is dropped and counted as
-   ``policy:<field>``, such as a task line under ``task: ticket`` or a session on a never branch.
+   ``policy:<field>``, such as a task line under ``task: ticket``, a session on a never branch, or
+   a session's commits unless it says ``commits: pushed`` (and the session's branch is pushed).
 7. **Existence.** A claim on a path that is neither at the session's tip nor on the default
    branch is dropped.
 
@@ -231,6 +232,10 @@ class _Grammar:
         for c in e.claims:
             self.claim(c)
         work = None if e.work is None else self.work(e.work)
+        if e.commits is not None:
+            for commit, patch in e.commits.ids:
+                _need(grammar.sha(commit) and grammar.patch(patch), f + "commits.ids[]")
+            _need(e.commits.more >= 0, f + "commits.more")
         agent = e.agent if grammar.enum("agent", e.agent) else "other"
         return replace(e, agent=agent, work=work)
 
@@ -356,6 +361,9 @@ class _Policy:
                 changes["work"] = None
             else:
                 changes["work"] = self.work(e.work)
+        if e.commits is not None and (pol.commits != "pushed" or e.pushed is None):
+            self.drop("commits")
+            changes["commits"] = None
         return replace(e, **changes)
 
     def denied(self, path, text):

@@ -20,9 +20,11 @@ The API answers in JSON, always with a ``schema`` number:
 | GET /api/sessions/<id>                       | a session, its changes, notes, last events and push line   |
 | GET /api/findings?state=open|resolved|all    | the findings, with their detail and notes                  |
 | GET /api/findings/<key>                      | one finding                                                |
+| GET /api/why/<key>, GET /api/trail?session=  | a finding's why and a session's timeline (ui/know.py)      |
 | GET /api/notes?session=&kind=&state=         | the notes, with time to awareness and its median           |
 | GET /api/push                                | the push lines, with their worktree and session            |
 | GET /api/health                              | the coordinator, the record and the state folder           |
+| GET /api/review, /api/merge-plan, /api/digest | orch review, orch merge-plan, orch digest (ui/plans.py)    |
 | GET /api/config, POST /api/config            | the switches and watched repositories; set steer or wake   |
 | POST /api/label                              | the user's verdict on a finding, as orch label gives it    |
 | POST /api/claims, POST /api/release          | claim a file, folder or function for a session; end a claim|
@@ -61,7 +63,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from orchestraty import __version__
 from orchestraty.paths import State
-from orchestraty.ui import data
+from orchestraty.ui import data, know, plans
 
 CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'")
@@ -71,10 +73,14 @@ STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/app.css": ("app.css", "text/css; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+          "/know-why-trail.css": ("know-why-trail.css", "text/css; charset=utf-8"),
+          "/know-why-trail.js": ("know-why-trail.js", "text/javascript; charset=utf-8"),
           "/mark.svg": ("mark.svg", "image/svg+xml"),
           "/favicon.svg": ("favicon.svg", "image/svg+xml"),
           "/DoppioOne-Regular.woff2": ("DoppioOne-Regular.woff2", "font/woff2"),
-          "/DoppioOne-OFL.txt": ("DoppioOne-OFL.txt", "text/plain; charset=utf-8")}
+          "/DoppioOne-OFL.txt": ("DoppioOne-OFL.txt", "text/plain; charset=utf-8"),
+          "/know-plans.css": ("know-plans.css", "text/css; charset=utf-8"),
+          "/know-plans.js": ("know-plans.js", "text/javascript; charset=utf-8")}
 JSON_TYPE = "application/json; charset=utf-8"
 TEXT_TYPE = "text/plain; charset=utf-8"
 MAX_BODY = 4096
@@ -459,6 +465,10 @@ class Handler(BaseHTTPRequestHandler):
             return 200, data.findings_payload(state, arg("state", tuple(data.FINDING_STATES)) or "open")
         if path.startswith("/api/findings/"):
             return found(data.finding_payload(state, unquote(path[len("/api/findings/"):])), "finding")
+        if path.startswith("/api/why/"):                              # ui/know.py: a finding's why
+            return know.why_answer(state, unquote(path[len("/api/why/"):]))
+        if path == "/api/trail":                                      # ui/know.py: a session's timeline
+            return know.trail_answer(state, query)
         if path == "/api/notes":
             return 200, data.notes_payload(state, session=arg("session"), kind=arg("kind", data.NOTE_KINDS),
                                            note_state=arg("state", data.NOTE_STATES))
@@ -468,6 +478,12 @@ class Handler(BaseHTTPRequestHandler):
             return 200, data.health_payload(state, demo=demo)
         if path == "/api/config":
             return 200, data.config_payload(state)
+        if path == "/api/review":                                     # ui/plans.py: orch review
+            return plans.review_answer(state)
+        if path == "/api/merge-plan":                                 # ui/plans.py: orch merge-plan
+            return plans.plan_answer(state)
+        if path == "/api/digest":                                     # ui/plans.py: orch digest --day
+            return plans.digest_answer(state, query)
         if path == "/api/demo":
             return (200, self.server.demo.payload()) if demo else (404, _err("not a demo: run orch ui --demo"))
         if path == "/api/rescan":

@@ -172,7 +172,8 @@ def test_narrowing_applies_at_once():
 def test_unknown_share_key_grants_nothing():
     grants = p(BASE.replace("  task: ticket", "  task: ticket\n  telemetry: true"))
     assert grants.sync_on() and grants.ignored == ("share.telemetry",) and not hasattr(grants, "telemetry")
-    assert grants.normalised()["share"] == {"claims": False, "task": "ticket", "unpushed": False, "activity": False}
+    assert grants.normalised()["share"] == {"claims": False, "task": "ticket", "unpushed": False, "activity": False,
+                                            "commits": "none"}
 
 
 def test_unknown_deny_kind_or_signatures_require_turns_sync_off():

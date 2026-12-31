@@ -2,6 +2,37 @@
 
 Notable changes to Orchestraty. The first release is 0.1.0, on PyPI as `orchestraty`.
 
+## 0.4.0 (31 December 2026)
+
+Know what the agents did: why a note came, which branch to review first, the order to merge in, who made a line, and what happened while you were away, each answered from the record and git. None of it makes a network call or runs a model, and the same record and git give the same answer.
+
+After upgrading from 0.3.x there is nothing to run: the background process restarts by itself with the new version, and the hook script is as it was. The record moves to a new schema the first time it starts, so an earlier version can't read it afterwards (see Changed). From a version before 0.3.0, run `orch init --agent all` once.
+
+### Added
+
+- `orch why`: the evidence behind a finding, from what the record holds: its rule and why it has its strength, the change, the sessions, where they meet, what happened since, what would settle it, and how to label it. With no finding, the newest open findings of the repository you are in.
+- `orch review`: a repository's open branches (the sessions' own, cloud agents' and teammates'), the one to review first at the top, each with the facts behind its place: its breaking changes and how many places call them, the changed functions no test calls, the findings it shares with other branches, its size, and the branches built on it.
+- `orch merge-plan`: the order to merge the open branches in, by steps, with the check to run after each and the branches to update before they merge. A branch built on another comes after it, one that changes what another uses comes before it, and two that each need the other are one step. It advises; it never merges.
+- `orch brief`: a branch's summary for its pull request, in Markdown under 40 lines: its place in the merge plan, the sessions that made its commits, what it changes, its overlaps with the other open branches and how each was settled, and what is still open. It prints; it posts nothing.
+- `orch blame`: lines, or a function's contract changes, back to the session, agent and branch that made them, also after a rebase, a cherry-pick or a squash merge.
+- `orch trail`: what each session of a repository did in the last 24 hours, or since a time you give; `orch trail --session` tells one session's story in time order.
+- `orch digest`: one summary of a day in every watched repository: the sessions, their commits, the branches merged, the overlaps found, the notes delivered and acted on, the risks still open, and the merge plan. With `orch config digest on`, the background process writes the day before's to `digests/` in the state folder each day, and keeps the last 30.
+- Stacked work: a session that builds on another's unmerged branch hears when that branch moves on and changes the contract of a function it uses or changes (S1, medium), and the branch it builds on shows that it has a child (S2, weak). It is on by default; `orch config stacks off` stops it.
+- `orch events` logs when each session's branch was first ready (pushed, its session ended, or first seen) and when its work reached the default branch, and how: a merge commit, a fast-forward, a squash or a rebase (`branch_ready` and `branch_merged`).
+- `orch stats` says, week by week, how many branches merged and how many of them in the order `orch review` or `orch merge-plan` last showed, the median and 90th percentile time from ready to merged, the labels given and how many said false, and how often `orch why` and `orch trail` answered. The orders shown and those answers' times stay in `know.json` in the state folder, and `--summary` keeps the counts only.
+- Three MCP tools give an agent what these commands give you: `why`, the evidence behind a note it got; `provenance`, who changed a line or a function lately and what it caused; and `branch_brief`, the brief of its own branch. Names in them are cleaned as notes clean them, and they carry no task line, note text or label reason.
+- The dashboard shows why a finding holds and each session's trail, and has Review, Merge plan and Digest views, in the commands' own words.
+- `share.commits: pushed` in a team policy adds the ids of each session's commits the remote has to each teammate's record, so `orch blame` and `orch brief` name the teammate's session behind a commit, also once their branch is merged or deleted. It is `none` by default, and each teammate agrees again before it widens what they share.
+- A guide, `orchestraty/docs/know.md`: each of these commands, the question it answers, and an example.
+
+### Changed
+
+- The record becomes schema 8 when the coordinator opens it. Schema 7 adds the commits each session made, by id and patch id, and schema 8 the commit ids teammates' records name; every row an earlier record holds stays as it was. After that, 0.3.x refuses the record with its "newer Orchestraty" message; to go back, move the record aside, with its `-wal` and `-shm` files.
+
+### Fixed
+
+- A new record appears only once its tables are in. Making it created the file first and the tables after, so `orch status` or `orch ui` reading at that moment could stop with "no such table: repos". It is now made whole beside its place and moved there.
+
 ## 0.3.2 (22 December 2026)
 
 Fixes found by the weekly test run and in use.

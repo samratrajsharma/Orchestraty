@@ -13,6 +13,10 @@ machine sent (``team_sent``), a value held back from one (``team_withheld``: its
 rule that caught it, never the value) and a teammate's record that was not admitted
 (``team_dropped``: whose, and why).
 
+It also says when a session's branch was ready (``branch_ready``: pushed, its session ended, or
+first seen, for a cloud agent's or a teammate's branch) and when its work reached the default
+branch (``branch_merged``, and how), as ``know.merges`` finds them.
+
 ``--json`` prints one JSON object per line, with ``schema``: fields are only added within a
 schema number. The text of a note and a declaration's task line are never part of an event.
 """
@@ -25,12 +29,14 @@ import time
 from orchestraty.claims import describe, from_note_key
 from orchestraty.delivery.notes import printable
 from orchestraty.coordinator.record import Record
+from orchestraty.know import merges
 
 EVENTS_SCHEMA = 1
 NS = 1_000_000_000
 KINDS = ("session_started", "session_ended", "finding_opened", "finding_resolved", "note_written",
          "note_delivered", "note_withdrawn", "declared", "claimed", "claim_ended")
 TEAM_KINDS = ("team_sent", "team_withheld", "team_dropped")        # record schema 6: teammates' records
+BRANCH_KINDS = merges.KINDS                                           # a session's branch ready, and merged
 _DURATION = re.compile(r"^(\d+)([smhd])$")
 _UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 
@@ -122,6 +128,12 @@ def event(record, change, declared=None):
         out["withheld"] = change["ref"]
         if r:
             out.update(field=r["field"], rule=r["rule"])
+    elif kind in BRANCH_KINDS:
+        s = record.session(change["session_id"])
+        if s:
+            out.update(agent=s["agent"], worktree=s["worktree"])
+        d = merges.detail(change)
+        out.update({k: d[k] for k in ("branch", "commit", "how", "into") if isinstance(d.get(k), str)})
     elif kind == "team_dropped":
         r = record.team_writer_row(change["ref"]) if change["ref"] is not None else None
         if r:
@@ -177,6 +189,9 @@ def render(e):
         what = f"#{e['withheld']} {e.get('field', '?')} ({e.get('rule', '?')})"
     elif e["event"] == "team_dropped":
         what = f"{e.get('person', '?')} on {e.get('device', '?')}: {e.get('why') or 'dropped'}"
+    elif e["event"] in BRANCH_KINDS:
+        what = f"{sid} {e.get('branch', '?')}" + (f" into {e['into']}" if e.get("into") else "")
+        what += (f" ({e['how']})" if e.get("how") else "") + (f" at {e['commit'][:12]}" if e.get("commit") else "")
     else:
         names = f" ({', '.join(x.split('::')[-1] for x in e['symbols'])})" if e.get("symbols") else ""
         until = f" until {_local(e['until'], '%H:%M')}" if e.get("until") else ""

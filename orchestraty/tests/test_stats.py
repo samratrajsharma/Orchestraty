@@ -213,7 +213,9 @@ def test_the_summary_holds_no_identifiers(state, capsys):
                   "by_strength",
                   "latent", "notes", "made", "by_kind", "by_state", "delivered", "awareness_ms", "measured", "median",
                   "p90", "acted_on", "findings_acted_on", "tokens_estimate", "labels", "by_verdict", "missed",
-                  "per_session_day", "session_days", "mean", "max", "held_back"} | set(stats.HELD_BACK)
+                  "per_session_day", "session_days", "mean", "max", "held_back",
+                  "know", "merged", "ordered", "in_order", "ready_to_merged_s", "given", "runs", "why", "trail"}
+               | set(stats.HELD_BACK)
                | {summary["version"]})
     assert set(strings) <= allowed
 

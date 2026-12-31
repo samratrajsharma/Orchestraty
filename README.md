@@ -128,6 +128,8 @@ Mostly nothing. Notes go to the agents, not to you, and only when one session's 
 | A breaking change whose callers no session has updated | Strong | The changing session, at the end of its turn; you, in the push line |
 | Two sessions working in one folder instead of separate worktrees | Medium | Both agents, once: use a worktree |
 | Two sessions that claimed the same file or function, with `orch claim` or by an agent asking through MCP | Medium | Both agents, once, with their next step |
+| A session builds on another's unmerged branch, and that branch moves on and changes a function the session uses or changes | Medium | The session building on it, with its next step: update from that branch first |
+| Another session builds on this session's unmerged branch | Weak | Nobody is interrupted; it shows in `orch status` |
 
 Each session hears about a finding once, and a weak overlap never interrupts anyone: see [the silence rule](https://github.com/samratrajsharma/Orchestraty/blob/main/docs/rules.md#the-silence-rule).
 
@@ -139,6 +141,8 @@ Your teammates' agents can break your agents' work too. With team sync on, your 
 2. Each teammate runs `orch team on` in their own clone. It shows what would be shared and who could read it, and asks first.
 3. Work and push as usual. When a teammate's pushed change breaks something your agent is using, your agent gets a note that names the teammate and their branch.
 
+With `share.commits: pushed` in the policy, each teammate's record also carries the ids of their sessions' commits the remote has, so `orch blame` and `orch brief` name the teammate's session behind a commit, also once their branch is merged or deleted.
+
 It goes through your repository's own git remote: no server, and no account. What is shared is a small record, such as which branches have agent sessions on them, never your code, prompts or uncommitted work. `orch team preview` shows the exact record before anything is sent. It is tested through GitHub, with two machines simulated on one computer; for GitLab, Bitbucket, Azure DevOps and others, see [other git hosts](https://github.com/samratrajsharma/Orchestraty/blob/main/orchestraty/docs/git-hosts.md).
 
 ## Commands
@@ -149,17 +153,22 @@ It goes through your repository's own git remote: no server, and no account. Wha
 | `orch status`, `orch ui` | The sessions and their overlaps, in the terminal or in your browser (this computer only) |
 | `orch claim`, `orch claims`, `orch release` | Reserve a file, folder or function for one session; the others hear before they edit it |
 | `orch merge-order` | Which branch to merge first, when one uses another's change |
+| `orch why` | Why a note came: the evidence, what happened since and what would settle it |
+| `orch review`, `orch merge-plan` | Which open branch to review first, and the order to merge them all in, with the check after each step |
+| `orch brief` | A branch's summary for its pull request, with its place in the merge plan |
+| `orch blame` | Which session, agent and branch made a line, or changed a function's contract |
+| `orch trail`, `orch digest` | What each agent did, session by session, and one summary of the day |
 | `orch handoff`, `orch resume` | Package a session's work, and start an agent on it in a new worktree |
 | `orch together on` | Run your tests on two overlapping sessions' work merged, and tell both if it fails together (opt-in) |
 | `orch ts on` | TypeScript contracts (opt-in; its notes say they are heuristic) |
-| `orch mcp --config claude` | Let agents ask before they edit: who else is changing this file? |
+| `orch mcp --config claude` | Let agents ask before they edit: who else is changing this file? And why a note came, who made a line, and their branch's brief |
 | `orch team on` | Share with your team through git, and hear about their branches (opt-in) |
 | `orch remote on` | Include cloud agents' branches (opt-in; it only fetches) |
 | `orch config steer on`, `orch config wake on` | Stop an edit on a strong note, or wake an idle session with it (opt-in) |
 | `orch findings`, `orch label`, `orch missed`, `orch stats`, `orch feedback` | Tell us how it went |
 | `orch restore`, `orch uninstall` | Take the hooks out, or everything |
 
-Every command is described in [the main package's README](https://github.com/samratrajsharma/Orchestraty/blob/main/orchestraty/README.md).
+Every command is described in [the main package's README](https://github.com/samratrajsharma/Orchestraty/blob/main/orchestraty/README.md); [the guide](https://github.com/samratrajsharma/Orchestraty/blob/main/orchestraty/docs/know.md) shows what `orch why`, `orch review`, `orch merge-plan`, `orch brief`, `orch blame`, `orch trail` and `orch digest` answer, with an example of each.
 
 ## Agents
 

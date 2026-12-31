@@ -120,6 +120,37 @@ def test_the_json_docs_name_every_field(state, repo, git, tmp_path):
         assert f"`{key}`" in page, key
 
 
+def test_the_branch_events_are_documented(state, repo, git, tmp_path):
+    """branch_ready and branch_merged, each with a row, and every field and how they give named."""
+    from orchestraty.know import merges
+    config.watch(state, str(repo / ".git"))
+    wt = tmp_path / "wt"
+    git(repo, "worktree", "add", "-q", "-b", "feat", str(wt))
+    spool_event(state.root, "A", "SessionStart", wt)
+    c = cmain.Coordinator(state)
+    try:
+        settle(c)
+        (wt / "c.py").write_text("x = 1\n", encoding="utf-8")
+        git(wt, "add", "c.py")
+        git(wt, "commit", "-q", "-m", "work")
+        settle(c)
+        git(repo, "merge", "-q", "--no-ff", "-m", "merged", "feat")
+        settle(c)
+    finally:
+        c.close()
+    out = io.StringIO()
+    events.run(state, out, as_json=True)
+    got = [e for e in map(json.loads, out.getvalue().splitlines()) if e["event"] in events.BRANCH_KINDS]
+    assert [(e["event"], e["how"]) for e in got] == [("branch_ready", "merged"), ("branch_merged", "merge")]
+    page = (DOCS / "events-json.md").read_text(encoding="utf-8")
+    for kind in events.BRANCH_KINDS:
+        assert f"| `{kind}` |" in page
+    for key in sorted({k for e in got for k in e}):
+        assert f"`{key}`" in page, key
+    for how in merges.READY_HOW + merges.MERGED_HOW:
+        assert f"`{how}`" in page, how
+
+
 def test_the_team_block_is_documented_both_ways(state, repo, git, tmp_path, monkeypatch):
     """The team block's fields, each named in status-json.md and none named there that it lacks."""
     from test_team_cli import PEOPLE, POLICY

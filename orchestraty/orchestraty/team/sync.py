@@ -27,6 +27,7 @@ from collections import namedtuple
 
 from orchestraty import config, feedback, gitio, remote, team
 from orchestraty.team import admit, commands, identity, people, probe, pushwatch, recordfile, seal, store, teamfile, view
+from orchestraty.team import commits as teamcommits
 
 NS = 1_000_000_000
 PUSH_SETTLE_SECONDS = 3             # after a push, before the record goes: git push --all may go on
@@ -400,9 +401,9 @@ class TeamSync:
     def records(self, record, common_dir, remote_name, now):
         """[(person, device, Tip, Admitted)] of the writers last fetched, this device left out,
         through the incoming gate. Records are read again only when a tip, the policy or the
-        people file changed; each writer's row in team_writers is kept then, and the row of one
-        whose record is no longer on the remote says gone, so that it is not listed and its seq
-        still holds. No network."""
+        people file changed; each writer's row in team_writers is kept then, with the commits
+        their records name (team.commits), and the row of one whose record is no longer on the
+        remote says gone, so that it is not listed and its seq still holds. No network."""
         shadow = remote.Shadow(self.state, common_dir)
         gate = self._gate(shadow, common_dir, remote_name)
         if gate is None:
@@ -417,7 +418,9 @@ class TeamSync:
         previous = {key: w for key, w in rows.items() if w["seq"]}
         out = self._admitted(shadow, common_dir, remote_name, now, previous, refs)
         stores = self._stores.get(common_dir, {})
+        me = gate[3].person
         with record.transaction():
+            teamcommits.keep(record, repo_id, common_dir, remote_name, me, out, now)
             for person, device, tip, verdict in out:
                 key = (person, device)
                 row = admit.writer_row(repo_id, remote_name, person, device, tip, verdict, now / NS,

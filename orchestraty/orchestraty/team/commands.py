@@ -39,6 +39,7 @@ share:
   task: ticket            # none, ticket or confirmed: confirmed also shares lines their authors confirm
   unpushed: false         # committed but unpushed work: its files and functions
   activity: false         # whether a session's agent is working or idle
+  commits: none           # none or pushed: pushed also shares the ids of each session's commits the remote has
 tickets:
   keys: []                # ticket keys, such as [PAY, OPS] for PAY-123 and OPS-7
   issues: false           # #123 and GH-123
@@ -144,6 +145,7 @@ def _share_words(eff):
     (yes if eff.task == "confirmed" else no).append("task lines")
     (yes if eff.unpushed else no).append("unpushed work")
     (yes if eff.activity else no).append("activity")
+    (yes if eff.commits == "pushed" else no).append("commit ids")
     return yes, no
 
 
@@ -260,6 +262,9 @@ def _describe(state, remote_name, url, eff, me, widened, agreed_before, already_
         print("  - the files and functions of its committed but unpushed work")
     if eff.activity:
         print("  - whether its agent is working or idle")
+    if eff.commits == "pushed":
+        print("  - the ids of its commits the remote has, with their patch ids, so teammates can name the session "
+              "behind them")
     print("  Not: " + ", ".join(no + ["prompts", "transcripts", "file contents", "paths outside the repository",
                                       "host names", "commit messages"]) + ".")
     ref = f"refs/orchestraty/{me.person}/{device.id if device else '<this device>'}"
@@ -464,16 +469,25 @@ def preview(state, args, confirm):
     info = _watched(state, args)
     sealed = sealed_now(state, info["common_dir"], time.time())
     withheld = [{"field": w.field, "rule": w.rule} for w in sealed.withheld]
+    named = [e for e in sealed.record.sessions if e.commits is not None] if sealed.data else []
     if args.json:
         data = sealed.data.decode("ascii") if sealed.data else None
         print(json.dumps({"schema": 1, "bytes": data, "record": json.loads(data) if data else None,
-                          "withheld": withheld, "held": sealed.held}, indent=2))
+                          "withheld": withheld, "held": sealed.held,
+                          "commits": [{"session": e.id, "branch": e.branch, "ids": [c for c, _ in e.commits.ids],
+                                       "more": e.commits.more} for e in named]}, indent=2))
         return 0
     if sealed.data is None:
         print(f"The record is held back ({sealed.held}): nothing would be sent.")
     else:
         print(f"The record this machine would send now ({len(sealed.data)} bytes, exactly as below):")
         sys.stdout.write(sealed.data.decode("ascii"))
+        for e in named:                                  # share.commits: pushed
+            n = len(e.commits.ids)
+            more = (f"; {e.commits.more} older {'one stays' if e.commits.more == 1 else 'ones stay'} here (at most "
+                    f"{recordfile.MAX_COMMITS} a session)" if e.commits.more else "")
+            print(f"commit ids that would go for {e.branch} ({e.id}): {n}, the newest first: "
+                  + ", ".join(c[:12] for c, _ in e.commits.ids) + more)
     for w in withheld:
         print(f"withheld: {w['field']} ({w['rule']})")
     if not withheld:

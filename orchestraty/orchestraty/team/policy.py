@@ -10,6 +10,7 @@ a repository::
       task: none              # none, ticket or confirmed (confirmed allows tickets too)
       unpushed: false         # committed but unpushed work
       activity: false         # whether a session's agent is working or idle
+      commits: none           # none or pushed: the ids of each session's commits the remote has
     tickets:
       keys: [PAY, OPS]        # KEY-123: each key two to ten capital letters and digits
       issues: false           # #123 and GH-123
@@ -58,13 +59,14 @@ MAX_PATTERNS = 200                   # entries in each list
 MAX_PATTERN = 200                    # characters in each entry
 MAX_PARTS = grammar.MAX_SEGMENTS     # parts of a path glob
 TASKS = ("none", "ticket", "confirmed")          # from the least to the most
+COMMITS = ("none", "pushed")                     # from the least to the most
 SHARE_FLAGS = ("claims", "unpushed", "activity")
 VISIBILITIES = ("private", "public")
 UNLISTED = ("share", "refuse")
 SIGNATURES = ("off", "verify", "require")
 TOP_KEYS = ("version", "sync", "visibility", "public_sync", "share", "tickets", "branches", "deny", "people",
             "signatures")
-SHARE_KEYS = ("claims", "task", "unpushed", "activity")
+SHARE_KEYS = ("claims", "task", "unpushed", "activity", "commits")
 TICKET_KEYS = ("keys", "issues")
 BRANCH_KEYS = ("share", "never")
 DENY_KEYS = ("paths", "words")
@@ -102,6 +104,7 @@ class Policy:
     task: str = "none"
     unpushed: bool = False
     activity: bool = False
+    commits: str = "none"
     ticket_keys: tuple = ()
     ticket_issues: bool = False
     share_branches: tuple = ("*",)
@@ -170,7 +173,8 @@ class Policy:
             out["visibility"] = self.visibility
         out.update({
             "public_sync": self.public_sync,
-            "share": {"claims": self.claims, "task": self.task, "unpushed": self.unpushed, "activity": self.activity},
+            "share": {"claims": self.claims, "task": self.task, "unpushed": self.unpushed, "activity": self.activity,
+                      "commits": self.commits},
             "tickets": {"keys": list(self.ticket_keys), "issues": self.ticket_issues},
             "branches": {"share": list(self.share_branches), "never": list(self.never_branches)},
             "deny": {"paths": list(self.deny_paths), "words": list(self.deny_words)},
@@ -261,6 +265,7 @@ def effective(force, consented, narrow=None, never_branches=None, anonymous_read
         task=min(force.task, base.task, flags["task"], key=TASKS.index),
         unpushed=force.unpushed and base.unpushed and flags["unpushed"],
         activity=force.activity and base.activity and flags["activity"],
+        commits=min(force.commits, base.commits, flags["commits"], key=COMMITS.index),
         ticket_keys=tuple(k for k in force.ticket_keys if k in base.ticket_keys),
         ticket_issues=force.ticket_issues and base.ticket_issues,
         share_branches=force.share_branches,
@@ -293,6 +298,8 @@ def widened(force, consented):
     for flag in ("unpushed", "activity"):
         if getattr(force, flag) and not getattr(agreed, flag):
             out.append(f"share.{flag} turned on")
+    if COMMITS.index(force.commits) > COMMITS.index(agreed.commits):
+        out.append(f"share.commits: {agreed.commits} to {force.commits}")
     out += [f"tickets.keys: {k} added" for k in force.ticket_keys if k not in agreed.ticket_keys]
     if force.ticket_issues and not agreed.ticket_issues:
         out.append("tickets.issues turned on")
@@ -372,6 +379,7 @@ def _read(doc):
         task=_choice(share, "task", TASKS, "none", "share.task"),
         unpushed=_flag(share, "unpushed", "share.unpushed"),
         activity=_flag(share, "activity", "share.activity"),
+        commits=_choice(share, "commits", COMMITS, "none", "share.commits"),
         ticket_keys=_entries(tickets, "keys", "tickets.keys", "[PAY, OPS]", _ticket_key),
         ticket_issues=_flag(tickets, "issues", "tickets.issues"),
         share_branches=_entries(branches, "share", "branches.share", '["feat/*"]', _branch_glob, ("*",)),
@@ -483,16 +491,18 @@ def _one_of(choices):
 
 def _narrowing(narrow):
     """The share settings the person's narrowing allows, and a note when it cannot be read."""
-    full = {"claims": True, "task": TASKS[-1], "unpushed": True, "activity": True}
+    full = {"claims": True, "task": TASKS[-1], "unpushed": True, "activity": True, "commits": COMMITS[-1]}
     if narrow is None:
         return full, ()
     if not isinstance(narrow, dict):
-        return {"claims": False, "task": TASKS[0], "unpushed": False, "activity": False}, (NARROW_NOTE,)
+        return ({"claims": False, "task": TASKS[0], "unpushed": False, "activity": False, "commits": COMMITS[0]},
+                (NARROW_NOTE,))
     unreadable = False
     for key, value in narrow.items():
-        if key == "task":
-            ok = isinstance(value, str) and value in TASKS
-            full["task"] = value if ok else TASKS[0]
+        if key in ("task", "commits"):
+            choices = TASKS if key == "task" else COMMITS
+            ok = isinstance(value, str) and value in choices
+            full[key] = value if ok else choices[0]
         elif key in SHARE_FLAGS:
             ok = isinstance(value, bool)
             full[key] = value if ok else False

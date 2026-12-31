@@ -50,8 +50,10 @@ from orchestraty.coordinator.cloud import CloudBranches, session_id as cloud_ses
 from orchestraty.coordinator.lock import Heartbeat, Lock, touch
 from orchestraty.coordinator.record import Record, SchemaError, repo_key, repo_name
 from orchestraty.coordinator.spool import SpoolReader
+from orchestraty.coordinator.stacks import StackWatch
 from orchestraty.delivery import slots
 from orchestraty.delivery.deliver import TEAM_CLAIM, Deliverer
+from orchestraty.know import commitlog, digest, merges
 from orchestraty.livemap import changes as git_changes
 from orchestraty.livemap import snapshots, typescript
 from orchestraty.livemap.map import LiveMap
@@ -114,6 +116,7 @@ class Coordinator:
         self.new_findings = []             # findings first seen in the last step
         self._dirty_repos = set()          # repositories whose findings must be worked out again
         self._last_expiry = None           # when expire() last looked for declarations that stopped holding
+        self._digest_day = None            # the day whose daily digest this coordinator saw to
         self.reload_config()
         self.livemap = LiveMap(state, self.log)
         self.livemap.ts.cfg = self.cfg
@@ -125,12 +128,15 @@ class Coordinator:
         self._rescan = None                # (id, sessions before) while a pass orch ui's Refresh asked for runs
         self._repo_keys = {r["id"]: r["key"] for r in self.record.repos()}
         self.cloud = CloudBranches(state, self.log)
+        self.commits = commitlog.CommitLog(log=self.log)   # which commits each session makes
         self.team = None                   # team sync's work: made once a repository has it on
         self.teamwork = None               # teammates' branches as sessions, made with it
         self._team_seen = {}               # team session id -> branch, comparison and writer facts last kept
         self._team_followed = {}           # (repository key, remote) -> branches followed as team sessions
         self._saw_hooked = any(s["agent"] not in NO_NOTES for s in self.sessions.values())
+        self.merges = merges.Watch(state, self.record, self.log, now_ns())
         self.together = together.Worker(state)
+        self.stacks = StackWatch(state, self.log)
         self._together_due = {}            # (session, session) -> the check to queue once its minute is up
         self._together_queued = {}         # (session, session) -> when its last check was queued (monotonic)
         for session in self.sessions.values():
@@ -217,13 +223,22 @@ class Coordinator:
                 together.clean_scratch(self.state)
             if not self.livemap.ts.busy():          # nor is a compiler run's folder taken from under it
                 typescript.clean(self.state, {s["worktree"] for s in self.sessions.values() if s.get("worktree")})
+        scanned = self._last_scan
         self.update_map()
+        for sid in self.commits.record_pass(self.record, self.sessions, self.livemap.branches, self.now_ns()):
+            if sid in self.sessions:                        # a commit moved its branch on: the rules again
+                self._dirty_repos.add(self.sessions[sid]["repo_id"])
+        self.merges.step(self.sessions, self.cfg, self.now_ns(), due=self._last_scan != scanned)
+        for sid in self.merges.take_merged():              # a merged parent ends its stack: the rules again
+            if sid in self.sessions:
+                self._dirty_repos.add(self.sessions[sid]["repo_id"])
         if self.team is not None:
             self.team.tick(self._team_repos(), self.now_ns())
             self._keep_team_outcomes()
         self.update_findings()
         self.check_together()
         self.deliver()
+        self._digest_day = digest.daily(self.state, self.cfg["digest"], now / NS, self._digest_day, self.log)
         if lines or self.changed:
             self._status_dirty = True
         self.write_unwatched()
@@ -374,6 +389,11 @@ class Coordinator:
                                      planned=self._planned(repo_id, ids, self.now_ns()), routes=self.livemap.routes,
                                      ts_uses=self.livemap.ts_uses, others=team_ids, apart=apart, evidence=evidence,
                                      composes=self.livemap.composes)
+            if self.cfg["stacks"]:                          # stacked work: S1, S2, and no false note for a stack
+                common_dir = next((r["common_dir"] for r in self.record.repos() if r["id"] == repo_id), "")
+                found = self.stacks.evaluate(found, ids, self.sessions, views, self.livemap.graph, common_dir,
+                                             lambda sid: (self.record.team_session(sid) or {}).get("tip", ""),
+                                             self.merges.merged)
             now = self.now_ns()
             with self.record.transaction():
                 # Resolve first: a note withdrawn here must not count as already told when a
@@ -382,7 +402,7 @@ class Coordinator:
                 for old in self.record.findings(repo_id=repo_id):
                     if old["key"] in keys:
                         continue
-                    waiting = ((old["rule"] in ("O3", "O4") and graph_ready.get(old["receiver"]) is False)
+                    waiting = ((old["rule"] in ("O3", "O4", "S1") and graph_ready.get(old["receiver"]) is False)
                                or (old["rule"] == "O6" and base_ready.get(old["changer"]) is False)
                                or (old["rule"] == "O5" and any(routes_ready.get(s) is False for s in old["sessions"])))
                     # An index rebuild can only preserve a finding between live participants.

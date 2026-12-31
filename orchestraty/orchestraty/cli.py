@@ -686,9 +686,9 @@ TRACK_OFF = "Only the projects you watch (orch watch) are followed."
 
 
 def set_switch(state, name, on):
-    """Turn steer, wake or track (watch_all) on or off in config.json; for wake, also update the plugin's switch
-    when the plugin runs the hooks, or else reinstall the hooks where orch init installed them. orch config and orch ui both
-    use it. Returns (the lines to show, hooks.Refused or None when the settings file would not
+    """Turn steer, wake, track (watch_all), stacks or digest on or off in config.json; for wake, also update the
+    plugin's switch when the plugin runs the hooks, or else reinstall the hooks where orch init installed them. orch
+    config and orch ui both use it. Returns (the lines to show, hooks.Refused or None when the settings file would not
     take the change; config.json is saved either way)."""
     from orchestraty import config
     if name == "track":
@@ -698,6 +698,12 @@ def set_switch(state, name, on):
     cfg[name] = on
     config.save(state, cfg)
     lines = [f"{name}: {'on' if on else 'off'}"]
+    if name == "stacks":
+        from orchestraty.rules import stacks
+        return lines + stacks.switch_lines(on), None
+    if name == "digest":
+        from orchestraty.know import digest
+        return lines + digest.switch_lines(state, on), None
     if name == "wake":
         switch = plugin.read_switch(state)
         if switch is not None:                   # the plugin runs the hooks: its switch carries wake
@@ -722,7 +728,7 @@ def cmd_config(args):
     state = State()
     cfg = config.load(state)
     if args.name is None:
-        for name in ("steer", "wake", "track"):
+        for name in ("steer", "wake", "track", "stacks", "digest"):
             print(f"{name}: {'on' if cfg[SWITCH_KEYS.get(name, name)] else 'off'}")
         return 0
     if args.value is None:
@@ -763,6 +769,18 @@ def cmd_findings(args):
         print(json.dumps(data, indent=2))
     else:
         sys.stdout.write(feedback.render(data))
+    return 0
+
+
+def cmd_why(args):
+    from orchestraty.know import measures, why
+    lines = args.with_lines or (not args.json and sys.stdout.isatty())   # people's words: for a person, on a terminal
+    try:
+        data = why.collect(State(), args.finding, here=os.getcwd(), with_lines=lines)
+    except why.Refused as exc:
+        return _refuse("why", exc)
+    sys.stdout.write(json.dumps(data, indent=2) + "\n" if args.json else why.render(data))
+    measures.ran(State(), "why")                          # counted in know.json, for orch stats
     return 0
 
 
@@ -1075,6 +1093,75 @@ def cmd_merge_order(args):
     return 0
 
 
+def cmd_merge_plan(args):
+    from orchestraty.know import measures, mergeplan
+    try:
+        data = mergeplan.collect(State(), args.repo or os.getcwd())
+    except mergeplan.Refused as exc:
+        return _refuse("merge-plan", exc)
+    if args.json:
+        sys.stdout.write(json.dumps(data, indent=2) + "\n")
+    else:
+        sys.stdout.write(mergeplan.render_short(data) if args.short else mergeplan.render(data))
+    measures.shown(State(), "merge-plan", data["repository"]["common_dir"], measures.plan_order(data))
+    return 0
+
+
+def cmd_review(args):
+    from orchestraty.know import measures, review
+    try:
+        data = review.collect(State(), args.repo or os.getcwd())
+    except review.Refused as exc:
+        return _refuse("review", exc)
+    sys.stdout.write(json.dumps(data, indent=2) + "\n" if args.json else review.render(data))
+    measures.shown(State(), "review", data["repository"]["common_dir"], measures.review_order(data))
+    return 0
+
+
+def cmd_trail(args):
+    from orchestraty import events
+    from orchestraty.know import measures, trail
+    lines = args.with_lines or (not args.json and sys.stdout.isatty())   # people's words: for a person, on a terminal
+    try:
+        try:
+            since = events.parse_since(args.since) if args.since else None
+        except ValueError as exc:
+            raise trail.Refused(f"--since takes a time (2026-05-03T14:00, 30m, 2h, 1d): {exc}") from None
+        if args.session is not None:
+            data = trail.story(State(), args.session, since=since, with_lines=lines)
+        else:
+            data = trail.collect(State(), here=args.repo, since=since, everywhere=args.all, with_lines=lines)
+    except trail.Refused as exc:
+        return _refuse("trail", exc)
+    if args.json:
+        sys.stdout.write(json.dumps(data, indent=2) + "\n")
+    else:
+        sys.stdout.write(trail.render_story(data) if args.session is not None else trail.render(data))
+    measures.ran(State(), "trail")                        # counted in know.json, for orch stats
+    return 0
+
+
+def cmd_blame(args):
+    from orchestraty.know import blame
+    lines = args.with_lines or (not args.json and sys.stdout.isatty())   # people's words: for a person, on a terminal
+    try:
+        data = blame.collect(State(), args.target, here=os.getcwd(), limit=args.limit, with_lines=lines)
+    except blame.Refused as exc:
+        return _refuse("blame", exc)
+    sys.stdout.write(json.dumps(data, indent=2) + "\n" if args.json else blame.render(data))
+    return 0
+
+
+def cmd_brief(args):
+    from orchestraty.know import brief
+    try:
+        data = brief.collect(State(), args.repo or os.getcwd(), args.branch, with_lines=args.with_lines)
+    except brief.Refused as exc:
+        return _refuse("brief", exc)
+    sys.stdout.write(json.dumps(data, indent=2) + "\n" if args.json else brief.render(data))
+    return 0
+
+
 def _seconds(text):
     try:
         value = int(text)
@@ -1103,6 +1190,25 @@ def cmd_stats(args):
     if not args.out:
         return 0
     return _save_shown("stats", text, args.out, args.yes, "this summary")
+
+
+def cmd_digest(args):
+    from orchestraty import events
+    from orchestraty.know import digest
+    try:
+        day = digest.parse_day(args.day) if args.day else None
+        try:
+            since = events.parse_since(args.since) if args.since else None
+        except ValueError as exc:
+            raise digest.Refused(f"--since takes a time (2026-05-03T14:00, 30m, 2h, 1d): {exc}") from None
+        made = digest.make(State(), day=day, since=since, repo=args.repo)
+    except digest.Refused as exc:
+        return _refuse("digest", exc)
+    if args.json:
+        print(json.dumps(made.data, indent=2))
+    else:
+        sys.stdout.write(made.markdown() if args.markdown else made.text())
+    return 0
 
 
 def _taken(out):
@@ -1665,6 +1771,18 @@ def build_parser():
     findings.add_argument("--json", action="store_true", help="print JSON (schema in the 'schema' field)")
     findings.set_defaults(handler=cmd_findings)
 
+    why = commands.add_parser("why", help="the evidence behind a finding",
+                              description="Explain a finding from what the record holds: its rule and strength, the "
+                                          "change, the sessions, where they meet, what happened since, what would "
+                                          "settle it and how to label it. With no finding, the newest open findings "
+                                          "of the repository you are in, at most five. Reads the record without "
+                                          "changing it.")
+    why.add_argument("finding", nargs="?", help="its number from orch findings (24 hours), or its key")
+    why.add_argument("--json", action="store_true", help="print JSON (schema in the 'schema' field)")
+    why.add_argument("--with-lines", action="store_true", help="task lines and label reasons too, which only a "
+                                                               "terminal shows otherwise (for people, not for agents)")
+    why.set_defaults(handler=cmd_why)
+
     label = commands.add_parser("label", help="your verdict on a finding",
                                 description="Label a finding real, harmless or false. Kept in the record on "
                                             "this machine, with your reason; never put into a note.")
@@ -1736,6 +1854,83 @@ def build_parser():
                                             "another's breaking change merges after it; two that use each other's "
                                             "merge together. Reads the record without changing it.")
     merge.set_defaults(handler=cmd_merge_order)
+    plan = commands.add_parser("merge-plan", help="the order to merge the open branches in, and what to check",
+                               description="Every open branch of the repository you are in (the sessions' branches "
+                                           "whose work is not on the default branch yet): what each changes, where "
+                                           "they overlap, the order to merge them in (a parent before its children, "
+                                           "a branch that changes something before those that use it, a cycle as one "
+                                           "step), and what to do after each step: the together check's command, or "
+                                           "your tests, and which later branches to update. It advises: it never "
+                                           "merges, rebases or runs anything. Reads the record and git without "
+                                           "changing them.")
+    plan.add_argument("--repo", metavar="DIR", help="a folder inside the repository (default: here)")
+    plan.add_argument("--short", action="store_true", help="one line per branch, in order")
+    plan.add_argument("--json", action="store_true", help="print JSON (schema in the 'schema' field)")
+    plan.set_defaults(handler=cmd_merge_plan)
+    review = commands.add_parser("review", help="the open branches, highest review risk first",
+                                 description="Rank a repository's open branches (the sessions' branches whose work "
+                                             "is not on the default branch yet) by review risk, from facts about "
+                                             "their code: breaking changes and the places that call them, changed "
+                                             "functions no test calls, open findings shared with other branches, "
+                                             "branches based on them, and size. The score is a fixed formula of "
+                                             "those facts, printed at the end. Reads the record and git without "
+                                             "changing them; runs no tests.")
+    review.add_argument("--repo", metavar="DIR", help="a folder inside the repository (default: here)")
+    review.add_argument("--json", action="store_true", help="print JSON (schema in the 'schema' field)")
+    review.set_defaults(handler=cmd_review)
+    tr = commands.add_parser("trail", help="what each agent did, session by session",
+                             description="What each session of the repository you are in did in the last 24 hours, "
+                                         "from the record alone: its agent, branch and worktree, when it started and "
+                                         "ended, the files and contracts it changed, its commits, the notes it got "
+                                         "and whether it acted on them, the findings it was in, its claims, "
+                                         "declarations and handoffs, and when its branch was ready and merged. With "
+                                         "--session, that session's story in time order. Reads the record without "
+                                         "changing it.")
+    tr.add_argument("--since", metavar="TIME", help="from TIME to now: 2026-05-03T14:00, 30m, 2h, 7d (default: the "
+                                                    "last 24 hours)")
+    scope = tr.add_mutually_exclusive_group()
+    scope.add_argument("--repo", metavar="DIR", help="the repository (or folder project) holding DIR (default: here)")
+    scope.add_argument("--all", action="store_true", help="every repository the record has")
+    scope.add_argument("--session", metavar="ID", help="one session's story in time order (its id, or its first "
+                                                        "characters)")
+    tr.add_argument("--json", action="store_true", help="print JSON (schema in the 'schema' field)")
+    tr.add_argument("--with-lines", action="store_true", help="task lines too, which only a terminal shows otherwise "
+                                                              "(for people, not for agents)")
+    tr.set_defaults(handler=cmd_trail)
+
+    bl = commands.add_parser("blame", help="which session, agent and task made these lines, or this contract",
+                             description="For lines of a file (path, path:line or path:start-end), git blame "
+                                         "and, for each commit, the session that made it, its agent, branch and "
+                                         "task line, and how: made there, rebased, cherry-picked, or part of a "
+                                         "squash merge of its branch. For a function or class named as orch "
+                                         "findings names it (path::name), the history of its contract on this "
+                                         "branch, newest first: each commit that changed its signature, renamed, "
+                                         "moved or removed it, with its sessions and the findings it caused. Never "
+                                         "shows an author, an email or a line's content. Reads the record and git "
+                                         "without changing them.")
+    bl.add_argument("target", help="path[:line[-end]], or path::name for a function's contract")
+    bl.add_argument("--limit", type=int, default=0, metavar="N", help="at most N line ranges or contract changes "
+                                                                      "(default: all)")
+    bl.add_argument("--json", action="store_true", help="print JSON (schema in the 'schema' field)")
+    bl.add_argument("--with-lines", action="store_true", help="task lines too, which only a terminal shows "
+                                                              "otherwise (for people, not for agents)")
+    bl.set_defaults(handler=cmd_blame)
+
+    brief = commands.add_parser("brief", help="a branch's summary, with its sources, for its pull request",
+                                description="Print, in Markdown, a short summary of one branch for the description "
+                                            "of its pull request: the sessions and agents that made its commits, the "
+                                            "files and contract changes with how many places call each changed "
+                                            "function, its overlaps with the other open branches and how each was "
+                                            "settled, and what is still open, each line with its source (a finding "
+                                            "number, a short commit id or a session id). It posts nothing anywhere. "
+                                            "Your own sessions' task lines are in it; a teammate's only with "
+                                            "--with-lines.")
+    brief.add_argument("branch", nargs="?", help="the branch (default: the one checked out here)")
+    brief.add_argument("--repo", metavar="DIR", help="a folder inside the repository (default: here)")
+    brief.add_argument("--json", action="store_true", help="print JSON (schema in the 'schema' field)")
+    brief.add_argument("--with-lines", action="store_true", help="a teammate's task line too, which a brief "
+                                                                 "leaves out by default")
+    brief.set_defaults(handler=cmd_brief)
 
     stats = commands.add_parser("stats", help="how Orchestraty was used, week by week",
                                 description="Usage, week by week, from the record: sessions, findings, notes and "
@@ -1747,6 +1942,22 @@ def build_parser():
     stats.add_argument("--out", metavar="FILE", help="with --summary: save it to FILE once you have seen it")
     stats.add_argument("--yes", action="store_true", help="save without asking")
     stats.set_defaults(handler=cmd_stats)
+
+    dg = commands.add_parser("digest", help="one short summary of the day: what happened, what is still open",
+                             description="What happened between the sessions in the last 24 hours, in every "
+                                         "watched repository: the sessions that worked, the commits they made, the "
+                                         "branches merged, the overlaps found and resolved, the notes delivered and "
+                                         "acted on, the labels given and the missed-note reports; then the risks "
+                                         "still open, numbered as orch findings numbers them. Reads the record "
+                                         "without changing it.")
+    when = dg.add_mutually_exclusive_group()
+    when.add_argument("--day", metavar="YYYY-MM-DD", help="one day, midnight to midnight in local time")
+    when.add_argument("--since", metavar="TIME", help="from TIME to now: 2026-05-03T14:00, 30m, 2h, 7d")
+    dg.add_argument("--repo", metavar="DIR", help="only the repository (or folder project) holding DIR")
+    form = dg.add_mutually_exclusive_group()
+    form.add_argument("--json", action="store_true", help="print JSON (schema in the 'schema' field)")
+    form.add_argument("--markdown", action="store_true", help="print it as the daily file has it")
+    dg.set_defaults(handler=cmd_digest)
 
     feedback = commands.add_parser(
         "feedback", help="your feedback: the stats summary and your comment, shown first; sends nothing",
@@ -1910,8 +2121,11 @@ def build_parser():
                                           "(off: the note only informs). wake: a strong note wakes a session that "
                                           "waits for its user (installs a background hook). track: every project an "
                                           "agent works in is followed, with or without git (orch unwatch leaves one "
-                                          "out).")
-    cfg.add_argument("name", nargs="?", choices=["steer", "wake", "track"])
+                                          "out). stacks: a session whose base is on another open branch hears when "
+                                          "that branch changes a contract its changes use (on by default). digest: "
+                                          "the coordinator writes each day's digest (orch digest) to a file in the "
+                                          "state folder, and keeps the last 30.")
+    cfg.add_argument("name", nargs="?", choices=["steer", "wake", "track", "stacks", "digest"])
     cfg.add_argument("value", nargs="?", choices=["on", "off"])
     cfg.set_defaults(handler=cmd_config)
 
