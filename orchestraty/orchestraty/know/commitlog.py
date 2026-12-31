@@ -102,7 +102,9 @@ class CommitLog:
         `branches` ({session id: (shadow git folder, tip)}, as the live map keeps them). With no
         new reflog line and no branch moved, this is one stat a worktree and nothing else. What
         was read counts as read only once it is in the record: if the record cannot be written,
-        the same lines are read again at the next pass, and the coordinator's pass goes on."""
+        the same lines are read again at the next pass, and the coordinator's pass goes on.
+        Returns the ids of the sessions whose commits were recorded now: a commit moves a branch
+        on without changing a file, so the coordinator works their repositories' findings out again."""
         live = {sid: s for sid, s in sessions.items() if s.get("state") == "live" and s.get("worktree")
                 and s.get("agent") not in sessionkinds.REMOTE}
         ended = [s for sid, s in self._followed.items() if sid not in live]   # a last read once a session ends
@@ -131,11 +133,12 @@ class CommitLog:
         except Exception:
             if self.log is not None:
                 self.log.exception("the commits sessions made could not be recorded: they are read again")
-            return
+            return set()
         self._read.update(reads)
         self._branches.update(tried)
         self._ranges.update(ranges)
         self._followed = live
+        return {row[0]["id"] for row in found} | {s["id"] for s, _ in moved}
 
     # the reflog of one worktree
     def _new_entries(self, key, worktree):

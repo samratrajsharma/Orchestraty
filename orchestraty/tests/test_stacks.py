@@ -98,6 +98,19 @@ def test_a_parent_changing_a_contract_the_child_uses_tells_the_child_once(state,
     assert len(notes(c)) == 1                                          # once
 
 
+def test_a_parent_committing_the_change_it_made_tells_the_child_at_the_next_pass(state, git, stack):
+    """As agents work: the parent changes the contract in its copy, and commits it later. The commit
+    changes no file and comes with no other event, and the child still hears at the next pass."""
+    c, wa, wb = stack
+    edit(state, c, "A", wa, "a.py", REVIEWED)                          # in A's copy only, not committed
+    assert set(found(c)) == {"S2|A|B"} and notes(c) == []
+    git(wa, "commit", "-q", "-am", "a new default")
+    c.step()
+    assert "S1|a.py::charge|A|B" in found(c, "S1")
+    [note] = notes(c)
+    assert (note["kind"], note["session_id"]) == ("next", "B")
+
+
 def test_unrelated_parent_commits_tell_nothing(state, git, stack):
     c, wa, wb = stack
     commit(git, wa, {"y.py": "def other():\n    return 1\n"}, "unrelated")

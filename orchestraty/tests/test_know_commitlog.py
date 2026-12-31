@@ -56,11 +56,12 @@ def test_only_commits_made_while_the_session_was_live_and_only_whole_lines(tmp_p
     rec = a_record(tmp_path, top)
     log, sessions = new_log(), {"S": session("S", top, t0)}
     try:
-        log.record_pass(rec, sessions, {}, (t0 + 40) * NS)
+        assert log.record_pass(rec, sessions, {}, (t0 + 40) * NS) == {"S"}   # S's branch moved on
         assert [(c.commit, c.patch_id, c.how) for c in commits.commits_of(rec, "S")] == [(TWO, "p" + TWO[1:], "reflog")]
+        assert log.record_pass(rec, sessions, {}, (t0 + 45) * NS) == set()   # nothing new
         with open(reflog, "ab") as fh:                              # git finishes the line
             fh.write(reflog_line(TWO, THREE, t0 + 30, "commit (amend): first, again")[-25:])
-        log.record_pass(rec, sessions, {}, (t0 + 50) * NS)
+        assert log.record_pass(rec, sessions, {}, (t0 + 50) * NS) == {"S"}
         made = commits.commits_of(rec, "S")
         assert [c.commit for c in made] == [TWO, THREE]
         assert made[1].commit_time == (t0 + 30) * NS

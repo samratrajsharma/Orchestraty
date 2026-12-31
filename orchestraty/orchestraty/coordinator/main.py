@@ -225,7 +225,9 @@ class Coordinator:
                 typescript.clean(self.state, {s["worktree"] for s in self.sessions.values() if s.get("worktree")})
         scanned = self._last_scan
         self.update_map()
-        self.commits.record_pass(self.record, self.sessions, self.livemap.branches, self.now_ns())
+        for sid in self.commits.record_pass(self.record, self.sessions, self.livemap.branches, self.now_ns()):
+            if sid in self.sessions:                        # a commit moved its branch on: the rules again
+                self._dirty_repos.add(self.sessions[sid]["repo_id"])
         self.merges.step(self.sessions, self.cfg, self.now_ns(), due=self._last_scan != scanned)
         for sid in self.merges.take_merged():              # a merged parent ends its stack: the rules again
             if sid in self.sessions:
