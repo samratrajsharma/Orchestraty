@@ -10,7 +10,7 @@ orch review --json            # the same facts as JSON
 
 The dashboard (`orch ui`) shows the same list in its Review view, for each repository it shows: the branches in order, each with its reasons, its risk and its facts, and how the risk is counted. It decides nothing. Its endpoint is `GET /api/review`.
 
-It reads the record and git, and changes neither. It runs no tests and no together check, and makes no network call: the same record and the same git give the same list. On a large record (70 sessions, 15,000 findings and 100,000 changes, in a repository with 20 open branches), it ranks the open branches in under 2 seconds, once the code graph of the default branch is built: the first run in a repository builds it, and keeps it.
+It reads the record and git, and changes neither. It runs no tests and no together check, and makes no network call: the same record and the same git give the same list. On a large record (70 sessions, 15,000 findings and 100,000 changes, in a repository with 20 open branches), it ranks the open branches in under 2 seconds, once the code graph of the default branch is built: the first run in a repository builds it, and keeps it. On Windows, where a process takes longer to start, the 50 or so git commands it runs can add a second or more.
 
 ## What it says
 

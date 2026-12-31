@@ -51,7 +51,7 @@ Names from git and the record (paths, functions, branches, task lines) are print
 
 The branch's base is where it leaves the default branch or, for a branch built on another open branch, the newest commit it shares with that one, as `orch review` takes it. Its commits and changes run from the base to the tip: what the pull request holds, never a session's uncommitted work. A branch no session worked on is briefed from git alone.
 
-It reads the record and git and changes neither. git runs in a scratch repository in the state folder, which reads the repository's objects and those of the shadow repository, and is removed when the brief is made. The numbers it gives are kept where `orch findings` keeps them. On a large record (70 sessions, 15,000 findings and 100,000 changes, in a repository with 20 open branches), it briefs a branch in under 2 seconds, once the code graph of the default branch is built, as for `orch review`.
+It reads the record and git and changes neither. git runs in a scratch repository in the state folder, which reads the repository's objects and those of the shadow repository, and is removed when the brief is made. The numbers it gives are kept where `orch findings` keeps them. On a large record (70 sessions, 15,000 findings and 100,000 changes, in a repository with 20 open branches), it briefs a branch in under 2 seconds, once the code graph of the default branch is built, as for `orch review`. On Windows, where a process takes longer to start, the 70 or so git commands it runs can add a second or more.
 
 It shows paths, symbols, contracts, rule ids, sessions, agents, branches, commit ids, times and counts, and the task lines above. It never shows a commit message, a diff, a note's text or a label's reason.
 
